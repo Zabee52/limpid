@@ -411,6 +411,47 @@ impl Int {
         mag_pow10(n).and_then(|m| Int::from_parts(false, m)).ok_or(MathError::TooLarge)
     }
 
+    /// `2^n`.
+    pub fn pow2(n: usize) -> Result<Int, MathError> {
+        // A limb holds just under thirty bits, so more than this many cannot fit.
+        if n / 29 > MAX_LIMBS {
+            return Err(MathError::TooLarge);
+        }
+        let chunk = Int::from(1i64 << 30);
+        let mut power = Int::from(1i64 << (n % 30));
+        for _ in 0..n / 30 {
+            power = power.mul(&chunk)?;
+        }
+        Ok(power)
+    }
+
+    /// More bits than the magnitude has: four for each decimal digit.
+    fn bit_bound(&self) -> usize {
+        usize::try_from(self.digits()).unwrap_or(usize::MAX).saturating_mul(4)
+    }
+
+    /// Ruby's `>>`: the integer divided by `2^bits`, rounded toward negative infinity.
+    pub fn shift_right(&self, bits: usize) -> Result<Int, MathError> {
+        if bits >= self.bit_bound() {
+            return Ok(if self.is_negative() { Int::from(-1i64) } else { Int::ZERO });
+        }
+        Ok(self.div_mod_floor(&Int::pow2(bits)?)?.0)
+    }
+
+    /// Ruby's `<<`: the integer times `2^bits`.
+    pub fn shift_left(&self, bits: usize) -> Result<Int, MathError> {
+        self.mul(&Int::pow2(bits)?)
+    }
+
+    /// The lowest `bits` bits of the integer's two's complement, as Ruby's `&` with a mask of
+    /// that many ones gives them. For a negative integer that is `2^bits` plus the integer.
+    pub fn low_bits(&self, bits: usize) -> Result<Int, MathError> {
+        if !self.is_negative() && bits >= self.bit_bound() {
+            return Ok(self.clone());
+        }
+        Ok(self.div_mod_floor(&Int::pow2(bits)?)?.1)
+    }
+
     fn digits(&self) -> u32 {
         match &self.0 {
             Repr::Small(n) => n.unsigned_abs().checked_ilog10().map_or(1, |d| d.saturating_add(1)),
@@ -862,6 +903,21 @@ mod tests {
         assert_eq!(Decimal::parse("-1.5").unwrap().ceil().unwrap(), Int::from(-1));
         let rem = Number::from_f64(-7.5).modulo(&Number::Int(Int::from(2))).unwrap();
         assert_eq!(rem.to_f64(), 0.5);
+    }
+
+    #[test]
+    fn shifts_and_bits_follow_ruby() {
+        let n = |value: i64| Int::from(value);
+        assert_eq!(Int::pow2(70).unwrap().to_string(), "1180591620717411303424");
+        assert_eq!(n(5).shift_right(1).unwrap(), n(2));
+        assert_eq!(n(-5).shift_right(1).unwrap(), n(-3));
+        assert_eq!(n(-5).shift_right(usize::MAX).unwrap(), n(-1));
+        assert_eq!(n(5).shift_right(usize::MAX).unwrap(), n(0));
+        assert_eq!(n(-5).shift_left(2).unwrap(), n(-20));
+        assert_eq!(n(-3).low_bits(4).unwrap(), n(13));
+        assert_eq!(n(5).low_bits(usize::MAX).unwrap(), n(5));
+        assert_eq!(n(-5).low_bits(101).unwrap().to_string(), "2535301200456458802993406410747");
+        assert_eq!(n(-5).low_bits(usize::MAX), Err(MathError::TooLarge));
     }
 
     #[test]

@@ -321,6 +321,11 @@ pub fn wrong_number_of_arguments(given: usize, expected: &str) -> Error {
     Error::argument(format!("wrong number of arguments (given {given}, expected {expected})"))
 }
 
+/// What the array filters say when an item's `[]` cannot take the property they were given.
+pub fn cannot_select_property(property: &str) -> Error {
+    Error::argument(format!("cannot select the property '{property}'"))
+}
+
 pub fn disabled_tag(tag: &str) -> Error {
     Error::new(ErrorKind::Disabled, format!("{tag} usage is not allowed in this context"))
 }

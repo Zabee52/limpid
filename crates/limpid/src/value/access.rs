@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
-use super::{Int, Str, Value, to_liquid};
-use crate::error::{Error, memory_limits};
+use super::{Int, Range, Str, Value, find_bytes, float_to_s, to_liquid, to_s};
+use crate::error::{
+    Error, cannot_select_property, incompatible_encodings, memory_limits, undefined_drop_method,
+};
 use crate::render::{Context, SelfDrop};
 
 /// The most items a filter may spread a range into. The reference has no such bound, and a
@@ -58,13 +60,204 @@ pub fn lookup(
 
 /// The item at a Ruby index: negative counts from the end.
 fn at<'a>(items: &'a [Value], index: &Int) -> Option<&'a Value> {
-    let index = index.as_i64()?;
+    items.get(position(items.len(), index.as_i64()?)?)
+}
+
+/// Where a Ruby index points in a sequence of `len` items, when it points inside.
+fn position(len: usize, index: i64) -> Option<usize> {
     let position = if index < 0 {
-        items.len().checked_sub(usize::try_from(index.unsigned_abs()).ok()?)?
+        len.checked_sub(usize::try_from(index.unsigned_abs()).ok()?)?
     } else {
         usize::try_from(index).ok()?
     };
-    items.get(position)
+    (position < len).then_some(position)
+}
+
+/// Ruby's `item[key]`, which `map`, `where`, `sort`, `uniq`, `compact` and `sum` read an item's
+/// property with. It is the `[]` of the item's Ruby class and not a variable lookup: a hash
+/// and an object look the key up, a string answers with a character or with the substring it
+/// was asked for, an array with an item and an integer with a bit.
+///
+/// `Ok(None)` is an item that has no `[]` at all: nil, a boolean, a float or a range. Each of
+/// the reference's filters answers that in its own way. A key the item's `[]` refuses, such
+/// as a name on an integer, is the error `cannot select the property`.
+pub fn property(item: &Value, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
+    Ok(Some(match item {
+        Value::Nil | Value::Bool(_) | Value::Float(_) | Value::Range(_) => return Ok(None),
+        Value::Hash(hash) => hash.get(key).cloned().unwrap_or(Value::Nil),
+        Value::Object(host) => match host.get(key, cx)? {
+            Some(found) => found,
+            None if cx.strict_variables() => {
+                let key = to_s(key, cx)?;
+                return Err(undefined_drop_method(&key.to_string_lossy()));
+            }
+            None => Value::Nil,
+        },
+        Value::Str(text) => str_subscript(text, key, cx)?,
+        Value::Symbol(name) => str_subscript(&Str::new(name), key, cx)?,
+        Value::Array(items) => match Subscript::of(key, cx)? {
+            Subscript::Index(index) => at(items, &index).cloned().unwrap_or(Value::Nil),
+            Subscript::Span(range) => match span(range, items.len())? {
+                Some((from, count)) => {
+                    Value::from(items.iter().skip(from).take(count).cloned().collect::<Vec<_>>())
+                }
+                None => Value::Nil,
+            },
+            Subscript::Text(_) => return Err(refused(key, cx)?),
+        },
+        Value::Int(n) => match key {
+            Value::Int(index) => bit(n, index)?,
+            Value::Float(f) => bit(n, &Int::from_f64(*f).ok_or_else(|| not_a_number(*f))?)?,
+            Value::Range(range) => bit_span(n, range)?,
+            _ => return Err(refused(key, cx)?),
+        },
+    }))
+}
+
+/// What the `[]` of a Ruby string or array makes of its argument.
+enum Subscript<'a> {
+    /// An integer, or a float cut to one. It fits a machine word.
+    Index(Int),
+    Span(&'a Range),
+    Text(&'a Str),
+}
+
+impl Subscript<'_> {
+    fn of<'a>(key: &'a Value, cx: &mut Context) -> Result<Subscript<'a>, Error> {
+        let fits = |n: &Int| n.as_i64().is_some();
+        match key {
+            Value::Int(n) if fits(n) => Ok(Subscript::Index(n.clone())),
+            Value::Int(_) => Err(out_of_range("bignum too big to convert into 'long'")),
+            Value::Float(f) => match Int::from_f64(*f).filter(fits) {
+                Some(index) => Ok(Subscript::Index(index)),
+                None => {
+                    Err(out_of_range(&format!("float {} out of range of integer", c_float(*f))))
+                }
+            },
+            Value::Range(range) => Ok(Subscript::Span(range)),
+            Value::Str(text) => Ok(Subscript::Text(text)),
+            _ => Err(refused(key, cx)?),
+        }
+    }
+}
+
+/// Ruby's `TypeError` from a `[]` that cannot take the key, as the filters report it.
+fn refused(key: &Value, cx: &mut Context) -> Result<Error, Error> {
+    Ok(cannot_select_property(&to_s(key, cx)?.to_string_lossy()))
+}
+
+/// Ruby's `RangeError`, which is no Liquid error.
+fn out_of_range(message: &str) -> Error {
+    Error::internal_with_class("RangeError", message)
+}
+
+/// Ruby's `FloatDomainError` from a float that has no integer part.
+fn not_a_number(f: f64) -> Error {
+    Error::internal_with_class("FloatDomainError", float_to_s(f))
+}
+
+/// A float as C's `%.10g` prints one that is too large for an integer.
+fn c_float(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".to_string();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "Inf" } else { "-Inf" }.to_string();
+    }
+    let scientific = format!("{f:.9e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    format!("{mantissa}e{exponent:+03}")
+}
+
+/// Ruby's `String#[]`: the character at an index, the characters of a range, or the argument
+/// itself when the string holds it.
+fn str_subscript(text: &Str, key: &Value, cx: &mut Context) -> Result<Value, Error> {
+    let chars = |from: usize, count: usize| {
+        let bytes = text.chars().into_iter().skip(from).take(count).collect::<Vec<_>>().concat();
+        Value::Str(text.derive(bytes))
+    };
+    Ok(match Subscript::of(key, cx)? {
+        Subscript::Index(index) => {
+            let place = index.as_i64().and_then(|index| position(text.char_len(), index));
+            place.map_or(Value::Nil, |place| chars(place, 1))
+        }
+        Subscript::Span(range) => {
+            span(range, text.char_len())?.map_or(Value::Nil, |(from, count)| chars(from, count))
+        }
+        Subscript::Text(wanted) => {
+            if text.compatible(wanted).is_none() {
+                let (left, right) = (text.encoding().name(), wanted.encoding().name());
+                return Err(incompatible_encodings(left, right));
+            }
+            match find_bytes(text.as_bytes(), wanted.as_bytes()) {
+                Some(_) => Value::Str(wanted.clone()),
+                None => Value::Nil,
+            }
+        }
+    })
+}
+
+/// Where a range used as a subscript starts in a sequence of `len` items and how many items
+/// it covers, as Ruby's `rb_range_beg_len` works it out. `None` when it starts outside.
+fn span(range: &Range, len: usize) -> Result<Option<(usize, usize)>, Error> {
+    let long =
+        |n: &Int| n.as_i64().ok_or_else(|| out_of_range("bignum too big to convert into 'long'"));
+    let len = i64::try_from(len).unwrap_or(i64::MAX);
+    let mut begin = long(&range.begin)?;
+    if begin < 0 {
+        begin = begin.saturating_add(len);
+    }
+    if begin < 0 || begin > len {
+        return Ok(None);
+    }
+    let end = match &range.end {
+        None => len,
+        Some(end) => {
+            let end = long(end)?;
+            let end = if end < 0 { end.saturating_add(len) } else { end };
+            if range.exclusive { end } else { end.saturating_add(1) }
+        }
+    };
+    let count = end.min(len).saturating_sub(begin).max(0);
+    Ok(Some((usize::try_from(begin).unwrap_or(0), usize::try_from(count).unwrap_or(0))))
+}
+
+/// A count of bits as far as one can matter: beyond any size is beyond every bit.
+fn bit_count(n: &Int) -> usize {
+    n.as_usize().unwrap_or(usize::MAX)
+}
+
+/// Ruby's `Integer#[]` with one index: that bit of the two's complement, and 0 below bit zero.
+fn bit(n: &Int, index: &Int) -> Result<Value, Error> {
+    if index.is_negative() {
+        return Ok(Value::Int(Int::ZERO));
+    }
+    Ok(Value::Int(n.shift_right(bit_count(index))?.low_bits(1)?))
+}
+
+/// Ruby's `Integer#[]` with a range: the integer shifted down to the range's first bit, or up
+/// when that is below zero, and cut to the range's length when the range runs upward.
+fn bit_span(n: &Int, range: &Range) -> Result<Value, Error> {
+    let shifted = if range.begin.is_negative() {
+        n.shift_left(bit_count(&range.begin.neg()))?
+    } else {
+        n.shift_right(bit_count(&range.begin))?
+    };
+    Ok(Value::Int(match &range.end {
+        None => shifted,
+        Some(end) => match range.begin.cmp(end) {
+            std::cmp::Ordering::Less => {
+                let length = end.sub(&range.begin)?;
+                let length = if range.exclusive { length } else { length.add(&Int::ONE)? };
+                shifted.low_bits(bit_count(&length))?
+            }
+            std::cmp::Ordering::Equal if range.exclusive => Int::ZERO,
+            std::cmp::Ordering::Equal => shifted.low_bits(1)?,
+            std::cmp::Ordering::Greater => shifted,
+        },
+    }))
 }
 
 /// Liquid's `self` answers lookups from its scope, so a variable named `size` is found by
@@ -254,4 +447,83 @@ pub fn for_items(
         Value::Object(host) => Items::List(host.slice(from, to, cx)?.unwrap_or_default()),
         _ => Items::List(Vec::new()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::inspect;
+    use crate::{Environment, ParseOptions, RenderOptions};
+
+    /// What Ruby 4.0 answers for `item[key]`, as `p` prints it.
+    #[test]
+    fn a_property_is_the_subscript_of_the_items_ruby_class() {
+        let env = Environment::builder().build();
+        let mut cx =
+            Context::new(env, ParseOptions::default(), Value::Nil, RenderOptions::default());
+        let mut show = |item: Value, key: Value| match property(&item, &key, &mut cx) {
+            Ok(Some(found)) => inspect(&found, &mut cx).unwrap().to_string_lossy().into_owned(),
+            Ok(None) => "no []".to_string(),
+            Err(error) => match error.cause_class() {
+                Some(class) => format!("{class}: {}", error.cause().unwrap_or_default()),
+                None => error.message().to_string(),
+            },
+        };
+        let text = || Value::str("abcabc");
+        let range = |begin: i64, end: i64| Value::range(begin, end);
+        let list = || Value::array([10, 20, 30].map(Value::from));
+        let big = || Value::Int(Int::pow2(70).unwrap());
+
+        assert_eq!(show(Value::hash([("a", Value::from(1))]), Value::str("a")), "1");
+        assert_eq!(show(Value::hash([("a", Value::from(1))]), Value::from(0)), "nil");
+
+        assert_eq!(show(text(), Value::str("bc")), "\"bc\"");
+        assert_eq!(show(text(), Value::str("zz")), "nil");
+        assert_eq!(show(text(), Value::from(1)), "\"b\"");
+        assert_eq!(show(text(), Value::from(-1)), "\"c\"");
+        assert_eq!(show(text(), Value::from(99)), "nil");
+        assert_eq!(show(text(), Value::from(1.7)), "\"b\"");
+        assert_eq!(show(text(), range(1, 2)), "\"bc\"");
+        assert_eq!(show(Value::str("abc"), range(3, 5)), "\"\"");
+        assert_eq!(show(Value::str("abc"), range(4, 5)), "nil");
+        assert_eq!(show(Value::str("abc"), range(-2, -1)), "\"bc\"");
+        assert_eq!(show(Value::str("abc"), range(2, 1)), "\"\"");
+        assert_eq!(show(text(), Value::Nil), "cannot select the property ''");
+        assert_eq!(show(text(), Value::from(true)), "cannot select the property 'true'");
+        assert_eq!(show(text(), big()), "RangeError: bignum too big to convert into 'long'");
+        assert_eq!(
+            show(text(), Value::from(1e30)),
+            "RangeError: float 1e+30 out of range of integer"
+        );
+        assert_eq!(
+            show(text(), Value::from(f64::NAN)),
+            "RangeError: float NaN out of range of integer"
+        );
+
+        assert_eq!(show(list(), Value::from(-1)), "30");
+        assert_eq!(show(list(), Value::from(99)), "nil");
+        assert_eq!(show(list(), range(1, 2)), "[20, 30]");
+        assert_eq!(show(list(), range(3, 5)), "[]");
+        assert_eq!(show(list(), range(4, 5)), "nil");
+        assert_eq!(show(list(), Value::str("a")), "cannot select the property 'a'");
+
+        assert_eq!(show(Value::from(5), Value::from(0)), "1");
+        assert_eq!(show(Value::from(5), Value::from(1)), "0");
+        assert_eq!(show(Value::from(5), Value::from(-1)), "0");
+        assert_eq!(show(Value::from(-3), Value::from(99)), "1");
+        assert_eq!(show(Value::from(-3), big()), "1");
+        assert_eq!(show(Value::from(5), Value::from(0.5)), "1");
+        assert_eq!(show(Value::from(5), Value::from(f64::NAN)), "FloatDomainError: NaN");
+        assert_eq!(show(Value::from(13), range(1, 3)), "6");
+        assert_eq!(show(Value::from(13), range(3, 1)), "1");
+        assert_eq!(show(Value::from(5), range(-1, 2)), "10");
+        assert_eq!(show(Value::from(-3), range(0, 3)), "13");
+        assert_eq!(show(Value::from(5), range(0, 0)), "1");
+        assert_eq!(show(big(), range(60, 72)), "1024");
+        assert_eq!(show(Value::from(5), Value::str("a")), "cannot select the property 'a'");
+
+        for item in [Value::Nil, Value::from(true), Value::from(1.5), range(1, 3)] {
+            assert_eq!(show(item, Value::str("a")), "no []");
+        }
+    }
 }
