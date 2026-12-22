@@ -142,8 +142,9 @@ fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
   file raises the same text, move it there (the rule is under "One rule, one place"). An error
   Ruby raises that is not a Liquid error, such as `Encoding::CompatibilityError`, is
   `Error::internal_with_class(class, message)`.
-- **The context.** `cx.now()` and `cx.utc_offset()` are the clock, `cx.register::<T>()` a host
-  value, and `cx.invoke(name, input, args)` another filter.
+- **The context.** `cx.now()`, `cx.utc_offset()` and `cx.zone_at(seconds)` are the clock and
+  the zone, `cx.register::<T>()` a host value, and `cx.invoke(name, input, args)` another
+  filter.
 - If `value/` lacks what you need, add it there, small and additive, and say so in your report.
   Everything `pub` in a file of `value/` is exported to hosts as well, so `value/mod.rs` does
   not change, and `pub` there is a promise: make a helper `pub` when it is a rule of the value

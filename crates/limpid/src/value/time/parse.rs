@@ -16,7 +16,7 @@
 use std::sync::OnceLock;
 
 use super::regex::{Pattern, is_alnum};
-use super::{Time, Zone, days_from_civil, is_leap, local_zone};
+use super::{LocalZone, Time, Zone, days_from_civil, is_leap};
 use crate::error::Error;
 use crate::render::Timestamp;
 use crate::value::{Encoding, Int, Str};
@@ -24,11 +24,11 @@ use crate::value::{Encoding, Int, Str};
 /// The longest text `Date._parse` reads, in bytes.
 const LIMIT: usize = 128;
 
-/// See [`Time::parse`].
+/// See [`Time::parse`]. `zone` is the zone of a text that names none.
 pub(super) fn parse(
     text: &Str,
     now: Option<Timestamp>,
-    utc_offset: i32,
+    zone: &LocalZone,
 ) -> Result<Option<Time>, Error> {
     if text.byte_len() > LIMIT {
         return Ok(None);
@@ -37,7 +37,7 @@ pub(super) fn parse(
         return Ok(None);
     };
     let found = find(text, patterns)?;
-    make_time(&found, Clock { now, offset: utc_offset })
+    make_time(&found, Clock { now, zone })
 }
 
 /// The characters Ruby's patterns see. `None` for bytes that are not text in the string's
@@ -696,23 +696,29 @@ fn run_of_digits(found: &mut Found, groups: &Groups) {
 /// The render's clock, which gives what the text leaves out, and its zone, which is that of
 /// a text that names none.
 #[derive(Clone, Copy)]
-struct Clock {
+struct Clock<'a> {
     now: Option<Timestamp>,
-    offset: i32,
+    zone: &'a LocalZone,
 }
 
-impl Clock {
+impl Clock<'_> {
     /// Now, as a zone `offset` seconds east of UTC shows it.
     fn at(&self, offset: i32) -> Option<Time> {
         let now = self.now?;
-        Time::local(Int::from(now.seconds), now.nanos, offset)
+        Time::build(Int::from(now.seconds), now.nanos, "", offset, Zone::Offset)
+    }
+
+    /// Now, as the render's own zone shows it.
+    fn local(&self) -> Option<Time> {
+        let now = self.now?;
+        Time::local(Int::from(now.seconds), now.nanos, self.zone)
     }
 }
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
 /// `make_time` of Ruby's `time.rb`.
-fn make_time(found: &Found, clock: Clock) -> Result<Option<Time>, Error> {
+fn make_time(found: &Found, clock: Clock<'_>) -> Result<Option<Time>, Error> {
     let nothing = found.year.is_none()
         && found.yday.is_none()
         && found.mon.is_none()
@@ -735,7 +741,7 @@ fn make_time(found: &Found, clock: Clock) -> Result<Option<Time>, Error> {
         |offset: i64| i32::try_from(offset).ok().filter(|offset| offset.unsigned_abs() < 86_400);
     let now = match (clock.now, offset) {
         (None, _) => None,
-        (Some(_), None) => clock.at(clock.offset),
+        (Some(_), None) => clock.local(),
         (Some(_), Some(offset)) => match within_a_day(offset) {
             Some(offset) => clock.at(offset),
             None => return Ok(None),
@@ -787,20 +793,21 @@ fn make_time(found: &Found, clock: Clock) -> Result<Option<Time>, Error> {
         let Some(seconds) = civil.seconds()? else {
             return Ok(None);
         };
-        let seconds = seconds.sub(&Int::from(clock.offset)).ok();
-        let zone = local_zone(clock.offset);
-        return Ok(seconds.and_then(|s| Time::build(s, nanos, finer, clock.offset, zone)));
+        // `Time.local`: the fields are what the zone's own clocks show.
+        let instant = clock.zone.instant_of(&seconds);
+        return Ok(instant.and_then(|at| Time::local_with(at, nanos, finer, clock.zone)));
     };
     let Some(seconds) = civil.shifted(offset).seconds()? else {
         return Ok(None);
     };
-    // `force_zone!`: UTC by name is UTC, the render's own offset is its zone, and any other
-    // offset is that offset.
-    let named_utc = found.zone.as_deref().is_some_and(is_utc);
-    let (offset, zone) = if named_utc {
-        (0, Zone::Utc)
-    } else if offset == i64::from(clock.offset) {
-        (clock.offset, local_zone(clock.offset))
+    // `force_zone!`: UTC by name is UTC, the offset the render's own zone has at that moment
+    // is that zone, and any other offset is the offset alone.
+    if found.zone.as_deref().is_some_and(is_utc) {
+        return Ok(Time::build(seconds, nanos, finer, 0, Zone::Utc));
+    }
+    let (local, zone) = clock.zone.at(&seconds);
+    let (offset, zone) = if offset == i64::from(local) {
+        (local, zone)
     } else {
         match within_a_day(offset) {
             Some(offset) => (offset, Zone::Offset),
@@ -812,7 +819,7 @@ fn make_time(found: &Found, clock: Clock) -> Result<Option<Time>, Error> {
 
 /// The day of the year, `2020-060`. Ruby guesses a month and a day as if every month had 31
 /// days, sees how far the guess is from the day wanted, and moves it there.
-fn of_year_day(found: &Found, yday: &Int, clock: Clock) -> Result<Option<Time>, Error> {
+fn of_year_day(found: &Found, yday: &Int, clock: Clock<'_>) -> Result<Option<Time>, Error> {
     let Some(yday) = yday.as_i64().filter(|yday| (1..=366).contains(yday)) else {
         return Ok(None);
     };
@@ -832,7 +839,7 @@ fn of_year_day(found: &Found, yday: &Int, clock: Clock) -> Result<Option<Time>, 
     let (mut mon, mut day) = (mon, day.saturating_add(diff));
     if day > 28 {
         // The year is the text's, or now's. Without either Ruby has nothing to compute with.
-        let year = found.year.clone().or_else(|| Some(clock.at(clock.offset)?.fields.year));
+        let year = found.year.clone().or_else(|| Some(clock.local()?.fields.year));
         let Some(year) = year else {
             return Err(Error::internal_with_class(
                 "NoMethodError",
@@ -1104,7 +1111,7 @@ mod tests {
 
     /// `Time.parse(text)` at 2024-01-01 00:01:58 UTC, as Ruby's `inspect` shows it.
     fn at(text: &str, offset: i32) -> String {
-        match parse(&Str::new(text), Some(NOW), offset) {
+        match parse(&Str::new(text), Some(NOW), &LocalZone::Fixed(offset)) {
             Ok(Some(time)) => String::from_utf8(time.print(true).as_bytes().to_vec()).unwrap(),
             Ok(None) => "ArgumentError".to_string(),
             Err(error) => format!("{error:?}"),
@@ -1262,9 +1269,9 @@ mod tests {
         assert_eq!(inspect(&format!("2020-01-02{}", " ".repeat(118))), "2020-01-02 00:00:00 +0000");
         assert_eq!(inspect(&format!("2020-01-02{}", " ".repeat(119))), "ArgumentError");
         let broken = Str::from_bytes(b"2020-01-02 \xff".to_vec(), Encoding::Utf8);
-        assert!(matches!(parse(&broken, Some(NOW), 0), Ok(None)));
+        assert!(matches!(parse(&broken, Some(NOW), &LocalZone::Fixed(0)), Ok(None)));
         let binary = Str::from_bytes(b"2020-01-02 \xff".to_vec(), Encoding::Binary);
-        assert!(matches!(parse(&binary, Some(NOW), 0), Ok(Some(_))));
+        assert!(matches!(parse(&binary, Some(NOW), &LocalZone::Fixed(0)), Ok(Some(_))));
     }
 
     #[test]
@@ -1285,7 +1292,7 @@ mod tests {
 
     #[test]
     fn without_a_clock_the_parts_left_out_are_those_of_the_epoch() {
-        let parse = |text: &str| match parse(&Str::new(text), None, 0) {
+        let parse = |text: &str| match parse(&Str::new(text), None, &LocalZone::Fixed(0)) {
             Ok(Some(time)) => String::from_utf8(time.print(true).as_bytes().to_vec()).unwrap(),
             Ok(None) => "ArgumentError".to_string(),
             Err(error) => format!("{error:?}"),

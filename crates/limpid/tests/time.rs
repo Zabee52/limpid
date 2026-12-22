@@ -7,7 +7,9 @@
 use limpid::value::{Date, Temporal, Time, to_date};
 use limpid::{
     Arity, Environment, ErrorKind, ParseOptions, RenderMode, RenderOptions, Str, Timestamp, Value,
+    ZoneOffset,
 };
+use std::sync::Arc;
 
 /// 2024-01-01 00:01:58 UTC.
 const NOW: Timestamp = Timestamp { seconds: 1_704_067_318, nanos: 0 };
@@ -218,6 +220,83 @@ fn the_render_s_zone_is_that_of_the_clock_and_of_a_text_without_one() {
     );
     assert_eq!(in_seoul("{{ '10:30 EST' | date: '%F %T %z' }}"), "2023-12-31 10:30:00 -0500");
     assert_eq!(in_seoul("{{ '2020-06-15T12:00:00+02:00' | date: '%s %z' }}"), "1592215200 +0200");
+}
+
+/// America/New_York through 2024, as a host would answer from its zone database: the clocks
+/// go forward at 2024-03-10 07:00 UTC and back at 2024-11-03 06:00 UTC.
+fn new_york(seconds: i64) -> ZoneOffset {
+    if (1_710_054_000..1_730_613_600).contains(&seconds) {
+        ZoneOffset { utc_offset: -14_400, name: Some("EDT".to_owned()) }
+    } else {
+        ZoneOffset { utc_offset: -18_000, name: Some("EST".to_owned()) }
+    }
+}
+
+/// What Ruby Liquid prints under `TZ=America/New_York` at 2024-01-15 12:00 there.
+#[test]
+fn a_zone_with_rules_has_the_offset_of_each_date() {
+    let now = Timestamp { seconds: 1_705_338_000, nanos: 0 };
+    let show = |input: &str| {
+        let options =
+            RenderOptions { now: Some(now), zone: Some(Arc::new(new_york)), ..Default::default() };
+        let source = format!("{{{{ {input} | date: '%Y-%m-%d %H:%M:%S %z %Z %s' }}}}");
+        render(&source, Value::Nil, options)
+    };
+    // The clock and an epoch number are shown as the zone has them on their own date.
+    assert_eq!(show("'now'"), "2024-01-15 12:00:00 -0500 EST 1705338000");
+    assert_eq!(show("1720000000"), "2024-07-03 05:46:40 -0400 EDT 1720000000");
+    assert_eq!(show("'1720000000'"), "2024-07-03 05:46:40 -0400 EDT 1720000000");
+    assert_eq!(show("1704067200"), "2023-12-31 19:00:00 -0500 EST 1704067200");
+    // A text that names no zone is read as the zone's clocks showed it on that date.
+    assert_eq!(show("'2024-07-03 10:00'"), "2024-07-03 10:00:00 -0400 EDT 1720015200");
+    assert_eq!(show("'2024-01-03 10:00'"), "2024-01-03 10:00:00 -0500 EST 1704294000");
+    assert_eq!(show("'10:00'"), "2024-01-15 10:00:00 -0500 EST 1705330800");
+    assert_eq!(show("'jul 3'"), "2024-07-03 00:00:00 -0400 EDT 1719979200");
+    assert_eq!(show("'jul 3 10:00'"), "2024-07-03 10:00:00 -0400 EDT 1720015200");
+    assert_eq!(show("'jul'"), "2024-07-01 00:00:00 -0400 EDT 1719806400");
+    assert_eq!(show("'3rd'"), "2024-01-03 00:00:00 -0500 EST 1704258000");
+    assert_eq!(show("'2024-185'"), "2024-07-03 00:00:00 -0400 EDT 1719979200");
+    assert_eq!(show("'2024-185 10:00'"), "2024-07-03 10:00:00 -0400 EDT 1720015200");
+    // The hour the clocks skip is read with the offset from before it.
+    assert_eq!(show("'2024-03-10 01:59:59'"), "2024-03-10 01:59:59 -0500 EST 1710053999");
+    assert_eq!(show("'2024-03-10 02:00'"), "2024-03-10 03:00:00 -0400 EDT 1710054000");
+    assert_eq!(show("'2024-03-10 02:30'"), "2024-03-10 03:30:00 -0400 EDT 1710055800");
+    assert_eq!(show("'2024-03-10 03:00'"), "2024-03-10 03:00:00 -0400 EDT 1710054000");
+    // The hour they show twice is the second of the two.
+    assert_eq!(show("'2024-11-03 00:59:59'"), "2024-11-03 00:59:59 -0400 EDT 1730609999");
+    assert_eq!(show("'2024-11-03 01:00'"), "2024-11-03 01:00:00 -0500 EST 1730613600");
+    assert_eq!(show("'2024-11-03 01:30'"), "2024-11-03 01:30:00 -0500 EST 1730615400");
+    assert_eq!(show("'2024-11-03 02:00'"), "2024-11-03 02:00:00 -0500 EST 1730617200");
+    // A text that names the offset the zone has at that moment is in the zone, and one that
+    // names another has that offset and no name.
+    assert_eq!(show("'2024-07-03 10:00 -0400'"), "2024-07-03 10:00:00 -0400 EDT 1720015200");
+    assert_eq!(show("'2024-01-03 10:00 -0500'"), "2024-01-03 10:00:00 -0500 EST 1704294000");
+    assert_eq!(show("'2024-07-03 10:00 EDT'"), "2024-07-03 10:00:00 -0400 EDT 1720015200");
+    assert_eq!(show("'2024-07-03 10:00 -0500'"), "2024-07-03 10:00:00 -0500  1720018800");
+    assert_eq!(show("'2024-07-03 10:00 EST'"), "2024-07-03 10:00:00 -0500  1720018800");
+    assert_eq!(show("'2024-07-03 10:00 UTC'"), "2024-07-03 10:00:00 +0000 UTC 1720000800");
+}
+
+#[test]
+fn a_host_reads_the_zone_of_a_render() {
+    let env = Environment::builder()
+        .filter_fn("zone", Arity::exactly(0), |input, _args, cx| {
+            let seconds = input.as_int().and_then(|int| int.as_i64()).unwrap_or_default();
+            let zone = cx.zone_at(seconds);
+            let name = zone.name.unwrap_or_else(|| "none".to_owned());
+            Ok(format!("{name} {} {}", zone.utc_offset, cx.utc_offset()).into())
+        })
+        .build();
+    let template = env.parse("{{ 1720000000 | zone }}", &ParseOptions::default()).unwrap();
+    let show = |options: RenderOptions| {
+        String::from_utf8(template.render(&Value::Nil, options).unwrap().output).unwrap()
+    };
+    let now = Some(Timestamp { seconds: 1_705_338_000, nanos: 0 });
+    let rules = RenderOptions { now, zone: Some(Arc::new(new_york)), ..Default::default() };
+    // The offset of the render is the one the zone has now.
+    assert_eq!(show(rules), "EDT -14400 -18000");
+    // The rules replace the fixed offset, which names no zone.
+    assert_eq!(show(at(now, 3600)), "none 3600 3600");
 }
 
 #[test]

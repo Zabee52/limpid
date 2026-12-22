@@ -23,7 +23,7 @@ use crate::error::{
 };
 use crate::partials::{Partial, Partials};
 use crate::syntax::{Expr, ParseMode};
-use crate::value::{self, Int, Object, Str, Value, to_liquid};
+use crate::value::{self, Int, LocalZone, Object, Str, Value, ZoneOffset, to_liquid};
 use crate::{Environment, ErrorRenderer, GlobalFilter, ParseOptions, RenderOptions, Template};
 use meter::Meter;
 
@@ -99,7 +99,7 @@ pub struct Context {
     strict_variables: bool,
     strict_filters: bool,
     now: Option<Timestamp>,
-    utc_offset: i32,
+    zone: LocalZone,
     global_filter: Option<GlobalFilter>,
     exception_renderer: Option<ErrorRenderer>,
 }
@@ -129,7 +129,10 @@ impl Context {
             strict_variables: options.strict_variables,
             strict_filters: options.strict_filters,
             now: options.now,
-            utc_offset: options.utc_offset,
+            zone: match options.zone {
+                Some(rules) => LocalZone::Rules(rules),
+                None => LocalZone::Fixed(options.utc_offset),
+            },
             global_filter: options.global_filter,
             exception_renderer: options.exception_renderer,
         }
@@ -476,9 +479,24 @@ impl Context {
         self.now
     }
 
-    /// The render's time zone, in seconds east of UTC.
+    /// The render's time zone, in seconds east of UTC. A zone with rules has the offset they
+    /// give for now, or for the Unix epoch in a render without a clock.
     pub fn utc_offset(&self) -> i32 {
-        self.utc_offset
+        self.zone_at(self.now.map_or(0, |now| now.seconds)).utc_offset
+    }
+
+    /// The render's time zone at the instant `seconds` since the Unix epoch: its offset, and
+    /// its name when the host's rules give one.
+    pub fn zone_at(&self, seconds: i64) -> ZoneOffset {
+        match &self.zone {
+            LocalZone::Fixed(utc_offset) => ZoneOffset { utc_offset: *utc_offset, name: None },
+            LocalZone::Rules(rules) => rules(seconds),
+        }
+    }
+
+    /// The zone of the render's own times.
+    pub(crate) fn zone(&self) -> LocalZone {
+        self.zone.clone()
     }
 
     // Errors.

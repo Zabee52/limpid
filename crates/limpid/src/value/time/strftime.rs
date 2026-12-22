@@ -852,12 +852,13 @@ mod tests {
 
     #[test]
     fn integers_past_ruby_s_small_ones_pad_before_their_sign() {
-        let far = Time::local(crate::value::Int::parse("-100000000000000000000").unwrap(), 0, 0);
+        let utc = crate::value::LocalZone::Fixed(0);
+        let far = Time::local(crate::value::Int::parse("-100000000000000000000").unwrap(), 0, &utc);
         let far = far.unwrap();
         assert_eq!(format(&far, "%25s"), "000-100000000000000000000");
         assert_eq!(format(&far, "%Y"), "-3168873848712");
         let further = crate::value::Int::parse("-10000000000000000000000000000").unwrap();
-        let further = Time::local(further, 0, 0).unwrap();
+        let further = Time::local(further, 0, &utc).unwrap();
         assert_eq!(
             format(&further, "%Y|%30Y"),
             "-316887385068114307676|00000000-316887385068114307676"

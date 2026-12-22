@@ -178,11 +178,17 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `strftime` is a port of Ruby's `strftime.c`, and for a `Date` of the date gem's, which
   differs. `Time::parse` is a port of `Date._parse` and of `make_time` in Ruby's `time.rb`, on
   a small matcher for Ruby's own patterns (`value/time/regex.rs`), so that the patterns stay
-  as Ruby wrote them. A zone is an offset, and the engine has no zone database: the clock, an
-  epoch number and a text without a zone are at the render's one offset whatever the date, so
-  where the host's zone has daylight saving a date of the other season is an hour from
-  Ruby's. `%Z` prints a name only for UTC and for a zone the host named, and nothing for
-  local time in any other zone, where Ruby prints the zone's abbreviation.
+  as Ruby wrote them. The engine has no zone database, so the render's zone is the host's
+  to describe, in one of two ways. As one offset, `RenderOptions.utc_offset`: the clock, an
+  epoch number and a text without a zone are at that offset whatever the date, and `%Z`
+  prints a name only for UTC, where Ruby prints the zone's abbreviation. Or as rules,
+  `RenderOptions.zone`, a function from an instant to the zone's offset and name then
+  (`ZoneOffset`), which a host answers from its own zone database: then each of those times
+  has the offset and the name of its own date, as under Ruby's `TZ`. A text without a zone is
+  Ruby's `Time.local`, read from the rules alone (`LocalZone::instant_of` in `value/time.rs`):
+  an hour the clocks show twice is the second of the two, and an hour they skip is read with
+  the offset from before it. A zone whose offset changes with the date and that the host
+  gives as one offset is an hour from Ruby's in the other season.
 - **Relations.** One function each, never one `PartialEq`: truth; loose equality (`==`, for
   conditions, `where` and `contains`); key equality and its hash (`eql?`, for hash keys and
   `uniq`), under which `1`, `1.0` and `"1"` differ; and ordering (`<=>`, for `sort`, `<` and `>`).
@@ -315,8 +321,9 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   what it wrote, as `tablerow` does for each row and cell, so that a limit stops the tag
   there. `Output` is also the string builder of a filter that joins strings, since it follows
   their encodings.
-- **Time.** `RenderOptions` carries the current time and the zone's offset, and `cx.now()` and
-  `cx.utc_offset()` read them. The engine never reads the clock. `value::to_date` turns them
+- **Time.** `RenderOptions` carries the current time and the zone, as one offset or as the
+  host's rules, and `cx.now()`, `cx.utc_offset()` (the zone's offset now) and
+  `cx.zone_at(seconds)` read them. The engine never reads the clock. `value::to_date` turns them
   into the `Time` that `now` and `today` are, and gives `Time::parse` the parts a text leaves
   out. In a render without a clock `now` is no time, so the `date` filter gives it back, and
   what a text leaves out is 1970-01-01 00:00:00.
@@ -470,7 +477,8 @@ templates by it.
 the render recorded. In raise mode the first error is the `Err` of `render` instead. `globals` is
 a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first use.
 `RenderOptions` carries `mode` (raise or inline, inline by default), `strict_variables`,
-`strict_filters`, `limits`, `registers`, `partials`, `now` and `utc_offset` in seconds, UTC by
-default, and Ruby Liquid's two hooks, both absent by default: `global_filter`, a function
+`strict_filters`, `limits`, `registers`, `partials`, `now`, the zone as `utc_offset` in seconds,
+UTC by default, or as `zone`, the rules of one whose offset changes with the date, which
+replace it, and Ruby Liquid's two hooks, both absent by default: `global_filter`, a function
 `Fn(Value, &mut Context) -> Result<Value, Error>`, and `exception_renderer`, a function
 `Fn(&Error) -> String`.

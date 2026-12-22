@@ -107,10 +107,15 @@ impl Time {
         self
     }
 
-    /// A time as the render's own clock gives it: Ruby's `Time.at(seconds)`. Ruby names the
-    /// local zone, and the engine knows the name of one zone only, UTC.
-    pub(crate) fn local(seconds: Int, nanos: u32, utc_offset: i32) -> Option<Time> {
-        Time::build(seconds, nanos, "", utc_offset, local_zone(utc_offset))
+    /// A time as the render's own zone shows it: Ruby's `Time.at(seconds)`.
+    pub(crate) fn local(seconds: Int, nanos: u32, zone: &LocalZone) -> Option<Time> {
+        Time::local_with(seconds, nanos, "", zone)
+    }
+
+    /// [`Time::local`] with the digits of the fraction past the nanoseconds.
+    fn local_with(seconds: Int, nanos: u32, finer: &str, zone: &LocalZone) -> Option<Time> {
+        let (offset, zone) = zone.at(&seconds);
+        Time::build(seconds, nanos, finer, offset, zone)
     }
 
     /// `None` when the moment is too far from the epoch for integers the engine computes with.
@@ -156,7 +161,7 @@ impl Time {
         now: Option<Timestamp>,
         utc_offset: i32,
     ) -> Result<Option<Time>, Error> {
-        parse::parse(text, now, utc_offset)
+        parse::parse(text, now, &LocalZone::Fixed(utc_offset))
     }
 
     /// Ruby's `strftime`. The result has the format's encoding.
@@ -270,10 +275,75 @@ impl Time {
     }
 }
 
-/// The zone of a time the render's clock gives: Ruby would name it, and the engine can name
-/// only UTC.
-fn local_zone(utc_offset: i32) -> Zone {
-    if utc_offset == 0 { Zone::Named(Arc::from("UTC")) } else { Zone::Offset }
+/// The offset of a time zone at one instant, and the name the zone has then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ZoneOffset {
+    /// Seconds east of UTC.
+    pub utc_offset: i32,
+    /// The zone's abbreviation at that instant, such as `EDT`, which `%Z` prints. `None`
+    /// prints nothing.
+    pub name: Option<String>,
+}
+
+/// A time zone whose offset changes with the date, as one with daylight saving does: given
+/// an instant in seconds since the Unix epoch, the zone's offset and name then. The engine
+/// has no zone database, so these are the host's rules.
+pub type ZoneRules = Arc<dyn Fn(i64) -> ZoneOffset + Send + Sync>;
+
+/// The zone of a render's own times: the clock, an epoch number and a text that names no
+/// zone.
+#[derive(Clone)]
+pub(crate) enum LocalZone {
+    /// One offset whatever the date. Ruby would name the zone, and the engine can name only
+    /// UTC.
+    Fixed(i32),
+    /// The host's rules.
+    Rules(ZoneRules),
+}
+
+impl LocalZone {
+    /// The offset and the name of the zone at an instant.
+    fn at(&self, seconds: &Int) -> (i32, Zone) {
+        match self {
+            LocalZone::Fixed(0) => (0, Zone::Named(Arc::from("UTC"))),
+            LocalZone::Fixed(offset) => (*offset, Zone::Offset),
+            LocalZone::Rules(rules) => {
+                // The rules answer for an instant an `i64` holds, and for the nearest one
+                // beyond that.
+                let edge = if seconds.is_negative() { i64::MIN } else { i64::MAX };
+                let found = rules(seconds.as_i64().unwrap_or(edge));
+                let offset = found.utc_offset.clamp(MAX_OFFSET.saturating_neg(), MAX_OFFSET);
+                (offset, found.name.map_or(Zone::Offset, |name| Zone::Named(Arc::from(name))))
+            }
+        }
+    }
+
+    /// The instant at which the zone's own clocks show `local`, which counts seconds as if
+    /// they showed UTC: Ruby's `Time.local`. Where the clocks are set back and show an hour
+    /// twice, the instant is the later one, and an hour they skip is read with the offset
+    /// from before it, which is what Ruby answers.
+    fn instant_of(&self, local: &Int) -> Option<Int> {
+        let with = |offset: i32| local.sub(&Int::from(i64::from(offset))).ok();
+        if let LocalZone::Fixed(offset) = self {
+            return with(*offset);
+        }
+        // A day either side of the reading is past any change of the clocks that could
+        // touch it. Each offset found there is a candidate, and it holds when the zone has
+        // that offset at the instant it leads to.
+        let day = Int::from(SECONDS_PER_DAY);
+        let before = self.at(&local.sub(&day).ok()?).0;
+        let after = self.at(&local.add(&day).ok()?).0;
+        if before == after {
+            return with(before);
+        }
+        let (earlier, later) = (with(before.max(after))?, with(before.min(after))?);
+        let holds = |instant: &Int, offset: i32| self.at(instant).0 == offset;
+        if holds(&later, before.min(after)) || !holds(&earlier, before.max(after)) {
+            Some(later)
+        } else {
+            Some(earlier)
+        }
+    }
 }
 
 /// What the `date` filter formats: Ruby's `Time` or `Date`, the two values with a `strftime`.
@@ -319,10 +389,10 @@ pub fn to_date(value: &Value, cx: &mut Context) -> Result<Option<Temporal>, Erro
         Some(View::Date(date)) => return Ok(Some(Temporal::Date(date.clone()))),
         None => {}
     }
-    let utc_offset = cx.utc_offset();
+    let zone = cx.zone();
     // Ruby's `Time.at`. Ruby has a time for every integer, and the engine for every integer
     // it can hold.
-    let at = |seconds: Option<Int>| match seconds.and_then(|s| Time::local(s, 0, utc_offset)) {
+    let at = |seconds: Option<Int>| match seconds.and_then(|s| Time::local(s, 0, &zone)) {
         Some(time) => Ok(Some(Temporal::Time(time))),
         None => Err(Error::from(MathError::TooLarge)),
     };
@@ -342,12 +412,12 @@ pub fn to_date(value: &Value, cx: &mut Context) -> Result<Option<Temporal>, Erro
     let time = match text.as_bytes() {
         b"now" | b"today" => {
             let now = cx.now();
-            now.and_then(|now| Time::local(Int::from(now.seconds), now.nanos, utc_offset))
+            now.and_then(|now| Time::local(Int::from(now.seconds), now.nanos, &zone))
         }
         digits if digits.iter().all(u8::is_ascii_digit) => {
             return at(std::str::from_utf8(digits).ok().and_then(Int::parse));
         }
-        _ => Time::parse(&text, cx.now(), utc_offset)?,
+        _ => parse::parse(&text, cx.now(), &zone)?,
     };
     Ok(time.map(Temporal::Time))
 }
@@ -761,10 +831,10 @@ mod tests {
     #[test]
     fn years_of_any_size_have_a_calendar() {
         let huge = Int::parse("100000000000000000000").unwrap();
-        let time = Time::local(huge, 0, 0).unwrap();
+        let time = Time::local(huge, 0, &LocalZone::Fixed(0)).unwrap();
         assert_eq!(time.fields.year.to_string(), "3168873852651");
         assert_eq!((time.fields.mon, time.fields.mday, time.fields.wday), (2, 22, 6));
-        let before = Time::local(huge_negative(), 0, 0).unwrap();
+        let before = Time::local(huge_negative(), 0, &LocalZone::Fixed(0)).unwrap();
         assert_eq!(before.fields.year.to_string(), "-316887385068114309645621034627737");
         assert_eq!((before.fields.mon, before.fields.mday, before.fields.wday), (1, 19, 1));
     }

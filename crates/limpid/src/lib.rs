@@ -34,7 +34,9 @@ pub use partials::{Partial, Partials};
 pub use render::{Body, Context, ForLoop, Interrupt, Limits, Output, Registers, Timestamp};
 pub use syntax::{Condition, Construct, Ended, Expr, Grammar, ParseMode, TagParser, Variable};
 pub use tags::{Node, Tag};
-pub use value::{Date, Encoding, Hash, Int, Object, Range, Str, Time, Value};
+pub use value::{
+    Date, Encoding, Hash, Int, Object, Range, Str, Time, Value, ZoneOffset, ZoneRules,
+};
 
 use syntax::Slots;
 
@@ -246,8 +248,14 @@ pub struct RenderOptions {
     pub partials: Option<Arc<dyn Partials>>,
     /// What `now` and `today` mean. The engine never reads the clock.
     pub now: Option<Timestamp>,
-    /// The time zone, in seconds east of UTC.
+    /// The time zone, in seconds east of UTC, for a zone that has one offset all year.
     pub utc_offset: i32,
+    /// The time zone as rules, for one whose offset changes with the date, as with daylight
+    /// saving: a function from an instant to the zone's offset and name then, which the host
+    /// answers from its own zone database. It replaces `utc_offset`. The clock, an epoch
+    /// number and a text that names no zone are then shown and read as the zone has them on
+    /// their own date, and `%Z` prints the name.
+    pub zone: Option<ZoneRules>,
     /// Ruby Liquid's `global_filter`, which is how a host escapes HTML: the value of every
     /// `{{ }}`, `echo` and `assign` passes through it after its own filters, before it is
     /// written or stored. So a value that is assigned and then written passes twice, as in
