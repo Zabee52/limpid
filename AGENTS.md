@@ -88,7 +88,8 @@ fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
 - **The context.** `cx.now()` and `cx.utc_offset()` are the clock, `cx.register::<T>()` a host
   value, and `cx.invoke(name, input, args)` another filter.
 - If `value/` lacks what you need, add it there, small and additive, and say so in your report.
-  A helper only your family uses stays in your file.
+  Everything public in a file of `value/` is exported, so `value/mod.rs` does not change. A
+  helper only your family uses stays in your file.
 
 Run the family's specs with `scripts/spec -n /append/`, ask the reference with `scripts/versus`,
 and finish with `scripts/gate`.

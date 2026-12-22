@@ -15,22 +15,16 @@ mod str;
 
 use std::sync::Arc;
 
-pub use access::{Items, first, for_items, items, last, lookup, size};
-pub use convert::{
-    parse_integer, string_to_f64, string_to_i, to_i, to_integer, to_liquid, to_liquid_value,
-    to_number,
-};
-pub use hash::Hash;
-pub use num::{Decimal, Int, MathError, Number, compare_int_float};
-pub use object::Object;
-pub use print::{float_to_s, inspect, inspect_str, to_s, write};
-pub use relate::{
-    OrderOp, compare, contains, find_bytes, is_blank, is_empty, key_eq, key_hash, loose_eq, order,
-    truthy,
-};
-pub use str::{
-    Encoding, Str, concat, is_space_byte, is_strip_byte, lstrip, rstrip, strip, strip_text,
-};
+// Everything public in a file of `value/` is part of the model, so that a new helper needs no
+// line here and two branches that each add one do not meet in this file.
+pub use self::access::*;
+pub use self::convert::*;
+pub use self::hash::*;
+pub use self::num::*;
+pub use self::object::*;
+pub use self::print::*;
+pub use self::relate::*;
+pub use self::str::*;
 
 /// A Liquid value.
 #[derive(Clone, Debug, Default)]
