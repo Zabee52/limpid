@@ -145,8 +145,8 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   at most 10,800 digits, which Ruby does not stop at: a result past that is the error
   `Memory limits exceeded`, as is a digit string of that length that any of the three
   conversions reads. Within the cap, multiplying and dividing two integers
-  costs the product of their lengths, and reading one from text in any radix its length times
-  its limbs.
+  costs the product of their lengths, and reading one from text costs its length in decimal
+  and at most its length times its limbs in another radix.
 - **Symbols, hashes and ranges.** A symbol is only a hash key or a nested element, and becomes a
   string at `to_liquid`. A hash keeps insertion order, and a key is any value, matched by key
   equality. A range is an integer begin, an optional end and an exclusive flag, never expanded
@@ -175,9 +175,11 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `strftime` is a port of Ruby's `strftime.c`, and for a `Date` of the date gem's, which
   differs. `Time::parse` is a port of `Date._parse` and of `make_time` in Ruby's `time.rb`, on
   a small matcher for Ruby's own patterns (`value/time/regex.rs`), so that the patterns stay
-  as Ruby wrote them. A zone is an offset, and the engine has no zone database: the clock and
-  a text without a zone are at the render's one offset whatever the date, and `%Z` prints a
-  name only for UTC and for a zone the host named.
+  as Ruby wrote them. A zone is an offset, and the engine has no zone database: the clock, an
+  epoch number and a text without a zone are at the render's one offset whatever the date, so
+  where the host's zone has daylight saving a date of the other season is an hour from
+  Ruby's. `%Z` prints a name only for UTC and for a zone the host named, and nothing for
+  local time in any other zone, where Ruby prints the zone's abbreviation.
 - **Relations.** One function each, never one `PartialEq`: truth; loose equality (`==`, for
   conditions, `where` and `contains`); key equality and its hash (`eql?`, for hash keys and
   `uniq`), under which `1`, `1.0` and `"1"` differ; and ordering (`<=>`, for `sort`, `<` and `>`).
