@@ -326,6 +326,13 @@ pub fn cannot_select_property(property: &str) -> Error {
     Error::argument(format!("cannot select the property '{property}'"))
 }
 
+/// Ruby's `ArgumentError` for two values that have no order: from `<` and its relatives in a
+/// condition, and from a sort whose comparison has no answer. `right` is the class of the right
+/// value, or its text when Ruby prints that instead.
+pub fn comparison_failed(left: &str, right: &str) -> Error {
+    Error::argument(format!("comparison of {left} with {right} failed"))
+}
+
 pub fn disabled_tag(tag: &str) -> Error {
     Error::new(ErrorKind::Disabled, format!("{tag} usage is not allowed in this context"))
 }

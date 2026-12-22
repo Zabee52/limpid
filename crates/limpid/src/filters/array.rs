@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use crate::error::Error;
 use crate::filters::{Arity, arg};
-use crate::value::{self, Int, Number, Str, Value};
+use crate::value::{self, Encoding, Int, Number, Str, Value};
 use crate::{Context, EnvironmentBuilder, Output};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -153,8 +153,9 @@ fn sort_natural(input: Value, args: &[Value], cx: &mut Context) -> Result<Value,
     sorted(input, arg(args, 0), cx, nil_safe_casecmp)
 }
 
-/// How `sort` or `sort_natural` orders two values.
-type Compare = fn(&Value, &Value, &mut Context) -> Result<Ordering, Error>;
+/// How `sort` or `sort_natural` orders two values. `None` is a comparison without an answer,
+/// which Ruby's `sort` refuses, naming the two items it was comparing.
+type Compare = fn(&Value, &Value, &mut Context) -> Result<Option<Ordering>, Error>;
 
 /// The items in the order of `compare`, or in the order of their `property` when one is
 /// given. With a property the reference answers nil unless every item has a `[]`, and it asks
@@ -166,18 +167,21 @@ fn sorted(
     compare: Compare,
 ) -> Result<Value, Error> {
     let items = value::items(&input, cx)?;
-    if property.is_nil() {
-        return merge_sort(items, &mut |a, b| compare(a, b, cx)).map(Value::from);
-    }
-    if !items.iter().all(value::has_subscript) {
+    let by_property = !property.is_nil();
+    if by_property && !items.iter().all(value::has_subscript) {
         return Ok(Value::Nil);
     }
-    // The property is read when two items are compared, as the reference's block does, so a
-    // single item is never asked for it.
     let sorted = merge_sort(items, &mut |a, b| {
-        let left = value::property(a, property, cx)?.unwrap_or(Value::Nil);
-        let right = value::property(b, property, cx)?.unwrap_or(Value::Nil);
-        compare(&left, &right, cx)
+        let ordering = if by_property {
+            // The property is read when two items are compared, as the reference's block
+            // does, so a single item is never asked for it.
+            let left = value::property(a, property, cx)?.unwrap_or(Value::Nil);
+            let right = value::property(b, property, cx)?.unwrap_or(Value::Nil);
+            compare(&left, &right, cx)?
+        } else {
+            compare(a, b, cx)?
+        };
+        ordering.ok_or_else(|| value::cannot_compare(a, b))
     })?;
     Ok(Value::from(sorted))
 }
@@ -186,9 +190,12 @@ fn sorted(
 /// library's sort takes no fallible comparison, and it may panic on an order that is not
 /// total, which a NaN or a host object can give.
 ///
-/// It halves the items and merges as glibc's `qsort` does, which Ruby's `sort` runs on where
-/// Liquid is served, so the comparisons happen in the reference's order and items that compare
-/// equal keep their places. The recursion is as deep as the logarithm of the length.
+/// Ruby's `sort` is the C library's `qsort_r`, so where it leaves items that compare equal
+/// depends on the platform. glibc's is this merge sort: halve, sort both halves, and merge
+/// taking the left item unless it is greater. Apple's is not stable for longer lists. This
+/// follows glibc, the library of the Linux servers Liquid runs on: equal items keep their
+/// places, and the comparisons happen in the same order. The recursion is as deep as the
+/// logarithm of the length.
 fn merge_sort<F>(mut items: Vec<Value>, compare: &mut F) -> Result<Vec<Value>, Error>
 where
     F: FnMut(&Value, &Value) -> Result<Ordering, Error>,
@@ -212,35 +219,25 @@ where
 
 /// `sort`'s order: Ruby's `<=>`, with nil after everything else. Two values `<=>` has no
 /// answer for cannot be sorted.
-fn nil_safe_compare(a: &Value, b: &Value, cx: &mut Context) -> Result<Ordering, Error> {
+fn nil_safe_compare(a: &Value, b: &Value, cx: &mut Context) -> Result<Option<Ordering>, Error> {
     match value::compare(a, b, cx)? {
-        Some(ordering) => Ok(ordering),
-        None if a.is_nil() => Ok(Ordering::Greater),
-        None if b.is_nil() => Ok(Ordering::Less),
+        Some(ordering) => Ok(Some(ordering)),
+        None if a.is_nil() => Ok(Some(Ordering::Greater)),
+        None if b.is_nil() => Ok(Some(Ordering::Less)),
         None => Err(Error::argument("cannot sort values of incompatible types")),
     }
 }
 
 /// `sort_natural`'s order: the two values as strings, compared without regard to the case of
-/// ASCII letters, with nil after everything else.
-fn nil_safe_casecmp(a: &Value, b: &Value, cx: &mut Context) -> Result<Ordering, Error> {
-    match (a.is_nil(), b.is_nil()) {
-        (true, true) => Ok(Ordering::Equal),
-        (true, false) => Ok(Ordering::Greater),
-        (false, true) => Ok(Ordering::Less),
-        (false, false) => {
-            let (left, right) = (value::to_s(a, cx)?, value::to_s(b, cx)?);
-            // Ruby's `sort` raises this when its block answers nil, which `casecmp` does for
-            // two strings whose encodings cannot be compared.
-            casecmp(&left, &right).ok_or_else(|| {
-                Error::argument(format!(
-                    "comparison of {} with {} failed",
-                    a.class_name(),
-                    b.class_name()
-                ))
-            })
-        }
-    }
+/// ASCII letters, with nil after everything else. Two strings whose encodings cannot be
+/// compared have no answer.
+fn nil_safe_casecmp(a: &Value, b: &Value, cx: &mut Context) -> Result<Option<Ordering>, Error> {
+    Ok(match (a.is_nil(), b.is_nil()) {
+        (true, true) => Some(Ordering::Equal),
+        (true, false) => Some(Ordering::Greater),
+        (false, true) => Some(Ordering::Less),
+        (false, false) => casecmp(&value::to_s(a, cx)?, &value::to_s(b, cx)?),
+    })
 }
 
 /// Ruby's `String#casecmp`: character by character, two ASCII characters by their lowercase
@@ -248,7 +245,20 @@ fn nil_safe_casecmp(a: &Value, b: &Value, cx: &mut Context) -> Result<Ordering, 
 /// the other. `None` when the encodings of the two cannot be compared.
 fn casecmp(left: &Str, right: &Str) -> Option<Ordering> {
     left.compatible(right)?;
-    let (left, right) = (left.chars(), right.chars());
+    let broken = |text: &Str| text.encoding() == Encoding::Utf8 && text.as_str().is_none();
+    if broken(left) || broken(right) {
+        return Some(casecmp_chars(&left.chars(), &right.chars()));
+    }
+    // Where every character is one byte or valid UTF-8, the characters order as their bytes
+    // do, so the bytes are compared in place, without being split into characters first.
+    let left = left.as_bytes().iter().map(u8::to_ascii_lowercase);
+    let right = right.as_bytes().iter().map(u8::to_ascii_lowercase);
+    Some(left.cmp(right))
+}
+
+/// [`casecmp`] for a string that is not valid UTF-8, in which a byte that belongs to no
+/// character is a character of its own.
+fn casecmp_chars(left: &[&[u8]], right: &[&[u8]]) -> Ordering {
     for (a, b) in left.iter().zip(right.iter()) {
         let ordering = match (a, b) {
             ([a], [b]) if a.is_ascii() && b.is_ascii() => {
@@ -260,10 +270,10 @@ fn casecmp(left: &Str, right: &Str) -> Option<Ordering> {
             }
         };
         if ordering != Ordering::Equal {
-            return Some(ordering);
+            return ordering;
         }
     }
-    Some(left.len().cmp(&right.len()))
+    left.len().cmp(&right.len())
 }
 
 /// What `where`, `reject`, `has`, `find` and `find_index` ask of an item: whether its property
@@ -362,4 +372,187 @@ fn sum(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
         total = total.add(&value::to_number(&value, cx)?)?;
     }
     Ok(Value::from(total))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
+
+    use super::*;
+    use crate::value::Object;
+    use crate::{Environment, ParseOptions, RenderOptions};
+
+    fn book(rank: i64, title: &str) -> Value {
+        Value::hash([("rank", Value::from(rank)), ("title", Value::str(title))])
+    }
+
+    /// A host collection that counts how often it is asked for its items.
+    #[derive(Debug)]
+    struct Shelf {
+        asked: Arc<AtomicUsize>,
+        items: Vec<Value>,
+    }
+
+    impl Object for Shelf {
+        fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+            Ok(None)
+        }
+
+        fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+            Ok(Str::new("Shelf"))
+        }
+
+        fn slice(
+            &self,
+            from: usize,
+            to: Option<usize>,
+            _cx: &mut Context,
+        ) -> Result<Option<Vec<Value>>, Error> {
+            assert_eq!((from, to), (0, None), "a filter asks for every item");
+            self.asked.fetch_add(1, Atomic::SeqCst);
+            Ok(Some(self.items.clone()))
+        }
+    }
+
+    fn render(source: &str, globals: &Value) -> String {
+        let env = Environment::builder().build();
+        let template = env.parse(source, &ParseOptions::default()).unwrap();
+        String::from_utf8(template.render(globals, RenderOptions::default()).unwrap().output)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_host_collection_is_listed_once_per_filter_call() {
+        let cases = [
+            ("{{ shelf | reverse | map: 'title' | join }}", "c a b"),
+            ("{{ shelf | concat: more | size }}", "5"),
+            ("{{ shelf | compact | size }}", "3"),
+            ("{{ shelf | compact: 'title' | size }}", "3"),
+            ("{{ shelf | uniq | size }}", "3"),
+            ("{{ shelf | uniq: 'rank' | map: 'title' | join }}", "b a"),
+            ("{{ shelf | sort: 'rank' | map: 'title' | join }}", "a b c"),
+            ("{{ shelf | sort_natural: 'title' | map: 'title' | join }}", "a b c"),
+            ("{{ shelf | sort_natural | size }}", "3"),
+            ("{{ shelf | map: 'title' | join: ',' }}", "b,a,c"),
+            ("{{ shelf | sum: 'rank' }}", "5"),
+            ("{{ shelf | join: '/' | size }}", "77"),
+            ("{{ shelf | where: 'rank', 2 | map: 'title' | join }}", "b c"),
+            ("{{ shelf | reject: 'rank', 2 | map: 'title' | join }}", "a"),
+            ("{{ shelf | find: 'rank', 1 | map: 'title' }}", "a"),
+            ("{{ shelf | find_index: 'rank', 1 }}", "1"),
+            ("{{ shelf | has: 'rank', 1 }}", "true"),
+            ("{{ shelf | has: 'rank', 7 }}", "false"),
+        ];
+        for (source, expected) in cases {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let items = vec![book(2, "b"), book(1, "a"), book(2, "c")];
+            let globals = Value::hash([
+                ("shelf", Value::object(Shelf { asked: asked.clone(), items })),
+                ("more", Value::array([Value::from(1), Value::from(2)])),
+            ]);
+            assert_eq!(render(source, &globals), expected, "{source}");
+            assert_eq!(asked.load(Atomic::SeqCst), 1, "{source}");
+        }
+    }
+
+    #[test]
+    fn an_item_without_a_subscript_ends_a_filter_when_it_is_reached() {
+        let globals = Value::hash([(
+            "items",
+            Value::array([book(1, "a"), book(2, "b"), Value::Nil, book(3, "c")]),
+        )]);
+        let cases = [
+            // `find`, `find_index` and `has` stop at the first match and never see the nil.
+            ("{{ items | find: 'rank', 2 | map: 'title' }}", "b"),
+            ("{{ items | find_index: 'rank', 2 }}", "1"),
+            ("{{ items | has: 'rank', 2 }}", "true"),
+            // Past it they answer nil, as the filters that read every item do.
+            ("[{{ items | find: 'rank', 3 | map: 'title' }}]", "[]"),
+            ("[{{ items | find_index: 'rank', 3 }}]", "[]"),
+            ("[{{ items | has: 'rank', 3 }}]", "[]"),
+            ("[{{ items | where: 'rank', 1 | size }}]", "[0]"),
+            ("[{{ items | reject: 'rank', 1 | size }}]", "[0]"),
+            ("[{{ items | uniq: 'rank' | size }}]", "[0]"),
+            ("[{{ items | compact: 'rank' | size }}]", "[0]"),
+            ("[{{ items | sort: 'rank' | size }}]", "[0]"),
+            ("[{{ items | sort_natural: 'rank' | size }}]", "[0]"),
+            // `map` gives nil for the item and `sum` counts it as 0.
+            ("{{ items | map: 'rank' | join: ',' }}", "1,2,,3"),
+            ("{{ items | sum: 'rank' }}", "6"),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(render(source, &globals), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_single_item_is_never_compared_or_keyed() {
+        // An integer refuses a name as a subscript, which only a comparison or a key would ask.
+        let globals = Value::hash([("one", Value::array([Value::from(5)]))]);
+        for filter in ["sort: 'a'", "sort_natural: 'a'", "uniq: 'a'"] {
+            assert_eq!(render(&format!("{{{{ one | {filter} }}}}"), &globals), "5", "{filter}");
+        }
+        let error = "Liquid error: cannot select the property 'a'";
+        for filter in ["compact: 'a'", "where: 'a'", "sum: 'a'", "map: 'a'"] {
+            assert_eq!(render(&format!("{{{{ one | {filter} }}}}"), &globals), error, "{filter}");
+        }
+    }
+
+    #[test]
+    fn the_sort_is_stable_and_stops_at_the_first_error() {
+        let items: Vec<Value> = [3, 1, 2, 1, 3, 2, 1].into_iter().map(Value::from).collect();
+        // Odd and even numbers compare equal, so each kind keeps its order.
+        let parity = |value: &Value| value.as_int().and_then(Int::as_i64).unwrap() % 2;
+        let sorted = merge_sort(items.clone(), &mut |a, b| Ok(parity(a).cmp(&parity(b)))).unwrap();
+        let sorted: Vec<i64> =
+            sorted.iter().map(|v| v.as_int().unwrap().as_i64().unwrap()).collect();
+        assert_eq!(sorted, [2, 2, 3, 1, 1, 3, 1]);
+
+        let mut asked = 0;
+        let failed = merge_sort(items.clone(), &mut |_, _| {
+            asked += 1;
+            if asked == 3 { Err(Error::argument("stop")) } else { Ok(Ordering::Less) }
+        });
+        assert_eq!(failed.unwrap_err().message(), "stop");
+        assert_eq!(asked, 3);
+
+        // An order that contradicts itself still ends, with every item kept.
+        let mut flip = false;
+        let shuffled = merge_sort(items, &mut |_, _| {
+            flip = !flip;
+            Ok(if flip { Ordering::Greater } else { Ordering::Less })
+        });
+        assert_eq!(shuffled.unwrap().len(), 7);
+    }
+
+    #[test]
+    fn casecmp_folds_ascii_letters_only() {
+        let utf8 = |text: &str| Str::new(text);
+        let binary = |bytes: &[u8]| Str::from_bytes(bytes.to_vec(), Encoding::Binary);
+        assert_eq!(casecmp(&utf8("aBc"), &utf8("AbC")), Some(Ordering::Equal));
+        assert_eq!(casecmp(&utf8("a"), &utf8("B")), Some(Ordering::Less));
+        assert_eq!(casecmp(&utf8("ab"), &utf8("A")), Some(Ordering::Greater));
+        // `É` and `é` differ, and both sort after every ASCII letter.
+        assert_eq!(casecmp(&utf8("É"), &utf8("é")), Some(Ordering::Less));
+        assert_eq!(casecmp(&utf8("z"), &utf8("É")), Some(Ordering::Less));
+        assert_eq!(casecmp(&binary(b"a\xff"), &binary(b"A\xfe")), Some(Ordering::Greater));
+        // Text beyond ASCII in two encodings cannot be compared, and ASCII can with anything.
+        assert_eq!(casecmp(&utf8("é"), &binary(b"\xff")), None);
+        assert_eq!(casecmp(&utf8("a"), &binary(b"\xff")), Some(Ordering::Less));
+
+        // Comparing bytes and comparing characters agree on text that is valid.
+        let texts =
+            ["", "a", "A", "ab", "aB", "Z", "é", "É", "ée", "éE", "e", "日本", "日", "🚀a", "z🚀"];
+        for a in texts {
+            for b in texts {
+                let by_chars = casecmp_chars(&utf8(a).chars(), &utf8(b).chars());
+                assert_eq!(casecmp(&utf8(a), &utf8(b)), Some(by_chars), "{a:?} {b:?}");
+            }
+        }
+        // A broken byte is a character of its own: one byte against the three of `あ`.
+        let broken = Str::from_bytes(b"\xe3".to_vec(), Encoding::Utf8);
+        assert_eq!(casecmp(&broken, &utf8("あ")), Some(Ordering::Less));
+        assert_eq!(casecmp(&utf8("あ"), &broken), Some(Ordering::Greater));
+    }
 }
