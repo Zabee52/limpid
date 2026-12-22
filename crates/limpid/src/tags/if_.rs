@@ -44,9 +44,13 @@ pub(super) fn parse(parser: &mut TagParser, negate_first: bool) -> Result<Box<dy
             other => return Err(parser.unexpected(other)),
         };
     }
+    // Only a tag whose every branch is blank loses its whitespace: a blank branch beside one
+    // that prints keeps its text.
     let blank = branches.iter().all(|(_, body)| body.blank());
-    for (_, body) in &mut branches {
-        body.remove_blank_text();
+    if blank {
+        for (_, body) in &mut branches {
+            body.remove_blank_text();
+        }
     }
     Ok(Box::new(If { branches, negate_first, blank }))
 }

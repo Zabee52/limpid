@@ -202,8 +202,9 @@ impl Node for Capture {
 - **A node is immutable.** What a tag remembers during a render is `cx.state::<T>()`, a type of
   your own, per frame: empty inside `render`, shared with `include`. `parser.id()` tells two
   instances of a tag apart. `cycle.rs` uses both, and `ifchanged.rs` the first.
-- **Blank.** `blank()` is true for a tag a reader never sees. A block is blank when its bodies
-  are (`body.blank()`), and then drops their whitespace text with `body.remove_blank_text()`.
+- **Blank.** `blank()` is true for a tag a reader never sees. A block is blank when all its
+  bodies are (`body.blank()`), and only then drops their whitespace text with
+  `body.remove_blank_text()`: a blank branch beside one that prints keeps its text.
 - **Errors.** As for a filter: a tag's own `Syntax Error in 'cycle' - ...` is written in its
   file, and wording another file raises too is a function of `error.rs`. A tag that `render`
   disables checks `cx.tag_disabled(name)`.

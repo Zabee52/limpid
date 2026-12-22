@@ -397,3 +397,14 @@ fn only_an_empty_doc_is_blank() {
         "|  |",
     );
 }
+
+#[test]
+fn a_blank_branch_beside_one_that_prints_keeps_its_whitespace() {
+    same("[{% if true %} {% else %}U{% endif %}]", "[ ]");
+    same("[{% if false %}U{% elsif true %} {% assign q = 1 %}{% endif %}]", "[ ]");
+    same("[{% unless false %} {% # note %}{% else %}U{% endunless %}]", "[ ]");
+    same("[{% case 1 %}{% when 1 %} {% else %}U{% endcase %}]", "[ ]");
+    same("[{% for i in (1..2) %} {% else %}U{% endfor %}]", "[  ]");
+    // Every branch blank: the tag is blank and prints nothing.
+    same("[{% if true %} {% else %} {% assign q = 1 %}{% endif %}]", "[]");
+}
