@@ -258,9 +258,10 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 - **Limits and output.** One meter, shared and configured per render, keeps per-template and
   cumulative scores. `Output` is an in-memory buffer, not a streaming sink: the root may discard
   it, `cx.capture(..)` renders into its own, and its byte length is what the limits measure. A
-  tag that renders a body aside without capturing it, as `ifchanged` does, renders into an
-  `Output` it makes: those bytes count as output, and as assigned only inside a `capture`. It
-  is also the string builder of a filter that joins strings, since it follows their encodings.
+  tag that renders a body aside without capturing it, as `ifchanged` does and `tablerow` for
+  each cell, renders into an `Output` it makes: those bytes count as output, and as assigned
+  only inside a `capture`. It is also the string builder of a filter that joins strings, since
+  it follows their encodings.
 - **Time.** `RenderOptions` carries the current time and the zone's offset, and `cx.now()` and
   `cx.utc_offset()` read them. The engine never reads the clock. `value::to_time` turns them
   into the `Time` that `now` and `today` are, and gives `Time::parse` the parts a text leaves
