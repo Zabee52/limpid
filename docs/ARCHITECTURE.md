@@ -267,7 +267,16 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 - **Partials.** `cx.partial(name)` loads through `Partials`, parses with the options of the
   template being rendered and the partial's own name, and caches per render by name and mode,
   across frames. A parse failure is not cached and surfaces as a render error under the
-  partial's name. `template.render_into(cx, out)` renders a template inside a render, setting
+  partial's name. The parser's trim flag goes from one parse of a render to the next, because
+  the reference parses a template and its partials with one parse context and no parse resets
+  the flag: when the last tag or output the parser read ended in `-%}` or `-}}`, at the end
+  of the template, at the end of the partial parsed before or where that partial's parse
+  failed, the text the next parsed partial starts with loses its leading whitespace. A render
+  starts from the state the template's parse ended in. The reference, whose parse context
+  lives as long as the parsed template, starts a second render of it from where the first
+  render's last parse ended, which an immutable template cannot do. A `Partial::Template`
+  was parsed on its own and takes no part in this.
+  `template.render_into(cx, out)` renders a template inside a render, setting
   the template name and resetting the per-template scores. `cx.with_disabled_tags(..)` is how
   `render` forbids `include` inside it. `cx.environment()` is the render's tags and filters
   without its default partials. A host that keeps parsed partials across renders parses them

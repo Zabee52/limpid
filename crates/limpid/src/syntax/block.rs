@@ -60,11 +60,15 @@ impl Ended {
     }
 }
 
-/// Parses a whole template.
+/// Parses a whole template. `trim` says whether its first text loses its leading whitespace,
+/// and comes back as what the last token read left for the text after it, from a parse that
+/// failed too: the reference keeps that flag in the parse context a template shares with the
+/// partials parsed while it renders, and no parse resets it.
 pub(crate) fn parse_document(
     env: &Environment,
     source: &str,
     options: &ParseOptions,
+    trim: &mut bool,
 ) -> Result<(Body, Slots), Error> {
     let line = options.line_numbers.then_some(1);
     let mut state = ParseState {
@@ -72,7 +76,7 @@ pub(crate) fn parse_document(
         options: options.clone(),
         tokenizers: vec![Tokenizer::document(Arc::from(source), line)],
         line,
-        trim_next: false,
+        trim_next: *trim,
         depth: 0,
         slots: Slots::new(),
     };
@@ -85,6 +89,7 @@ pub(crate) fn parse_document(
         Ok(Ended::Tag { name, .. }) => Err(unknown_tag(&name)),
         Err(error) => Err(error),
     };
+    *trim = state.trim_next;
     match parsed {
         Ok(()) => Ok((body, state.slots)),
         // The parser's current line is the last place that can know where a syntax error is.

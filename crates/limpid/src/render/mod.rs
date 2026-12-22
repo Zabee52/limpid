@@ -88,6 +88,9 @@ pub struct Context {
     registers: Registers,
     partials: Option<Arc<dyn Partials>>,
     partial_cache: HashMap<(String, ParseMode), Template>,
+    /// The parser's trim flag, carried from the template's parse to each partial's in the
+    /// order the render parses them.
+    parser_trims: bool,
     meter: Meter,
     errors: Vec<Error>,
     disabled_tags: HashMap<String, usize>,
@@ -115,6 +118,7 @@ impl Context {
             parents: Vec::new(),
             registers: options.registers,
             partial_cache: HashMap::new(),
+            parser_trims: false,
             meter: Meter::new(options.limits),
             errors: Vec::new(),
             disabled_tags: HashMap::new(),
@@ -125,6 +129,12 @@ impl Context {
             now: options.now,
             utc_offset: options.utc_offset,
         }
+    }
+
+    /// Says where the parse of the template being rendered left the parser's trim flag.
+    pub(crate) fn after_parse(mut self, parser_trims: bool) -> Context {
+        self.parser_trims = parser_trims;
+        self
     }
 
     // Variables.
@@ -307,6 +317,12 @@ impl Context {
     /// template being rendered under the partial's own name, and cached for the rest of the
     /// render. A parse failure is not cached and comes back as an error under the partial's
     /// name.
+    ///
+    /// The parser's trim flag goes from one parse of the render to the next, as it does in the
+    /// reference, where a template and its partials are parsed with one parse context: when
+    /// the last tag or output the parser read ended in `-%}` or `-}}`, in the template or in
+    /// the partial parsed before this one, the text this partial starts with loses its leading
+    /// whitespace.
     pub fn partial(&mut self, name: &str) -> Result<Template, Error> {
         let key = (name.to_string(), self.parse_options.mode);
         if let Some(cached) = self.partial_cache.get(&key) {
@@ -323,7 +339,9 @@ impl Context {
             Partial::Template(template) => template,
             Partial::Source { name, source } => {
                 let options = ParseOptions { name: Some(name.clone()), ..options };
-                self.env.parse(&source, &options).map_err(|error| error.named(&name))?
+                self.env
+                    .parse_after(&source, &options, &mut self.parser_trims)
+                    .map_err(|error| error.named(&name))?
             }
         };
         self.partial_cache.insert(key, template.clone());

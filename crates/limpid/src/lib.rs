@@ -65,7 +65,19 @@ impl Environment {
 
     /// Parses a template. Its partials are parsed with the same options during a render.
     pub fn parse(&self, source: &str, options: &ParseOptions) -> Result<Template, Error> {
-        let (root, slots) = syntax::parse_document(self, source, options)?;
+        self.parse_after(source, options, &mut false)
+    }
+
+    /// Parses a template after another of the same render. `trim` is the parser's trim flag:
+    /// what the parse before this one left, and on return what this one leaves, also when it
+    /// fails.
+    pub(crate) fn parse_after(
+        &self,
+        source: &str,
+        options: &ParseOptions,
+        trim: &mut bool,
+    ) -> Result<Template, Error> {
+        let (root, slots) = syntax::parse_document(self, source, options, trim)?;
         Ok(Template {
             inner: Arc::new(Parsed {
                 env: self.clone(),
@@ -73,6 +85,7 @@ impl Environment {
                 options: options.clone(),
                 name: options.name.as_deref().map(Arc::from),
                 slots,
+                trims_next: *trim,
             }),
         })
     }
@@ -212,6 +225,9 @@ struct Parsed {
     options: ParseOptions,
     name: Option<Arc<str>>,
     slots: Slots,
+    /// The parser's trim flag after the last token: whether the template ended in `-%}` or
+    /// `-}}`. The first partial a render parses starts from it.
+    trims_next: bool,
 }
 
 impl Template {
@@ -251,7 +267,8 @@ impl Template {
                 self.inner.options.clone(),
                 globals.clone(),
                 options,
-            );
+            )
+            .after_parse(self.inner.trims_next);
             self.render_root(&mut cx)
         };
         // The walk recurses once per nested body, so it runs on a stack sized for the cap.

@@ -408,3 +408,47 @@ fn a_blank_branch_beside_one_that_prints_keeps_its_whitespace() {
     // Every branch blank: the tag is blank and prints nothing.
     same("[{% if true %} {% else %} {% assign q = 1 %}{% endif %}]", "[]");
 }
+
+#[track_caller]
+fn with_partials(source: &str, partials: &[(&str, &str)], expected: &str) {
+    for mode in BOTH {
+        let case = Case { partials, ..case(source) };
+        assert_eq!(case.render(mode), expected, "{source} in {}", mode.name());
+    }
+}
+
+#[test]
+fn the_parsers_trim_flag_goes_on_into_the_next_partial_parsed() {
+    // The template ended on a dash, so the first partial parsed starts trimmed.
+    with_partials("{% include 'p' -%}", &[("p", " x")], "x");
+    with_partials("{% render 'p' %}{{ 1 -}}", &[("p", " x")], "x1");
+    // Text after the dash cleared the flag.
+    with_partials("{% render 'p' %}{{ 1 -}} ", &[("p", " x")], " x1");
+    // A partial that ends on a dash trims the next one parsed, once: `q` follows `p`.
+    with_partials(
+        "{% render 'a' %}|{% render 'p' %}|{% render 'q' %}|{% render 'p' %}",
+        &[("a", "A{{ 1 -}}"), ("p", " x"), ("q", " y")],
+        "A1|x| y|x",
+    );
+    // The partial being parsed is `a`, whose last tag leaves the flag for `p`.
+    with_partials("{% render 'a' %}", &[("a", "A{% render 'p' -%}"), ("p", " x")], "Ax");
+    // A parse that failed leaves the flag where it stopped.
+    with_partials(
+        "{% render 'e' %}[{% render 'p' %}][{% render 'q' %}]",
+        &[("e", "{% nosuchtag -%}"), ("p", " x"), ("q", " y")],
+        "Liquid syntax error (e line 1): Unknown tag 'nosuchtag'[x][ y]",
+    );
+}
+
+#[test]
+fn every_render_of_a_template_starts_from_the_flag_its_parse_left() {
+    let env = Environment::builder().build();
+    let template = env.parse("{% render 'p' -%}", &ParseOptions::default()).unwrap();
+    for _ in 0..2 {
+        let partials: HashMap<String, String> =
+            [("p".to_string(), " x {{- 1 }}".to_string())].into();
+        let options =
+            RenderOptions { partials: Some(Arc::new(partials)), ..RenderOptions::default() };
+        assert_eq!(template.render(&Value::Nil, options).unwrap().output, b"x1");
+    }
+}
