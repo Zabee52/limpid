@@ -41,12 +41,27 @@ its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](do
   (`slice_negative_index` and `slice_out_of_bounds` among the failing ones). While one of such a
   pair passes and the other fails, the gate fails either way, so make both pass in one change.
 - **One rule, one place.** How a value prints, compares, converts and iterates is decided in
-  `value/`. How an error is worded and shown is decided in `error.rs`. A tag or filter that
-  re-implements either is wrong even when its specs pass.
+  `value/`. What kind an error has, how it prints and what becomes of it is decided in
+  `error.rs`. A tag or filter that re-implements either is wrong even when its specs pass.
+  A message's wording has one home as well. Wording that a single file raises is written in
+  that file, as `tags/case.rs` writes `Syntax Error in 'case' - Valid syntax: case [condition]`.
+  Wording that two files raise, or that `value/`, `syntax/` or `render/` raises on behalf of
+  many callers, is a function of `error.rs`: `error::invalid_integer()`,
+  `error::cannot_select_property(..)`. Move a message there when a second file needs it, and
+  never write the same text twice.
 - **Never panic.** No `unwrap`, indexing or unchecked arithmetic on anything that came from a
   template or from data. No unbounded recursion. No `unsafe`. Clippy denies these outside tests
   (`[workspace.lints]` in `Cargo.toml`), so use `get`, `first`, `split_at_checked`,
-  `saturating_add` and `checked_*`, and do not answer a lint with `#[allow]`.
+  `saturating_add` and `checked_*`, and do not answer a lint with `#[allow]`. The tree has
+  three `#[allow(clippy::arithmetic_side_effects)]`, each on arithmetic whose bounds its
+  comment proves: the limbs of `value/num.rs`, and `seconds_east` and `unix_seconds` of the
+  spec server. They are the whole list, not a precedent.
+- **Never hang.** Anything that reads a template reads it once. A scanner that fails at one
+  place and starts again one byte later, scanning to the end each time, takes minutes on a
+  long template. Resume after the run you just scanned (`syntax/legacy.rs` says how at its
+  top), and remember that a search found nothing instead of repeating it.
+  `tests/never_panics.rs` parses 200 KB of each repeated shape within a time limit: add the
+  shape that is worst for a scanner you write to `long_templates` there.
 - **Liquid's output is the default.** Behaviour Ruby Liquid does not have is opt-in, through a
   field of `RenderOptions` or `ParseOptions` that defaults to off.
 - **A new dependency needs a reason** in the commit message. Prefer the standard library.
@@ -77,21 +92,45 @@ fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
 - **Values come from `value/`, never from a `match` on the input.** `value::to_s` for a string,
   `to_number` for math (`Number::add`, `sub`, `mul`, `div` and so on, whose `MathError` becomes
   Liquid's error with `?`), `to_integer` for an argument that must be an integer (`invalid
-  integer`), `items` for what a filter iterates, `lookup` for a property of an item, `size`,
-  `first` and `last`, `truthy`, `loose_eq` (`==`), `compare` (`<=>`), `key_eq` and `key_hash`
-  (`uniq`), `is_empty`, `is_blank`, and `to_liquid_value` where the reference calls it.
-- **Strings are bytes with an encoding.** `text.as_str()` is `Some` only for valid text, and Ruby
-  leaves a broken string as it is. Build a result with `text.derive(bytes)`, which keeps the
-  encoding, with `value::concat` for two strings, or with an `Output` for many (`join` does),
-  never with `format!` on a lossy copy. `value::strip`, `lstrip` and `rstrip` know Ruby's
-  whitespace.
+  integer`), `items` for what a filter iterates, `size`, `first` and `last`, `truthy`,
+  `loose_eq` (`==`), `compare` (`<=>`), `contains`, `key_eq` and `key_hash` (`uniq`),
+  `is_empty(value, cx)`, `is_blank(value, cx)`, and `to_liquid_value` where the reference
+  calls it.
+- **A property of an item is `value::property(item, key, cx)`,** Ruby's `item[property]`, for
+  `map`, `where`, `sort`, `uniq`, `compact`, `sum` and their relatives. It is not
+  `value::lookup`, which is a variable's lookup step and answers nil where Ruby's `[]` answers
+  with a character of a string or a bit of an integer, or raises. A key the item's `[]` refuses
+  is already the error `cannot select the property 'key'`. `Ok(None)` is an item with no `[]`
+  at all (nil, a boolean, a float, a range), and the reference's filters each treat it their
+  own way: `map` gives nil for that item, `sum` counts it as 0, and `where`, `sort`, `uniq`
+  and `compact` return nil for the whole filter. Read the filter in `standardfilters.rb` for
+  `respond_to?(:[])` before choosing. `map` in `array.rs` shows the use.
+- **Strings are bytes with an encoding.** `text.as_str()` is `Some` only for valid UTF-8 text.
+  What Ruby does with a string that is not valid text differs from one method to the next:
+  `upcase` raises `input string invalid` on broken UTF-8 and maps only ASCII letters in a
+  binary string, `rstrip` raises `Encoding::CompatibilityError`, `lstrip` raises an
+  `ArgumentError` only when it meets the broken byte, and `size` just counts. So never assume,
+  and never pass the input through unchanged because it is broken: run every filter you write
+  through `scripts/versus` with these three in a case file's `env` (`spec/versus.rb` has the
+  format), and with a break at the start, in the middle and at the end:
+  ```ruby
+  { "bad" => "a\xffb", "bin" => "a\xffb".b, "ascii" => "a\xffb".dup.force_encoding("US-ASCII") }
+  ```
+  Build a result with `text.derive(bytes)`, which keeps the encoding, with
+  `value::concat` for two strings, or with an `Output` for many (`join` does), never with
+  `format!` on a lossy copy. `value::strip`, `lstrip` and `rstrip` know Ruby's whitespace.
 - **Errors.** `Error::argument("...")` is Liquid's `ArgumentError`, and it prints as `Liquid error
-  (line N): ...`. The line is added by the engine. Wording that Liquid or Ruby fixes lives in
-  `error.rs` as a function: add one there instead of writing the text in the filter.
+  (line N): ...`. The line is added by the engine. Wording only your file raises is written
+  there. Look in `error.rs` first: when the wording exists, call its function, and when another
+  file raises the same text, move it there (the rule is under "One rule, one place"). An error
+  Ruby raises that is not a Liquid error, such as `Encoding::CompatibilityError`, is
+  `Error::internal_with_class(class, message)`.
 - **The context.** `cx.now()` and `cx.utc_offset()` are the clock, `cx.register::<T>()` a host
   value, and `cx.invoke(name, input, args)` another filter.
 - If `value/` lacks what you need, add it there, small and additive, and say so in your report.
-  Everything public in a file of `value/` is exported, so `value/mod.rs` does not change. A
+  Everything `pub` in a file of `value/` is exported to hosts as well, so `value/mod.rs` does
+  not change, and `pub` there is a promise: make a helper `pub` when it is a rule of the value
+  model that a host filter needs too, and `pub(crate)` when only the standard filters do. A
   helper only your family uses stays in your file.
 
 Run the family's specs with `scripts/spec -n /append/`, ask the reference with `scripts/versus`,
@@ -110,7 +149,17 @@ function in that file. No other file changes. A tag takes one of three shapes:
 | Unparsed body | `raw.rs`, `comment.rs` | `parser.next_token()`, `closing_tag`, `trims_after`, `parser.trim_next_text` |
 
 `include.rs` and `render.rs` show partials, and `crates/limpid/tests/extension.rs` shows each
-shape from a host's side, with state and a slot.
+shape from a host's side: branches, a condition, a filtered expression, state per frame, a slot,
+an interrupt and a partial rendered in a frame of its own.
+
+The tags that are not written have their parts waiting:
+
+| Tag | Already there |
+|---|---|
+| `cycle` | In the legacy grammar `syntax::legacy::named_cycle` splits `name: values`, `starts_with_fragment` is the test of the unnamed form and `first_fragment` reads each value between commas. `syntax::literal_list_key` is the key that unnamed cycles with the same literal values share, `parser.id()` the key of every other unnamed one, and `cx.state::<T>()` holds the positions |
+| `tablerow` | `syntax::legacy::tablerow_markup` and `legacy::attributes` read the legacy markup, `value::for_items` gives the window as in `for_.rs` (with `allow_endless` on), and `value::to_i` converts `cols`, `limit` and `offset`, where `None` is `error::invalid_integer()` |
+| `ifchanged` | `cx.capture(..)` renders the body aside and `cx.state::<T>()` remembers the last output |
+| `doc` | `raw.rs` and `comment.rs` read a body without parsing it |
 
 ```rust
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -136,10 +185,13 @@ impl Node for Capture {
   tag: `Construct::Condition` is the markup of `if`, `unless` and `for`, `Construct::Output` an
   output expression, and `Construct::Tag` everything else. Write one parse per family:
   `parser.tokens(markup)` gives the token parser (`consume`, `accept`, `accept_id`, `look`,
-  `expr`, `finish`), and `syntax::legacy` holds the pattern scanners of the legacy grammar (add
-  yours there). `parser.expr(text)` is an `Expr` and `parser.variable(markup)` an expression
-  with its filter chain. Wrap a markup error in `parser.markup_error(..)`, which adds the line
-  and `in "markup"`.
+  `expr`, `finish`), whose token kinds are `crate::syntax::TokenKind`, and `syntax::legacy`
+  holds the pattern scanners of the legacy grammar (add yours there, and see "Never hang").
+  `parser.expr(text)` is an `Expr` and `parser.variable(markup)` an expression with its filter
+  chain. `key: value` attributes written twice keep the first one's place and the last one's
+  value in Ruby: collect them in order and pass them through `syntax::keyword_pairs`, as
+  `include.rs` does. Wrap a markup error in `parser.markup_error(..)`, which adds the line and
+  `in "markup"`.
 - **Bodies.** `parser.block()` reads one body up to the end tag. `parser.body()` reads up to any
   name that is not a registered tag and returns it as `Ended::Tag { name, markup }`, which is how
   `else` arrives. Answer a name you do not expect with `parser.unexpected(&ended)` and a missing
@@ -152,8 +204,9 @@ impl Node for Capture {
   instances of a tag apart. `cycle` and `ifchanged` need both.
 - **Blank.** `blank()` is true for a tag a reader never sees. A block is blank when its bodies
   are (`body.blank()`), and then drops their whitespace text with `body.remove_blank_text()`.
-- **Errors.** Wording lives in `error.rs`, as for a filter. A tag that `render` disables checks
-  `cx.tag_disabled(name)`.
+- **Errors.** As for a filter: a tag's own `Syntax Error in 'cycle' - ...` is written in its
+  file, and wording another file raises too is a function of `error.rs`. A tag that `render`
+  disables checks `cx.tag_disabled(name)`.
 
 Run the tag's specs with `scripts/spec -n /cycle/`, ask the reference with `scripts/versus`, and
 finish with `scripts/gate`.
@@ -170,20 +223,44 @@ gem, under `spec/vendor/bundle/ruby/*/bundler/gems/liquid-spec-*/lib/liquid/spec
 instance variables is documented at the top of `crates/spec-server/src/wire.rs`, and its Ruby
 half is `LimpidWire` in `spec/adapter.rb`.
 
+`crates/spec-server` and `spec/adapter.rb` belong to one task at a time, the spec server's. A
+filter or tag task does not add a drop, a test filter or a wire marker, even when its own specs
+need one: a spec that still fails with `the spec server cannot rebuild a CLASS`, or that uses a
+test filter such as `json`, is not yours to clear, and your report names it instead. Such a
+spec passes once both sides have landed, and the merger's prune takes it off the list.
+
 ## Working in parallel
 
-Each task runs in its own git worktree on its own branch, cut from `dev`:
+Each task runs in its own git worktree on its own branch, cut from `foundation`, the branch
+this engine is on:
 
 ```sh
-git worktree add ../limpid-wt/<task> -b <task> dev
+git worktree add ../limpid-wt/<task> -b <task> foundation
 ```
+
+`dev` holds the engine that came before, until the coordinator moves it to `foundation`. From
+then on the two are the same commit and either name works. A worktree with no
+`crates/limpid/src/tags/` was cut from the old engine: remove it and cut again.
 
 The worktree builds into its own `target/` and borrows the installed gems from the main checkout,
 so `scripts/spec` and `scripts/gate` work there unchanged.
 
 Stay inside the files your task owns. A change to a shared file (`value/`, `error.rs`, `render/`,
 `syntax/`) should be small and additive, and your report must list it, because it is where merges
-conflict. Do not edit `spec/known_failures.txt` by hand: `scripts/known-failures --prune` rewrites
-it, and the merger runs it again after merging.
+conflict. `crates/spec-server` has one owner (above).
 
-Commit on your branch. Do not push, and do not merge into `dev` yourself.
+Do not edit `spec/known_failures.txt` by hand: `scripts/known-failures --prune` rewrites it.
+Every branch only removes lines from it, so the merged list is the lines both sides kept. Git
+works that out by itself when the removals are far apart and reports a conflict when they are
+close. Resolve that conflict with the script and never by hand or by keeping one side:
+
+```sh
+scripts/known-failures --resolve   # writes the names both sides still list
+git add spec/known_failures.txt
+scripts/gate                       # a spec only one side fixed must pass in the merge
+```
+
+After a merge the merger runs `scripts/known-failures --prune` once more, because a spec that
+needed two branches passes only now.
+
+Commit on your branch. Do not push, and do not merge into `foundation` or `dev` yourself.
