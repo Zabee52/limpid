@@ -10,10 +10,17 @@ use crate::value::{is_space_byte, rstrip};
 /// The nodes between two tags: what a block tag holds as its children. A tag gets one from
 /// [`TagParser::body`](crate::TagParser::body) and renders it with [`Body::render`]. What is
 /// inside stays private, so that the tree walk can become something faster.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Body {
     entries: Vec<Entry>,
     blank: bool,
+}
+
+/// A body with nothing in it, which is blank.
+impl Default for Body {
+    fn default() -> Body {
+        Body::new()
+    }
 }
 
 #[derive(Debug)]

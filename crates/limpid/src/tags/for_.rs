@@ -88,12 +88,14 @@ fn parse_markup(parser: &TagParser) -> Result<Markup, Error> {
 fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
     let markup = parse_markup(parser).map_err(|error| parser.markup_error(error))?;
     let (mut body, ended) = parser.body()?;
+    let mut blank = body.blank();
     let mut else_body = match &ended {
         Ended::Tag { name, .. } if name == "else" => {
             let (else_body, ended) = parser.body()?;
+            blank &= else_body.blank();
             match &ended {
                 // A second `else` starts the branch over, and the reference stops reading the
-                // tag there.
+                // tag there: the branch is empty, and what it held still counts for blankness.
                 Ended::Tag { name, .. } if name == "else" => Some(Body::default()),
                 ended if ended.is_tag(&parser.end_name()) => Some(else_body),
                 other => return Err(parser.unexpected(other)),
@@ -102,7 +104,6 @@ fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
         ended if ended.is_tag(&parser.end_name()) => None,
         other => return Err(parser.unexpected(other)),
     };
-    let blank = body.blank() && else_body.as_ref().is_none_or(Body::blank);
     if blank {
         body.remove_blank_text();
         if let Some(else_body) = &mut else_body {
