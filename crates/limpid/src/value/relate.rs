@@ -241,7 +241,7 @@ fn comparison_operand(value: &Value) -> String {
 }
 
 /// The `contains` operator. False unless both sides are truthy and the left is a string, an
-/// array, a hash or a range.
+/// array, a hash, a range, or an object that answers `contains` or is a collection.
 pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, Error> {
     if !truthy(left) || !truthy(right) {
         return Ok(false);
@@ -284,6 +284,18 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
                 _ => false,
             })
         }
+        Value::Object(host) => {
+            if let Some(found) = host.contains(right, cx)? {
+                return Ok(found);
+            }
+            // Ruby's `Enumerable#include?`: each item against the right side, with `==`.
+            for item in host.slice(0, None, cx)?.unwrap_or_default() {
+                if loose_eq(&item, right, cx)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         _ => Ok(false),
     }
 }
@@ -296,19 +308,22 @@ pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
-/// What `== empty` tests: a string, array or hash with nothing in it. Nil is not empty.
-pub fn is_empty(value: &Value) -> bool {
-    match value {
+/// What `== empty` and the `default` filter test: a string, array or hash with nothing in it, or
+/// an object that says it is empty. Nil is not empty.
+pub fn is_empty(value: &Value, cx: &mut Context) -> Result<bool, Error> {
+    Ok(match value {
         Value::Str(s) => s.is_empty(),
         Value::Array(items) => items.is_empty(),
         Value::Hash(hash) => hash.is_empty(),
+        Value::Object(host) => host.is_empty(cx)?.unwrap_or(false),
         _ => false,
-    }
+    })
 }
 
-/// What `== blank` tests: nil, false, a string of only whitespace, or an empty array or hash.
-pub fn is_blank(value: &Value) -> bool {
-    match value {
+/// What `== blank` tests: nil, false, a string of only whitespace, an empty array or hash, or
+/// an object that says it is blank or, when it does not say, empty.
+pub fn is_blank(value: &Value, cx: &mut Context) -> Result<bool, Error> {
+    Ok(match value {
         Value::Nil | Value::Bool(false) => true,
         Value::Str(s) => match s.as_str() {
             Some(text) => text.chars().all(char::is_whitespace),
@@ -316,6 +331,10 @@ pub fn is_blank(value: &Value) -> bool {
         },
         Value::Array(items) => items.is_empty(),
         Value::Hash(hash) => hash.is_empty(),
+        Value::Object(host) => match host.is_blank(cx)? {
+            Some(blank) => blank,
+            None => host.is_empty(cx)?.unwrap_or(false),
+        },
         _ => false,
-    }
+    })
 }

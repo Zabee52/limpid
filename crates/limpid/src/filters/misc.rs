@@ -24,5 +24,5 @@ fn default(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Erro
     } else {
         !value::truthy(&value::to_liquid_value(input.clone(), cx)?)
     };
-    Ok(if missing || value::is_empty(&input) { fallback } else { input })
+    Ok(if missing || value::is_empty(&input, cx)? { fallback } else { input })
 }

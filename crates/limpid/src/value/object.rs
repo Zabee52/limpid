@@ -60,4 +60,20 @@ pub trait Object: Any + Send + Sync + fmt::Debug {
     ) -> Result<Option<Vec<Value>>, Error> {
         Ok(None)
     }
+
+    /// Ruby's `include?`, which `contains` asks. `None`: a collection is searched through
+    /// `slice`, item by item with `==`, and anything else contains nothing.
+    fn contains(&self, _item: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(None)
+    }
+
+    /// Ruby's `empty?`, which `== empty` and the `default` filter ask. `None`: not empty.
+    fn is_empty(&self, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(None)
+    }
+
+    /// Ruby's `blank?`, which `== blank` asks. `None`: blank when `is_empty` says empty.
+    fn is_blank(&self, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(None)
+    }
 }

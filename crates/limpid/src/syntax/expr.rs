@@ -525,9 +525,9 @@ fn equal(left: &Evaluated, right: &Evaluated, cx: &mut Context) -> Result<bool, 
     Ok(match (left, right) {
         (Evaluated::Value(a), Evaluated::Value(b)) => value::loose_eq(a, b, cx)?,
         (Evaluated::Blank, Evaluated::Value(value))
-        | (Evaluated::Value(value), Evaluated::Blank) => value::is_blank(value),
+        | (Evaluated::Value(value), Evaluated::Blank) => value::is_blank(value, cx)?,
         (Evaluated::Empty, Evaluated::Value(value))
-        | (Evaluated::Value(value), Evaluated::Empty) => value::is_empty(value),
+        | (Evaluated::Value(value), Evaluated::Empty) => value::is_empty(value, cx)?,
         _ => false,
     })
 }
