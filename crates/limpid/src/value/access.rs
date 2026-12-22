@@ -279,7 +279,7 @@ pub fn size(value: &Value, cx: &mut Context) -> Result<Value, Error> {
             None => Value::Float(f64::INFINITY),
         },
         Value::Object(_) if is_self(value) => Value::from(0usize),
-        Value::Object(host) => host.get(&Value::str("size"), cx)?.unwrap_or(Value::from(0usize)),
+        Value::Object(host) => host.method("size", cx)?.unwrap_or(Value::from(0usize)),
         _ => Value::from(0usize),
     })
 }
@@ -295,7 +295,7 @@ pub fn first(value: &Value, cx: &mut Context) -> Result<Value, Error> {
         },
         Value::Range(range) => Value::Int(range.begin.clone()),
         Value::Object(_) if is_self(value) => Value::Nil,
-        Value::Object(host) => host.get(&Value::str("first"), cx)?.unwrap_or(Value::Nil),
+        Value::Object(host) => host.method("first", cx)?.unwrap_or(Value::Nil),
         _ => Value::Nil,
     })
 }
@@ -307,7 +307,7 @@ pub fn last(value: &Value, cx: &mut Context) -> Result<Value, Error> {
         Value::Array(items) => items.last().cloned().unwrap_or(Value::Nil),
         Value::Range(range) => range.end.clone().map_or(Value::Nil, Value::Int),
         Value::Object(_) if is_self(value) => Value::Nil,
-        Value::Object(host) => host.get(&Value::str("last"), cx)?.unwrap_or(Value::Nil),
+        Value::Object(host) => host.method("last", cx)?.unwrap_or(Value::Nil),
         _ => Value::Nil,
     })
 }

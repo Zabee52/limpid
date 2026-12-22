@@ -14,8 +14,16 @@ use crate::render::Context;
 /// twice, never from a cache. Every hook may fail.
 pub trait Object: Any + Send + Sync + fmt::Debug {
     /// A property or index. `None` means there is no such key. `size`, `first` and `last` come
-    /// here too, from a lookup or from the filter of that name, which gives 0 or nil on `None`.
+    /// here too when a lookup names them.
     fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error>;
+
+    /// Ruby's `size`, `first` or `last` method, which the filter of that name calls: `name` is
+    /// one of the three. `None`: the object has no such method, and the filter gives 0 or nil.
+    /// The default asks `get`. An object whose `get` answers keys that are not its methods, as
+    /// a drop with its own `[]` does, says here what the methods give.
+    fn method(&self, name: &str, cx: &mut Context) -> Result<Option<Value>, Error> {
+        self.get(&Value::str(name), cx)
+    }
 
     /// Ruby's `to_s`: what `{{ object }}` prints and what a filter that needs a string receives.
     fn to_s(&self, cx: &mut Context) -> Result<Str, Error>;

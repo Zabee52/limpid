@@ -11,7 +11,15 @@
 //! | `String` | `base64`, `encoding` | a string that is not valid UTF-8 text |
 //! | `Hash` | `pairs`: `[[key, value], ...]` | a hash, in its order, with keys of any type |
 //! | `Range` | `begin`, `end`, `exclude_end` | a range |
+//! | `Class` | `name` | a class or module itself, such as `Liquid::Drop` |
+//! | `BigDecimal` | `value`: `to_s`, `plain`: `to_s("F")` | a `BigDecimal` |
+//! | `Circular` | `up` | the array, hash or object that many levels around the marker |
 //! | `Object` | `class`, `ivars`, `base` | any other object: [`crate::drops`] rebuilds it |
+//!
+//! `ivars` holds `[name, value]` pairs without the `@`, and `base` the plain value of a subclass
+//! of String, Array or Hash. `up` counts the arrays, hashes and objects that enclose the marker,
+//! 1 for the one it stands in: a String subclass is not counted, and an object with a `base`
+//! counts once. [`crate::markers`] holds the values of `Class`, `BigDecimal` and `Circular`.
 //!
 //! Every other marker, and an object of a class nobody registered, becomes a value that fails
 //! when a template touches it, so only the specs that use it fail.
@@ -19,30 +27,19 @@
 //! The way back: a render answers `output`, or `output_base64` and `encoding` when the bytes
 //! are not UTF-8 text, and an error is `{ class, message }` with the message as Ruby prints it.
 
+use std::sync::Arc;
+
 use limpid::{Encoding, Error, ErrorKind, Hash, Int, Range, Str, Value};
 use serde_json::{Map, Value as Json, json};
 
 use crate::drops;
+use crate::markers::{Backref, BigDecimal, RubyClass};
 
 const MARK: &str = "_ruby_type";
 
 /// Rebuilds the value a JSON document stands for.
 pub fn value(json: &Json) -> Value {
-    match json {
-        Json::Null => Value::Nil,
-        Json::Bool(flag) => Value::Bool(*flag),
-        Json::Number(number) => match number.as_i64() {
-            Some(int) => Value::from(int),
-            None if number.is_u64() => integer(&number.to_string()),
-            None => Value::Float(number.as_f64().unwrap_or(f64::NAN)),
-        },
-        Json::String(text) => Value::str(text),
-        Json::Array(items) => Value::array(items.iter().map(value)),
-        Json::Object(fields) => match fields.get(MARK).and_then(Json::as_str) {
-            Some(kind) => marked(kind, fields),
-            None => Value::hash(fields.iter().map(|(key, item)| (key.as_str(), value(item)))),
-        },
-    }
+    Decoder::default().value(json)
 }
 
 /// A string, plain or marked. `None` when the document holds something else.
@@ -53,29 +50,136 @@ pub fn text(json: &Json) -> Option<Str> {
     }
 }
 
-fn marked(kind: &str, fields: &Map<String, Json>) -> Value {
-    let field = |name: &str| fields.get(name).unwrap_or(&Json::Null);
-    let rebuilt = match kind {
-        "Symbol" => field("value").as_str().map(Value::symbol),
-        "Integer" => field("value").as_str().map(integer),
-        "Float" => match field("value").as_str() {
-            Some("NaN") => Some(Value::Float(f64::NAN)),
-            Some("Infinity") => Some(Value::Float(f64::INFINITY)),
-            Some("-Infinity") => Some(Value::Float(f64::NEG_INFINITY)),
-            _ => None,
-        },
-        "String" => string(field("base64"), field("encoding")),
-        "Hash" => pairs(field("pairs")).map(Value::from),
-        "Range" => range(field("begin"), field("end"), field("exclude_end")),
-        "Object" => {
-            let class = field("class").as_str().unwrap_or("Object");
-            let ivars = pairs(field("ivars")).unwrap_or_default();
-            let base = fields.get("base").map(value);
-            Some(drops::build(class, &ivars, base))
+/// Rebuilds one document, keeping track of the values a `Circular` marker may point at.
+#[derive(Default)]
+struct Decoder {
+    /// One entry for each array, hash and object being rebuilt, outermost first: the
+    /// references that wait for it.
+    open: Vec<Vec<Arc<Backref>>>,
+}
+
+impl Decoder {
+    fn value(&mut self, json: &Json) -> Value {
+        match json {
+            Json::Null => Value::Nil,
+            Json::Bool(flag) => Value::Bool(*flag),
+            Json::Number(number) => match number.as_i64() {
+                Some(int) => Value::from(int),
+                None if number.is_u64() => integer(&number.to_string()),
+                None => Value::Float(number.as_f64().unwrap_or(f64::NAN)),
+            },
+            Json::String(text) => Value::str(text),
+            Json::Array(items) => self.enclosing(|decoder| decoder.items(items)),
+            Json::Object(fields) => match fields.get(MARK).and_then(Json::as_str) {
+                Some(kind) => self.marked(kind, fields).unwrap_or_else(|| drops::unbuildable(kind)),
+                None => self.enclosing(|decoder| {
+                    let entries: Vec<_> = fields
+                        .iter()
+                        .map(|(key, item)| (key.as_str(), decoder.value(item)))
+                        .collect();
+                    Value::hash(entries)
+                }),
+            },
         }
-        _ => None,
-    };
-    rebuilt.unwrap_or_else(|| drops::unbuildable(kind))
+    }
+
+    /// Rebuilds an array, a hash or an object, and then points at it the references that
+    /// waited for it.
+    fn enclosing(&mut self, build: impl FnOnce(&mut Decoder) -> Value) -> Value {
+        self.open.push(Vec::new());
+        let built = build(self);
+        let waiting = self.open.pop().unwrap_or_default();
+        waiting.iter().for_each(|reference| reference.point_at(&built));
+        built
+    }
+
+    fn items(&mut self, items: &[Json]) -> Value {
+        let items: Vec<_> = items.iter().map(|item| self.value(item)).collect();
+        Value::array(items)
+    }
+
+    fn pairs(&mut self, json: &Json) -> Option<Hash> {
+        let mut hash = Hash::new();
+        for pair in json.as_array()? {
+            match pair.as_array()?.as_slice() {
+                [key, item] => {
+                    let key = self.value(key);
+                    hash.insert(key, self.value(item));
+                }
+                _ => return None,
+            }
+        }
+        Some(hash)
+    }
+
+    /// A hash from its `[[key, value], ...]` pairs.
+    fn hash(&mut self, pairs: &Json) -> Value {
+        self.pairs(pairs).map_or_else(|| drops::unbuildable("Hash"), Value::from)
+    }
+
+    fn marked(&mut self, kind: &str, fields: &Map<String, Json>) -> Option<Value> {
+        let field = |name: &str| fields.get(name).unwrap_or(&Json::Null);
+        match kind {
+            "Symbol" => field("value").as_str().map(Value::symbol),
+            "Integer" => field("value").as_str().map(integer),
+            "Float" => match field("value").as_str() {
+                Some("NaN") => Some(Value::Float(f64::NAN)),
+                Some("Infinity") => Some(Value::Float(f64::INFINITY)),
+                Some("-Infinity") => Some(Value::Float(f64::NEG_INFINITY)),
+                _ => None,
+            },
+            "String" => string(field("base64"), field("encoding")),
+            "Hash" => Some(self.enclosing(|decoder| decoder.hash(field("pairs")))),
+            "Range" => {
+                let (begin, end) = (self.value(field("begin")), self.value(field("end")));
+                range(begin, end, field("exclude_end"))
+            }
+            "Class" => field("name").as_str().map(RubyClass::build),
+            "BigDecimal" => {
+                Some(BigDecimal::build(field("plain").as_str()?, field("value").as_str()?))
+            }
+            "Circular" => {
+                let up = usize::try_from(field("up").as_u64()?).ok()?;
+                let waiting = self.open.len().checked_sub(up)?;
+                let reference = Arc::new(Backref::default());
+                self.open.get_mut(waiting)?.push(reference.clone());
+                Some(Value::Object(reference))
+            }
+            "Object" => {
+                let class = field("class").as_str().unwrap_or("Object");
+                let base = fields.get("base");
+                let build = |decoder: &mut Decoder| {
+                    let ivars = decoder.pairs(field("ivars")).unwrap_or_default();
+                    let base = base.map(|base| decoder.base(base));
+                    drops::build(class, ivars, base)
+                };
+                // The adapter counts a String subclass as no enclosing value.
+                Some(if base.is_some_and(is_string) { build(self) } else { self.enclosing(build) })
+            }
+            _ => None,
+        }
+    }
+
+    /// The plain value of a subclass of String, Array or Hash. It is the object itself, so it
+    /// is rebuilt as part of the object and not as a value the object encloses.
+    fn base(&mut self, json: &Json) -> Value {
+        match json {
+            Json::Array(items) => self.items(items),
+            Json::Object(fields) if fields.get(MARK).and_then(Json::as_str) == Some("Hash") => {
+                self.hash(fields.get("pairs").unwrap_or(&Json::Null))
+            }
+            other => self.value(other),
+        }
+    }
+}
+
+/// Whether a document holds a string, plain or marked.
+fn is_string(json: &Json) -> bool {
+    match json {
+        Json::String(_) => true,
+        Json::Object(fields) => fields.get(MARK).and_then(Json::as_str) == Some("String"),
+        _ => false,
+    }
 }
 
 fn integer(digits: &str) -> Value {
@@ -93,20 +197,9 @@ fn string(base64: &Json, encoding: &Json) -> Option<Value> {
     Some(Value::Str(Str::from_bytes(bytes, encoding)))
 }
 
-fn pairs(json: &Json) -> Option<Hash> {
-    let mut hash = Hash::new();
-    for pair in json.as_array()? {
-        match pair.as_array()?.as_slice() {
-            [key, item] => hash.insert(value(key), value(item)),
-            _ => return None,
-        }
-    }
-    Some(hash)
-}
-
-fn range(begin: &Json, end: &Json, exclude_end: &Json) -> Option<Value> {
-    let Value::Int(begin) = value(begin) else { return None };
-    let end = match value(end) {
+fn range(begin: Value, end: Value, exclude_end: &Json) -> Option<Value> {
+    let Value::Int(begin) = begin else { return None };
+    let end = match end {
         Value::Int(end) => Some(end),
         Value::Nil => None,
         _ => return None,

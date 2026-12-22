@@ -24,8 +24,11 @@ other and uses the public API alone:
 |---|---|
 | `main.rs` | The JSON-RPC loop: `compile` and `render` of liquid-spec's protocol. A malformed request is a protocol error, and a Liquid error is a result |
 | `wire.rs` | The wire format, documented at its top: values in with `_ruby_type` markers, output out as text or base64 with its encoding, errors out with the class Ruby Liquid raises |
-| `drops.rs` | liquid-spec's test drops as `Object`s, behind one registry function keyed by Ruby class name. Most classes are not written yet |
-| `filters.rs` | liquid-spec's test filters, registered through `EnvironmentBuilder` and kept out of the standard set. `json` belongs here and is not written yet |
+| `ruby.rs` | Ruby, as far as the test classes and filters lean on it: a class as a table of the methods its Ruby source defines, the `Object` that answers the engine's hooks for an instance the way Ruby Liquid treats a drop or a plain object, and Ruby's own `to_s`, `inspect`, `[]` and `NoMethodError` |
+| `drops.rs` | liquid-spec's test drops, each described as such a class, behind one registry function keyed by Ruby class name |
+| `markers.rs` | The values of the wire markers the engine has no value for: a Ruby class, a `BigDecimal`, and a reference from inside a value to one that encloses it |
+| `filters.rs` | liquid-spec's test filters, registered through `EnvironmentBuilder` and kept out of the standard set |
+| `json.rs` | The `json` test filter, with the output of the json gem |
 | `files.rs` | A spec's partials, as a `Partials` |
 
 A class `drops.rs` does not know, a marker `wire.rs` cannot rebuild and a filter `filters.rs` does
@@ -256,8 +259,15 @@ signature when a spec forces it, and update this section in the same commit.
 /// Host data, resolved one step at a time. Liquid's "drop". `Any` lets a host filter downcast.
 pub trait Object: Any + Send + Sync + fmt::Debug {
     /// A property or index. `None` means there is no such key. `size`, `first` and `last` come
-    /// here too, from a lookup or from the filter of that name, which gives 0 or nil on `None`.
+    /// here too when a lookup names them.
     fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error>;
+    /// Ruby's `size`, `first` or `last` method, which the filter of that name calls: `name` is
+    /// one of the three. `None`: the object has no such method, and the filter gives 0 or nil.
+    /// The default asks `get`. An object whose `get` answers keys that are not its methods, as
+    /// a drop with its own `[]` does, says here what the methods give.
+    fn method(&self, name: &str, cx: &mut Context) -> Result<Option<Value>, Error> {
+        self.get(&Value::str(name), cx)
+    }
     /// Ruby's `to_s`: what `{{ object }}` prints and what a filter that needs a string receives.
     fn to_s(&self, cx: &mut Context) -> Result<Str, Error>;
     /// The form printed when the object is nested in an array or hash.

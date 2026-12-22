@@ -226,6 +226,14 @@ gem, under `spec/vendor/bundle/ruby/*/bundler/gems/liquid-spec-*/lib/liquid/spec
 instance variables is documented at the top of `crates/spec-server/src/wire.rs`, and its Ruby
 half is `LimpidWire` in `spec/adapter.rb`.
 
+A drop is written as data, not as an `Object` of its own: a `Class` in `drops.rs` lists the
+methods the Ruby source defines, each reading the instance variables the Ruby constructor set,
+and `crates/spec-server/src/ruby.rs` gives every such class the behaviour Ruby Liquid gives a
+drop. So a rule of `Liquid::Drop` is written once, in `ruby.rs`, and a class says only what its
+source says. A test filter is written the way its Ruby source reads, with Ruby's own `to_s` and
+`inspect` from `ruby.rs` where the source interpolates. Ask the reference what a drop or a
+filter does with inputs no spec has, as for any other rule.
+
 `crates/spec-server` and `spec/adapter.rb` belong to one task at a time, the spec server's. A
 filter or tag task does not add a drop, a test filter or a wire marker, even when its own specs
 need one: a spec that still fails with `the spec server cannot rebuild a CLASS`, or that uses a

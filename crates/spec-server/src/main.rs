@@ -6,13 +6,19 @@
 //! | Module | Holds |
 //! |---|---|
 //! | [`wire`] | The typed wire format: values in, output and errors out |
-//! | [`drops`] | liquid-spec's test drops, rebuilt as host objects |
+//! | [`ruby`] | How a Ruby object answers Liquid: a class as a table of methods, and its instances |
+//! | [`drops`] | liquid-spec's test drops, each as such a class |
+//! | [`markers`] | The values of the wire markers `Class`, `BigDecimal` and `Circular` |
 //! | [`filters`] | liquid-spec's test filters |
+//! | [`json`] | The `json` test filter, as the json gem writes |
 //! | [`files`] | A spec's partials |
 
 mod drops;
 mod files;
 mod filters;
+mod json;
+mod markers;
+mod ruby;
 mod wire;
 
 use std::io::{self, BufRead, Write};
