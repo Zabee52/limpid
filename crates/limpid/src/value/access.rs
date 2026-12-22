@@ -114,6 +114,13 @@ pub fn property(item: &Value, key: &Value, cx: &mut Context) -> Result<Option<Va
     }))
 }
 
+/// Whether the item's Ruby class has a `[]` at all, which the reference's `sort` asks of every
+/// item (`respond_to?(:[])`) before it reads a property of any. [`property`] answers `Ok(None)`
+/// for exactly the items this is false for: nil, a boolean, a float and a range.
+pub fn has_subscript(item: &Value) -> bool {
+    !matches!(item, Value::Nil | Value::Bool(_) | Value::Float(_) | Value::Range(_))
+}
+
 /// What the `[]` of a Ruby string or array makes of its argument.
 enum Subscript<'a> {
     /// An integer, or a float cut to one. It fits a machine word.
@@ -523,7 +530,11 @@ mod tests {
         assert_eq!(show(Value::from(5), Value::str("a")), "cannot select the property 'a'");
 
         for item in [Value::Nil, Value::from(true), Value::from(1.5), range(1, 3)] {
+            assert!(!has_subscript(&item));
             assert_eq!(show(item, Value::str("a")), "no []");
+        }
+        for item in [text(), list(), big(), Value::hash([("a", Value::Nil)]), Value::symbol("a")] {
+            assert!(has_subscript(&item));
         }
     }
 }
