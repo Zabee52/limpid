@@ -1,7 +1,7 @@
 //! Conversions: the two Liquid conversion points and the three conversions to a number.
 
-use super::{Decimal, Int, Number, Str, Value, is_space_byte, to_s};
-use crate::error::{Error, invalid_integer};
+use super::{Decimal, Int, MathError, Number, Str, Value, is_space_byte, strip_checked, to_s};
+use crate::error::{Error, invalid_integer, string_contains_null_byte};
 use crate::render::Context;
 
 /// How many times an object may answer `to_liquid` with another object before the chain is cut.
@@ -33,20 +33,27 @@ pub fn to_liquid_value(value: Value, cx: &mut Context) -> Result<Value, Error> {
     }
 }
 
-/// The lenient conversion math filters use. Text that is not a number counts as 0, and so does
-/// anything that is not a number, a string or an object with a number.
+/// The lenient conversion math filters use, Ruby Liquid's `Utils.to_number`. An integer stays
+/// one, and a float becomes the decimal it prints as. A string is a decimal when, stripped,
+/// it is `-?digits.digits`, and otherwise the integer it starts with, which is 0 when it
+/// starts with none. Anything else counts as 0, unless it is an object with a number.
+///
+/// A string fails where Ruby's `strip` fails, and a decimal with a NUL around it fails too.
 pub fn to_number(value: &Value, cx: &mut Context) -> Result<Number, Error> {
     Ok(match value {
         Value::Int(n) => Number::Int(n.clone()),
         Value::Float(f) => Number::from_f64(*f),
-        Value::Str(s) => {
-            let text = s.to_string_lossy();
-            let trimmed = text.trim_matches(|c: char| c.is_ascii() && is_space_byte(c as u8));
-            match Decimal::parse(trimmed) {
-                Some(decimal) => Number::Decimal(decimal),
-                None => Number::Int(string_to_i(s.as_bytes())),
+        Value::Str(s) => match std::str::from_utf8(strip_checked(s)?) {
+            Ok(text) if Decimal::is_decimal(text.as_bytes()) => {
+                // Ruby reads the decimal from the string as it was, and refuses the NUL that
+                // `strip` took off.
+                if s.as_bytes().contains(&0) {
+                    return Err(string_contains_null_byte());
+                }
+                Number::Decimal(Decimal::parse(text).ok_or(MathError::TooLarge)?)
             }
-        }
+            _ => Number::Int(string_to_i(s.as_bytes())),
+        },
         Value::Object(object) => match object.to_number(cx)? {
             Some(Value::Int(n)) => Number::Int(n),
             Some(Value::Float(f)) => Number::from_f64(f),

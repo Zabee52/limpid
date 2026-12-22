@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::error::{Error, incompatible_encodings};
+use crate::error::{Error, broken_string, incompatible_encodings, invalid_byte_sequence};
 
 /// The encodings Ruby Liquid's behaviour depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,6 +205,22 @@ pub fn rstrip(bytes: &[u8]) -> &[u8] {
 
 pub fn strip(bytes: &[u8]) -> &[u8] {
     rstrip(lstrip(bytes))
+}
+
+/// Ruby's `String#strip` on a string as it is, with its two failures. It reads characters
+/// from the start, so in UTF-8 it fails as `lstrip` does when the first character it would
+/// keep is not text. Then, as `rstrip` does, it refuses a string with any byte that is not text
+/// in its encoding.
+pub(crate) fn strip_checked(text: &Str) -> Result<&[u8], Error> {
+    let kept = lstrip(text.as_bytes());
+    let starts_broken = std::str::from_utf8(kept).is_err_and(|error| error.valid_up_to() == 0);
+    if text.encoding() == Encoding::Utf8 && starts_broken {
+        return Err(invalid_byte_sequence(text.encoding().name()));
+    }
+    if !text.is_valid() {
+        return Err(broken_string(text.encoding().name()));
+    }
+    Ok(rstrip(kept))
 }
 
 /// [`strip`] for text, such as a tag's markup.

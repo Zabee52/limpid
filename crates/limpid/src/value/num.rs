@@ -19,6 +19,8 @@ const DIVISION_DIGITS: u32 = 40;
 pub enum MathError {
     DividedByZero,
     TooLarge,
+    /// An integer was asked of NaN or an infinity, which have none.
+    NotFinite(NonFinite),
 }
 
 /// Arithmetic on magnitudes: limbs in base 10^9, least significant first.
@@ -181,6 +183,21 @@ mod limbs {
         (trim(quotient), rem)
     }
 
+    /// How many bits the magnitude takes: 0 for zero.
+    pub(super) fn mag_bits(m: &[u32]) -> usize {
+        // 2^30 is the largest power of two a limb's remainder can carry without overflow.
+        const CHUNK_BITS: usize = 30;
+        let mut rest = trim(m.to_vec());
+        let mut bits = 0;
+        loop {
+            if let Some(small) = mag_to_u128(&rest) {
+                return bits + (u128::BITS - small.leading_zeros()) as usize;
+            }
+            rest = mag_divrem_small(&rest, 1 << CHUNK_BITS).0;
+            bits += CHUNK_BITS;
+        }
+    }
+
     pub(super) fn mag_pow10(n: u32) -> Option<Mag> {
         let zero_limbs = n as usize / BASE_DIGITS;
         if zero_limbs >= MAX_LIMBS {
@@ -193,8 +210,8 @@ mod limbs {
 }
 
 use limbs::{
-    Mag, mag_add, mag_cmp, mag_divrem, mag_from_u128, mag_is_zero, mag_mul, mag_pow10, mag_sub,
-    mag_to_u128, trim,
+    Mag, mag_add, mag_bits, mag_cmp, mag_divrem, mag_from_u128, mag_is_zero, mag_mul, mag_pow10,
+    mag_sub, mag_to_u128, trim,
 };
 
 /// An integer of any size. Small values stay in a machine word.
@@ -320,14 +337,12 @@ impl Int {
         Int::parse(&format!("{whole:.0}"))
     }
 
-    /// Ruby's `Integer#size`: the bytes of the machine representation.
+    /// Ruby's `Integer#size`: the bytes the magnitude takes, and a machine word's eight for
+    /// any integer that fits in one.
     pub fn byte_size(&self) -> usize {
         match &self.0 {
             Repr::Small(_) => 8,
-            Repr::Big(b) => {
-                let bits = b.mag.len() as f64 * (BASE as f64).log2();
-                ((bits / 64.0).ceil() as usize).max(2).saturating_mul(8)
-            }
+            Repr::Big(b) => mag_bits(&b.mag).div_ceil(8).max(8),
         }
     }
 
@@ -547,29 +562,52 @@ impl fmt::Debug for Int {
     }
 }
 
-/// An exact decimal: `mantissa / 10^scale`.
+/// An exact decimal, Ruby's finite `BigDecimal`: `mantissa / 10^scale`, and the sign of a zero.
 #[derive(Clone, Debug)]
 pub struct Decimal {
     mantissa: Int,
     scale: u32,
+    /// Whether a zero is `-0`. Ruby's BigDecimal keeps the sign of a zero and hands it to the
+    /// float it becomes, which is why `{{ 0 | times: -2.5 }}` prints `-0.0`. False for every
+    /// other number.
+    negative_zero: bool,
 }
 
 impl Decimal {
-    /// Reads `-?digits.digits`, the only text Liquid treats as a decimal.
+    fn new(mantissa: Int, scale: u32) -> Decimal {
+        Decimal { mantissa, scale, negative_zero: false }
+    }
+
+    /// A result whose sign is known apart from its digits, so that a zero keeps it.
+    fn signed(mantissa: Int, scale: u32, negative: bool) -> Decimal {
+        let negative_zero = negative && mantissa.is_zero();
+        Decimal { mantissa, scale, negative_zero }
+    }
+
+    fn zero(negative: bool) -> Decimal {
+        Decimal::signed(Int::ZERO, 0, negative)
+    }
+
+    /// Whether `text` is `-?digits.digits`, the only text Liquid treats as a decimal.
+    pub fn is_decimal(text: &[u8]) -> bool {
+        let unsigned = text.strip_prefix(b"-").unwrap_or(text);
+        let mut parts = unsigned.splitn(2, |&byte| byte == b'.');
+        let all_digits = |part: Option<&[u8]>| {
+            part.is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+        };
+        all_digits(parts.next()) && all_digits(parts.next())
+    }
+
+    /// Reads `-?digits.digits`. `None` for any other text, and for a number too long to hold.
     pub fn parse(text: &str) -> Option<Decimal> {
-        let (whole, fraction) = text.split_once('.')?;
-        let digits = whole.strip_prefix('-').unwrap_or(whole);
-        let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        if !all_digits(digits) || !all_digits(fraction) {
+        if !Decimal::is_decimal(text.as_bytes()) {
             return None;
         }
-        let mantissa = Int::parse(&format!("{whole}{fraction}"))?;
-        let mantissa = if whole.starts_with('-') && !mantissa.is_negative() {
-            mantissa.neg()
-        } else {
-            mantissa
-        };
-        Some(Decimal { mantissa, scale: u32::try_from(fraction.len()).ok()? })
+        let negative = text.starts_with('-');
+        let (whole, fraction) = text.strip_prefix('-').unwrap_or(text).split_once('.')?;
+        let magnitude = Int::parse(&format!("{whole}{fraction}"))?;
+        let mantissa = if negative { magnitude.neg() } else { magnitude };
+        Some(Decimal::signed(mantissa, u32::try_from(fraction.len()).ok()?, negative))
     }
 
     /// The decimal a float prints as, which is how Ruby's `BigDecimal(float.to_s)` reads it.
@@ -578,25 +616,33 @@ impl Decimal {
         if !f.is_finite() {
             return None;
         }
-        let text = format!("{f:e}");
-        let (mantissa, exponent) = text.split_once('e')?;
-        let exponent: i32 = exponent.parse().ok()?;
-        let fraction_digits = mantissa.split_once('.').map_or(0, |(_, frac)| frac.len()) as i32;
-        let mantissa = Int::parse(&mantissa.replace('.', ""))?;
+        if f == 0.0 {
+            return Some(Decimal::zero(f.is_sign_negative()));
+        }
+        let (digits, exponent) = float_digits(f);
+        let magnitude = Int::parse(&digits)?;
+        let mantissa = if f < 0.0 { magnitude.neg() } else { magnitude };
+        // The digits after the first are a fraction of that many places.
+        let fraction_digits = i32::try_from(digits.len()).ok()?.saturating_sub(1);
         let scale = fraction_digits.saturating_sub(exponent);
         if scale >= 0 {
-            Some(Decimal { mantissa, scale: scale as u32 })
+            Some(Decimal::new(mantissa, scale.unsigned_abs()))
         } else {
             let shifted = mantissa.mul(&Int::pow10(scale.unsigned_abs()).ok()?).ok()?;
-            Some(Decimal { mantissa: shifted, scale: 0 })
+            Some(Decimal::new(shifted, 0))
         }
     }
 
     pub fn from_int(n: &Int) -> Decimal {
-        Decimal { mantissa: n.clone(), scale: 0 }
+        Decimal::new(n.clone(), 0)
     }
 
+    /// The nearest float, as Ruby's `BigDecimal#to_f` gives it: an infinity for a number too
+    /// large, and a zero with the number's sign for one too small.
     pub fn to_f64(&self) -> f64 {
+        if self.is_zero() {
+            return if self.negative_zero { -0.0 } else { 0.0 };
+        }
         format!("{}e-{}", self.mantissa, self.scale).parse().unwrap_or(f64::NAN)
     }
 
@@ -613,42 +659,51 @@ impl Decimal {
         Ok((self.rescaled(scale)?, rhs.rescaled(scale)?, scale))
     }
 
+    /// The sum. It is `-0` only when both numbers are.
     pub fn add(&self, rhs: &Decimal) -> Result<Decimal, MathError> {
         let (a, b, scale) = self.aligned(rhs)?;
-        Ok(Decimal { mantissa: a.add(&b)?, scale })
+        Ok(Decimal::signed(a.add(&b)?, scale, self.negative_zero && rhs.negative_zero))
     }
 
     pub fn sub(&self, rhs: &Decimal) -> Result<Decimal, MathError> {
-        let (a, b, scale) = self.aligned(rhs)?;
-        Ok(Decimal { mantissa: a.sub(&b)?, scale })
+        self.add(&rhs.neg())
     }
 
+    /// The product. A zero has the sign the signs of the two numbers give it.
     pub fn mul(&self, rhs: &Decimal) -> Result<Decimal, MathError> {
         let scale = self.scale.checked_add(rhs.scale).ok_or(MathError::TooLarge)?;
-        Ok(Decimal { mantissa: self.mantissa.mul(&rhs.mantissa)?, scale })
+        let negative = self.is_negative() != rhs.is_negative();
+        Ok(Decimal::signed(self.mantissa.mul(&rhs.mantissa)?, scale, negative))
     }
 
+    /// The quotient, cut off forty digits beyond what the operands hold. A zero has the sign
+    /// the signs of the two numbers give it. What a division by zero gives is
+    /// [`Number::div`]'s to say, since no decimal can hold it.
     pub fn div(&self, rhs: &Decimal) -> Result<Decimal, MathError> {
         if rhs.is_zero() {
             return Err(MathError::DividedByZero);
         }
+        let negative = self.is_negative() != rhs.is_negative();
         let (a, b, _) = self.aligned(rhs)?;
         let extra = DIVISION_DIGITS.saturating_add(b.digits().saturating_sub(a.digits()));
-        let numerator = a.mul(&Int::pow10(extra)?)?;
-        // Truncated toward zero, like the reference's quotient.
-        let negative = numerator.is_negative() != b.is_negative();
-        let (q, _) = numerator.abs().div_mod_floor(&b.abs())?;
-        Ok(Decimal { mantissa: if negative { q.neg() } else { q }, scale: extra })
+        let numerator = a.abs().mul(&Int::pow10(extra)?)?;
+        let (quotient, _) = numerator.div_mod_floor(&b.abs())?;
+        let quotient = if negative { quotient.neg() } else { quotient };
+        Ok(Decimal::signed(quotient, extra, negative))
     }
 
-    /// The remainder with the sign of the divisor, as Ruby's `%` gives it.
+    /// The remainder with the sign of the divisor, as Ruby's `%` gives it. A zero is handed
+    /// back as it is, with its sign, and any other number that divides evenly leaves `0`.
     pub fn modulo(&self, rhs: &Decimal) -> Result<Decimal, MathError> {
         if rhs.is_zero() {
             return Err(MathError::DividedByZero);
         }
+        if self.is_zero() {
+            return Ok(self.clone());
+        }
         let (a, b, scale) = self.aligned(rhs)?;
         let (_, remainder) = a.div_mod_floor(&b)?;
-        Ok(Decimal { mantissa: remainder, scale })
+        Ok(Decimal::new(remainder, scale))
     }
 
     pub fn compare(&self, rhs: &Decimal) -> Ordering {
@@ -660,11 +715,20 @@ impl Decimal {
     }
 
     pub fn neg(&self) -> Decimal {
-        Decimal { mantissa: self.mantissa.neg(), scale: self.scale }
+        Decimal {
+            mantissa: self.mantissa.neg(),
+            scale: self.scale,
+            negative_zero: self.is_zero() && !self.negative_zero,
+        }
     }
 
+    pub fn abs(&self) -> Decimal {
+        Decimal::new(self.mantissa.abs(), self.scale)
+    }
+
+    /// Whether the number has a minus sign, which `-0` has too.
     pub fn is_negative(&self) -> bool {
-        self.mantissa.is_negative()
+        self.mantissa.is_negative() || self.negative_zero
     }
 
     pub fn floor(&self) -> Result<Int, MathError> {
@@ -675,48 +739,102 @@ impl Decimal {
         Ok(self.neg().floor()?.neg())
     }
 
-    /// Rounds half away from zero to `places` decimal places. Negative places round to tens,
-    /// hundreds and so on.
-    pub fn round(&self, places: i64) -> Result<Decimal, MathError> {
-        if places >= self.scale as i64 {
+    /// The integer part, Ruby's `to_i`.
+    pub fn truncate(&self) -> Result<Int, MathError> {
+        if self.is_negative() { self.ceil() } else { self.floor() }
+    }
+
+    /// Rounds half away from zero, BigDecimal's default, to `places` decimal places. Negative
+    /// places round to tens, hundreds and so on. A result of zero keeps the number's sign.
+    ///
+    /// The work is bounded by the digits the number has, whatever `places` is.
+    pub fn round(&self, places: i32) -> Result<Decimal, MathError> {
+        let places = i64::from(places);
+        let scale = i64::from(self.scale);
+        if places >= scale {
             return Ok(self.clone());
         }
-        let drop = (self.scale as i64).saturating_sub(places);
-        let drop = u32::try_from(drop).map_err(|_| MathError::TooLarge)?;
+        let negative = self.is_negative();
+        let kept_scale = u32::try_from(places).unwrap_or(0);
+        let drop = scale.saturating_sub(places);
+        // Dropping more digits than the number has leaves less than half a unit.
+        let Some(drop) = u32::try_from(drop).ok().filter(|&drop| drop <= self.mantissa.digits())
+        else {
+            return Ok(Decimal::signed(Int::ZERO, kept_scale, negative));
+        };
         let unit = Int::pow10(drop)?;
         let half = unit.div_mod_floor(&Int::from(2i64))?.0;
-        let magnitude = self.mantissa.abs().add(&half)?.div_mod_floor(&unit)?.0;
-        let rounded = if self.is_negative() { magnitude.neg() } else { magnitude };
-        if places >= 0 {
-            Ok(Decimal { mantissa: rounded, scale: places as u32 })
-        } else {
-            Ok(Decimal {
-                mantissa: rounded.mul(&Int::pow10(places.unsigned_abs() as u32)?)?,
-                scale: 0,
-            })
+        let units = self.mantissa.abs().add(&half)?.div_mod_floor(&unit)?.0;
+        let magnitude = match u32::try_from(places.saturating_neg()) {
+            // Below zero places the units are tens or more. There are fewer of those zeros
+            // than digits dropped.
+            Ok(zeros) if zeros > 0 => units.mul(&Int::pow10(zeros)?)?,
+            _ => units,
+        };
+        let rounded = if negative { magnitude.neg() } else { magnitude };
+        Ok(Decimal::signed(rounded, kept_scale, negative))
+    }
+}
+
+/// What Ruby's BigDecimal holds when it holds no number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NonFinite {
+    NaN,
+    Infinity,
+    NegativeInfinity,
+}
+
+impl NonFinite {
+    fn infinity(negative: bool) -> NonFinite {
+        if negative { NonFinite::NegativeInfinity } else { NonFinite::Infinity }
+    }
+
+    fn is_negative(self) -> bool {
+        self == NonFinite::NegativeInfinity
+    }
+
+    fn neg(self) -> NonFinite {
+        match self {
+            NonFinite::NaN => NonFinite::NaN,
+            NonFinite::Infinity => NonFinite::NegativeInfinity,
+            NonFinite::NegativeInfinity => NonFinite::Infinity,
+        }
+    }
+
+    pub fn to_f64(self) -> f64 {
+        match self {
+            NonFinite::NaN => f64::NAN,
+            NonFinite::Infinity => f64::INFINITY,
+            NonFinite::NegativeInfinity => f64::NEG_INFINITY,
         }
     }
 }
 
-/// What a math filter computes with.
+/// What a math filter computes with: Ruby's Integer, or Ruby's BigDecimal, which is a decimal,
+/// an infinity or NaN. Two integers compute as integers, and anything else as BigDecimals.
 #[derive(Clone, Debug)]
 pub enum Number {
     Int(Int),
     Decimal(Decimal),
-    /// NaN or an infinity, which no decimal can hold. Arithmetic with one is float arithmetic.
-    NonFinite(f64),
+    NonFinite(NonFinite),
 }
+
+use NonFinite::NaN;
 
 impl Number {
     pub fn from_f64(f: f64) -> Number {
-        Decimal::from_f64(f).map_or(Number::NonFinite(f), Number::Decimal)
+        match Decimal::from_f64(f) {
+            Some(decimal) => Number::Decimal(decimal),
+            None if f.is_nan() => Number::NonFinite(NaN),
+            None => Number::NonFinite(NonFinite::infinity(f < 0.0)),
+        }
     }
 
     pub fn to_f64(&self) -> f64 {
         match self {
             Number::Int(n) => n.to_f64(),
             Number::Decimal(d) => d.to_f64(),
-            Number::NonFinite(f) => *f,
+            Number::NonFinite(n) => n.to_f64(),
         }
     }
 
@@ -724,68 +842,104 @@ impl Number {
         matches!(self, Number::Int(_))
     }
 
-    fn decimal(&self) -> Option<Decimal> {
+    /// The number as a BigDecimal, which an integer becomes when the other operand is one.
+    fn big(&self) -> Result<Decimal, NonFinite> {
         match self {
-            Number::Int(n) => Some(Decimal::from_int(n)),
-            Number::Decimal(d) => Some(d.clone()),
-            Number::NonFinite(_) => None,
-        }
-    }
-
-    fn combine(
-        &self,
-        rhs: &Number,
-        ints: impl Fn(&Int, &Int) -> Result<Int, MathError>,
-        decimals: impl Fn(&Decimal, &Decimal) -> Result<Decimal, MathError>,
-        floats: impl Fn(f64, f64) -> f64,
-    ) -> Result<Number, MathError> {
-        if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
-            return ints(a, b).map(Number::Int);
-        }
-        match (self.decimal(), rhs.decimal()) {
-            (Some(a), Some(b)) => decimals(&a, &b).map(Number::Decimal),
-            _ => Ok(Number::NonFinite(floats(self.to_f64(), rhs.to_f64()))),
+            Number::Int(n) => Ok(Decimal::from_int(n)),
+            Number::Decimal(d) => Ok(d.clone()),
+            Number::NonFinite(n) => Err(*n),
         }
     }
 
     pub fn add(&self, rhs: &Number) -> Result<Number, MathError> {
-        self.combine(rhs, Int::add, Decimal::add, |a, b| a + b)
+        if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
+            return a.add(b).map(Number::Int);
+        }
+        Number::sum(self.big(), rhs.big())
     }
 
+    /// The difference. Between BigDecimals it is the sum with the other sign, of a zero too:
+    /// `-0.0` minus the integer `0` is `-0.0`, since the integer is `+0` before it is taken away.
     pub fn sub(&self, rhs: &Number) -> Result<Number, MathError> {
-        self.combine(rhs, Int::sub, Decimal::sub, |a, b| a - b)
+        if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
+            return a.sub(b).map(Number::Int);
+        }
+        let negated = match rhs.big() {
+            Ok(decimal) => Ok(decimal.neg()),
+            Err(non_finite) => Err(non_finite.neg()),
+        };
+        Number::sum(self.big(), negated)
+    }
+
+    fn sum(
+        a: Result<Decimal, NonFinite>,
+        b: Result<Decimal, NonFinite>,
+    ) -> Result<Number, MathError> {
+        Ok(match (a, b) {
+            (Ok(a), Ok(b)) => Number::Decimal(a.add(&b)?),
+            (Err(NaN), _) | (_, Err(NaN)) => Number::NonFinite(NaN),
+            // Two infinities add up only when they point the same way.
+            (Err(a), Err(b)) => Number::NonFinite(if a == b { a } else { NaN }),
+            (Err(infinity), Ok(_)) | (Ok(_), Err(infinity)) => Number::NonFinite(infinity),
+        })
     }
 
     pub fn mul(&self, rhs: &Number) -> Result<Number, MathError> {
-        self.combine(rhs, Int::mul, Decimal::mul, |a, b| a * b)
-    }
-
-    /// Only an integer divided by the integer zero fails. A decimal divided by zero is an
-    /// infinity, or NaN when it is zero itself, as Ruby's BigDecimal gives.
-    pub fn div(&self, rhs: &Number) -> Result<Number, MathError> {
-        let both_ints = self.is_int() && rhs.is_int();
-        if !both_ints && rhs.decimal().is_some_and(|divisor| divisor.is_zero()) {
-            return Ok(Number::NonFinite(self.to_f64() / 0.0));
+        if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
+            return a.mul(b).map(Number::Int);
         }
-        self.combine(rhs, |a, b| a.div_mod_floor(b).map(|(q, _)| q), Decimal::div, |a, b| a / b)
+        Ok(match (self.big(), rhs.big()) {
+            (Ok(a), Ok(b)) => Number::Decimal(a.mul(&b)?),
+            (Err(NaN), _) | (_, Err(NaN)) => Number::NonFinite(NaN),
+            (Err(a), Err(b)) => infinity(a.is_negative() != b.is_negative()),
+            (Err(_), Ok(zero)) | (Ok(zero), Err(_)) if zero.is_zero() => Number::NonFinite(NaN),
+            (Err(a), Ok(b)) | (Ok(b), Err(a)) => infinity(a.is_negative() != b.is_negative()),
+        })
     }
 
+    /// Two integers divide as integers, rounding toward negative infinity, and only there does
+    /// a zero divisor fail. A BigDecimal divided by zero is an infinity, or NaN when it is
+    /// zero itself.
+    pub fn div(&self, rhs: &Number) -> Result<Number, MathError> {
+        if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
+            return a.div_mod_floor(b).map(|(quotient, _)| Number::Int(quotient));
+        }
+        Ok(match (self.big(), rhs.big()) {
+            (Err(NaN), _) | (_, Err(NaN)) | (Err(_), Err(_)) => Number::NonFinite(NaN),
+            (Err(a), Ok(b)) => infinity(a.is_negative() != b.is_negative()),
+            (Ok(a), Err(b)) => Number::Decimal(Decimal::zero(a.is_negative() != b.is_negative())),
+            (Ok(a), Ok(b)) if b.is_zero() && a.is_zero() => Number::NonFinite(NaN),
+            (Ok(a), Ok(b)) if b.is_zero() => infinity(a.is_negative() != b.is_negative()),
+            (Ok(a), Ok(b)) => Number::Decimal(a.div(&b)?),
+        })
+    }
+
+    /// The remainder with the sign of the divisor. A zero divisor fails for BigDecimals too,
+    /// unlike in [`Number::div`], though not before NaN has had its say.
     pub fn modulo(&self, rhs: &Number) -> Result<Number, MathError> {
-        self.combine(
-            rhs,
-            |a, b| a.div_mod_floor(b).map(|(_, r)| r),
-            Decimal::modulo,
-            |a, b| a - b * (a / b).floor(),
-        )
+        if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
+            return a.div_mod_floor(b).map(|(_, remainder)| Number::Int(remainder));
+        }
+        Ok(match (self.big(), rhs.big()) {
+            (Err(NaN), _) | (_, Err(NaN)) | (Err(_), Err(_)) => Number::NonFinite(NaN),
+            (_, Ok(zero)) if zero.is_zero() => return Err(MathError::DividedByZero),
+            (Err(_), Ok(_)) => Number::NonFinite(NaN),
+            // An infinity goes into a number on its own side zero times, and into one on the
+            // other side minus one time, which leaves the infinity itself.
+            (Ok(a), Err(b)) if a.is_zero() || a.is_negative() == b.is_negative() => {
+                Number::Decimal(a)
+            }
+            (Ok(_), Err(b)) => Number::NonFinite(b),
+            (Ok(a), Ok(b)) => Number::Decimal(a.modulo(&b)?),
+        })
     }
 
     pub fn abs(&self) -> Number {
         match self {
             Number::Int(n) => Number::Int(n.abs()),
-            Number::Decimal(d) => {
-                Number::Decimal(if d.is_negative() { d.neg() } else { d.clone() })
-            }
-            Number::NonFinite(f) => Number::NonFinite(f.abs()),
+            Number::Decimal(d) => Number::Decimal(d.abs()),
+            Number::NonFinite(NaN) => Number::NonFinite(NaN),
+            Number::NonFinite(_) => Number::NonFinite(NonFinite::Infinity),
         }
     }
 
@@ -794,47 +948,123 @@ impl Number {
         if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
             return Some(a.cmp(b));
         }
-        match (self.decimal(), rhs.decimal()) {
-            (Some(a), Some(b)) => Some(a.compare(&b)),
-            _ => self.to_f64().partial_cmp(&rhs.to_f64()),
+        match (self.big(), rhs.big()) {
+            (Err(NaN), _) | (_, Err(NaN)) => None,
+            (Ok(a), Ok(b)) => Some(a.compare(&b)),
+            (Err(a), Err(b)) => Some(b.is_negative().cmp(&a.is_negative())),
+            (Err(a), Ok(_)) => {
+                Some(if a.is_negative() { Ordering::Less } else { Ordering::Greater })
+            }
+            (Ok(_), Err(b)) => {
+                Some(if b.is_negative() { Ordering::Greater } else { Ordering::Less })
+            }
         }
     }
 
-    /// `None` for NaN and the infinities, which have no floor.
-    pub fn floor(&self) -> Option<Result<Int, MathError>> {
+    /// NaN and the infinities have no floor, and the error says which of them it was.
+    pub fn floor(&self) -> Result<Int, MathError> {
         match self {
-            Number::Int(n) => Some(Ok(n.clone())),
-            Number::Decimal(d) => Some(d.floor()),
-            Number::NonFinite(_) => None,
+            Number::Int(n) => Ok(n.clone()),
+            Number::Decimal(d) => d.floor(),
+            Number::NonFinite(n) => Err(MathError::NotFinite(*n)),
         }
     }
 
-    pub fn ceil(&self) -> Option<Result<Int, MathError>> {
+    pub fn ceil(&self) -> Result<Int, MathError> {
         match self {
-            Number::Int(n) => Some(Ok(n.clone())),
-            Number::Decimal(d) => Some(d.ceil()),
-            Number::NonFinite(_) => None,
+            Number::Int(n) => Ok(n.clone()),
+            Number::Decimal(d) => d.ceil(),
+            Number::NonFinite(n) => Err(MathError::NotFinite(*n)),
         }
     }
 
-    pub fn round(&self, places: i64) -> Result<Number, MathError> {
+    /// The integer part, Ruby's `to_i`.
+    pub fn truncate(&self) -> Result<Int, MathError> {
+        match self {
+            Number::Int(n) => Ok(n.clone()),
+            Number::Decimal(d) => d.truncate(),
+            Number::NonFinite(n) => Err(MathError::NotFinite(*n)),
+        }
+    }
+
+    /// Ruby's `round(places)`, half away from zero. An integer stays an integer. A BigDecimal
+    /// stays one from one place up, and below that becomes the integer it rounds to, which
+    /// NaN and the infinities do not have.
+    pub fn round(&self, places: i32) -> Result<Number, MathError> {
         match self {
             Number::Int(n) if places >= 0 => Ok(Number::Int(n.clone())),
             Number::Int(n) => Decimal::from_int(n).round(places)?.floor().map(Number::Int),
-            Number::Decimal(d) => d.round(places).map(Number::Decimal),
-            Number::NonFinite(f) => Ok(Number::NonFinite(*f)),
+            Number::Decimal(d) if places >= 1 => d.round(places).map(Number::Decimal),
+            Number::Decimal(d) => d.round(places)?.floor().map(Number::Int),
+            Number::NonFinite(n) if places >= 1 => Ok(Number::NonFinite(*n)),
+            Number::NonFinite(n) => Err(MathError::NotFinite(*n)),
         }
     }
 }
 
+fn infinity(negative: bool) -> Number {
+    Number::NonFinite(NonFinite::infinity(negative))
+}
+
 impl From<Number> for super::Value {
-    /// What a math filter gives back: an integer as it is, and a decimal as a float again.
+    /// What a math filter gives back: an integer as it is, and a BigDecimal as a float.
     fn from(number: Number) -> super::Value {
         match number {
             Number::Int(n) => super::Value::Int(n),
             other => super::Value::Float(other.to_f64()),
         }
     }
+}
+
+/// The digits Ruby's `Float#to_s` prints for a float that is finite and not zero, and the
+/// power of ten of the first of them: `("125", -1)` for 0.125. The sign is left out.
+///
+/// They are the shortest digits that read back as the same float. When two such numbers are
+/// equally short, Ruby takes the one nearer the float, and of two equally near the one whose
+/// last digit is even: 999999999999996.25 prints as `999999999999996.2`. Rust agrees except in
+/// that tie, where it takes the larger, so the tie is settled here.
+pub fn float_digits(f: f64) -> (String, i32) {
+    let scientific = format!("{:e}", f.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let digits = even_of_a_tie(f.abs(), &digits).unwrap_or(digits);
+    (digits, exponent)
+}
+
+/// The digits Ruby prints when `f` lies exactly halfway between two numbers of as many digits
+/// as `shortest` that both read back as `f`. `None` when there is no such tie.
+fn even_of_a_tie(f: f64, shortest: &str) -> Option<String> {
+    const FRACTION: u64 = 0x000f_ffff_ffff_ffff;
+    const HIDDEN_BIT: u64 = 0x0010_0000_0000_0000;
+    let bits = f.to_bits();
+    let biased = i32::try_from(bits.wrapping_shr(52) & 0x7ff).ok()?;
+    // The float is `mantissa * 2^exponent`, and a subnormal has no hidden bit.
+    let (mantissa, exponent) = match biased {
+        0 => (bits & FRACTION, -1074),
+        _ => ((bits & FRACTION) | HIDDEN_BIT, biased.checked_sub(1075)?),
+    };
+    let shift = mantissa.trailing_zeros();
+    let odd = mantissa.checked_shr(shift)?;
+    // An odd number over `2^halvings` has exactly `halvings` decimal places and ends in 5. An
+    // integer is never such a tie, and past 26 places the digits are more than a float's 17.
+    let halvings = u32::try_from(exponent.checked_add(i32::try_from(shift).ok()?)?.checked_neg()?)
+        .ok()
+        .filter(|halvings| (1..=26).contains(halvings))?;
+    let exact = u128::from(odd).checked_mul(5u128.checked_pow(halvings)?)?;
+    if exact.to_string().len() != shortest.len().checked_add(1)? {
+        return None;
+    }
+    let below = exact.checked_div(10)?;
+    let above = below.checked_add(1)?;
+    let places = i32::try_from(halvings).ok()?.checked_sub(1)?;
+    let reads_back =
+        |candidate: u128| format!("{candidate}e-{places}").parse::<f64>().is_ok_and(|g| g == f);
+    if !reads_back(below) || !reads_back(above) {
+        return None;
+    }
+    let even = if below.is_multiple_of(2) { below } else { above };
+    Some(even.to_string()).filter(|digits| digits.len() == shortest.len())
 }
 
 /// Compares an integer with a float without casting either, so that an integer no float can
@@ -903,6 +1133,136 @@ mod tests {
         assert_eq!(Decimal::parse("-1.5").unwrap().ceil().unwrap(), Int::from(-1));
         let rem = Number::from_f64(-7.5).modulo(&Number::Int(Int::from(2))).unwrap();
         assert_eq!(rem.to_f64(), 0.5);
+    }
+
+    fn decimal(s: &str) -> Number {
+        Number::Decimal(Decimal::parse(s).unwrap())
+    }
+
+    fn whole(n: i64) -> Number {
+        Number::Int(Int::from(n))
+    }
+
+    /// The float a result becomes, as Ruby prints it: the sign of a zero shows.
+    fn shown(result: Result<Number, MathError>) -> String {
+        match result.map(crate::value::Value::from) {
+            Ok(crate::value::Value::Float(f)) => crate::value::float_to_s(f),
+            Ok(crate::value::Value::Int(n)) => n.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_zero_keeps_the_sign_bigdecimal_gives_it() {
+        let negative_zero = decimal("-0.0");
+        assert_eq!(shown(whole(0).mul(&decimal("-2.5"))), "-0.0");
+        assert_eq!(shown(negative_zero.mul(&whole(-1))), "0.0");
+        assert_eq!(shown(negative_zero.add(&whole(0))), "0.0");
+        assert_eq!(shown(negative_zero.add(&negative_zero)), "-0.0");
+        assert_eq!(shown(negative_zero.sub(&whole(0))), "-0.0");
+        assert_eq!(shown(whole(0).sub(&negative_zero)), "0.0");
+        assert_eq!(shown(decimal("2.5").sub(&decimal("2.5"))), "0.0");
+        assert_eq!(shown(decimal("0.0").div(&whole(-2))), "-0.0");
+        assert_eq!(shown(whole(0).div(&whole(-2))), "0");
+        assert_eq!(shown(negative_zero.modulo(&whole(3))), "-0.0");
+        assert_eq!(shown(decimal("-7.5").modulo(&decimal("2.5"))), "0.0");
+        assert_eq!(shown(decimal("-0.04").round(1)), "-0.0");
+        assert_eq!(shown(decimal("-0.04").round(0)), "0");
+        assert_eq!(shown(Ok(negative_zero.abs())), "0.0");
+        assert_eq!(negative_zero.compare(&whole(0)), Some(Ordering::Equal));
+        // A product too small for a float is a zero with the product's sign.
+        let tiny = Number::from_f64(1e-300);
+        assert_eq!(shown(tiny.mul(&Number::from_f64(-1e-300))), "-0.0");
+    }
+
+    #[test]
+    fn infinities_and_nan_follow_bigdecimal() {
+        let inf = || Number::from_f64(f64::INFINITY);
+        let nan = || Number::from_f64(f64::NAN);
+        assert_eq!(shown(decimal("1.0").div(&whole(0))), "Infinity");
+        assert_eq!(shown(whole(-1).div(&decimal("0.0"))), "-Infinity");
+        assert_eq!(shown(decimal("1.5").div(&decimal("-0.0"))), "-Infinity");
+        assert_eq!(shown(decimal("0.0").div(&whole(0))), "NaN");
+        assert_eq!(shown(inf().div(&whole(0))), "Infinity");
+        assert_eq!(shown(whole(-1).div(&inf())), "-0.0");
+        assert_eq!(shown(inf().div(&inf())), "NaN");
+        assert_eq!(shown(inf().sub(&inf())), "NaN");
+        assert_eq!(shown(inf().add(&inf())), "Infinity");
+        assert_eq!(shown(whole(0).mul(&inf())), "NaN");
+        assert_eq!(shown(decimal("-2.5").mul(&inf())), "-Infinity");
+        assert_eq!(shown(Number::from_f64(1e300).mul(&Number::from_f64(1e300))), "Infinity");
+
+        assert_eq!(whole(1).modulo(&decimal("0.0")).unwrap_err(), MathError::DividedByZero);
+        assert_eq!(inf().modulo(&whole(0)).unwrap_err(), MathError::DividedByZero);
+        assert_eq!(shown(nan().modulo(&whole(0))), "NaN");
+        assert_eq!(shown(inf().modulo(&whole(2))), "NaN");
+        assert_eq!(shown(whole(5).modulo(&inf())), "5.0");
+        assert_eq!(shown(whole(-5).modulo(&inf())), "Infinity");
+        assert_eq!(shown(decimal("-0.0").modulo(&inf())), "-0.0");
+
+        assert_eq!(nan().compare(&whole(3)), None);
+        assert_eq!(whole(3).compare(&inf()), Some(Ordering::Less));
+        assert_eq!(inf().compare(&inf()), Some(Ordering::Equal));
+        assert_eq!(inf().floor(), Err(MathError::NotFinite(NonFinite::Infinity)));
+        assert_eq!(nan().ceil(), Err(MathError::NotFinite(NonFinite::NaN)));
+        assert_eq!(shown(inf().round(2)), "Infinity");
+        assert_eq!(inf().round(0).unwrap_err(), MathError::NotFinite(NonFinite::Infinity));
+        assert_eq!(shown(Ok(Number::from_f64(f64::NEG_INFINITY).abs())), "Infinity");
+    }
+
+    #[test]
+    fn rounding_is_half_away_from_zero_and_bounded_by_the_digits() {
+        assert_eq!(shown(whole(1250).round(-2)), "1300");
+        assert_eq!(shown(whole(-1250).round(-2)), "-1300");
+        assert_eq!(shown(whole(49).round(-2)), "0");
+        assert_eq!(shown(whole(50).round(-2)), "100");
+        assert_eq!(shown(whole(1234).round(7)), "1234");
+        assert_eq!(shown(Number::Int(Int::pow2(70).unwrap()).round(-21)), "1000000000000000000000");
+        assert_eq!(shown(Number::Int(Int::pow2(70).unwrap()).round(-22)), "0");
+        assert_eq!(shown(decimal("1234.5678").round(2)), "1234.57");
+        assert_eq!(shown(decimal("1234.5678").round(-1)), "1230");
+        assert_eq!(shown(decimal("0.5").round(-1)), "0");
+        assert_eq!(shown(decimal("5.0").round(-1)), "10");
+        assert_eq!(shown(decimal("1.005").round(2)), "1.01");
+        // Places no number has digits for cost nothing.
+        assert_eq!(shown(whole(1234).round(i32::MIN)), "0");
+        assert_eq!(shown(decimal("1234.5678").round(i32::MIN)), "0");
+        assert_eq!(shown(decimal("1234.5678").round(i32::MAX)), "1234.5678");
+        assert_eq!(decimal("-1.5").truncate().unwrap(), Int::from(-1));
+        assert_eq!(decimal("1.9").truncate().unwrap(), Int::ONE);
+    }
+
+    #[test]
+    fn a_big_integer_takes_the_bytes_of_its_magnitude() {
+        let size = |bits: usize| Int::pow2(bits).unwrap().byte_size();
+        let sizes = [10, 62, 63, 64, 127, 128, 191, 192, 200].map(size);
+        assert_eq!(sizes, [8, 8, 8, 9, 16, 17, 24, 25, 26]);
+        assert_eq!(Int::pow2(64).unwrap().neg().byte_size(), 9);
+        assert_eq!(Int::pow2(64).unwrap().sub(&Int::ONE).unwrap().byte_size(), 8);
+    }
+
+    #[test]
+    fn a_float_between_two_shortest_forms_takes_the_even_one() {
+        // A quarter and three quarters at a size where one decimal place is all a float keeps.
+        assert_eq!(float_digits(3_999_999_999_999_985.0 / 4.0), ("9999999999999962".into(), 14));
+        assert_eq!(float_digits(3_999_999_999_999_987.0 / 4.0), ("9999999999999968".into(), 14));
+        assert_eq!(float_digits(0.125), ("125".into(), -1));
+        assert_eq!(float_digits(-2.5), ("25".into(), 0));
+        assert_eq!(float_digits(5e-324), ("5".into(), -324));
+        // The decimal a float computes as is the one it prints as.
+        let tie = Number::from_f64(3_999_999_999_999_985.0 / 4.0);
+        assert_eq!(shown(tie.mul(&whole(10))), "9.999999999999962e+15");
+    }
+
+    #[test]
+    fn only_digits_around_one_point_are_a_decimal() {
+        for text in ["1.5", "-1.5", "0.0", "-0.0", "007.50"] {
+            assert!(Decimal::is_decimal(text.as_bytes()), "{text}");
+        }
+        for text in ["", "1", "1.", ".5", "+1.5", "1.5.2", "1e3", "1_0.5", " 1.5", "--1.5", "-.5"] {
+            assert!(!Decimal::is_decimal(text.as_bytes()), "{text}");
+            assert!(Decimal::parse(text).is_none(), "{text}");
+        }
     }
 
     #[test]

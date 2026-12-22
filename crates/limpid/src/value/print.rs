@@ -1,6 +1,6 @@
 //! Printing: `to_s`, `inspect`, and what `{{ }}` writes.
 
-use super::{Encoding, Hash, Range, Str, Value};
+use super::{Encoding, Hash, Range, Str, Value, float_digits};
 use crate::error::Error;
 use crate::render::{Context, Output};
 
@@ -125,10 +125,7 @@ pub fn float_to_s(f: f64) -> String {
     if f == 0.0 {
         return format!("{sign}0.0");
     }
-    let scientific = format!("{:e}", f.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let (digits, exponent) = float_digits(f);
     // The value is 0.DIGITS times ten to this power.
     let point = exponent.saturating_add(1);
     // Ruby writes up to fifteen digits before the point in full, and a sixteenth only when a
@@ -221,6 +218,10 @@ mod tests {
             (-0.0, "-0.0"),
             (2.75, "2.75"),
             (123_456_789.123_456_79, "123456789.12345679"),
+            // Quarters that lie halfway between two shortest forms: the even last digit wins.
+            (3_999_999_999_999_985.0 / 4.0, "999999999999996.2"),
+            (3_999_999_999_999_987.0 / 4.0, "999999999999996.8"),
+            (-3_602_879_701_896_397.0 / 4.0, "-900719925474099.2"),
             (f64::NAN, "NaN"),
             (f64::NEG_INFINITY, "-Infinity"),
         ];
