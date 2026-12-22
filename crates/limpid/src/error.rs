@@ -332,6 +332,21 @@ pub fn incompatible_encodings(left: &str, right: &str) -> Error {
     )
 }
 
+/// Ruby's `ArgumentError` from a string method that reads a character that is not text in the
+/// string's encoding, such as `lstrip`.
+pub fn invalid_byte_sequence(encoding: &str) -> Error {
+    Error::argument(format!("invalid byte sequence in {encoding}"))
+}
+
+/// What Ruby raises from a string method that refuses a string with any byte that is not text,
+/// such as `rstrip` and `strip`. It is not a Liquid error, so inline mode prints `internal`.
+pub fn broken_string(encoding: &str) -> Error {
+    Error::internal_with_class(
+        "Encoding::CompatibilityError",
+        format!("invalid byte sequence in {encoding}"),
+    )
+}
+
 pub fn invalid_template_encoding() -> Error {
     Error::new(ErrorKind::TemplateEncoding, "Invalid template encoding")
 }
