@@ -1,18 +1,24 @@
-//! The crate as a host uses it, through the public API alone: lazy data, a filter, a block
-//! tag, a tag with render state, a source of partials, and a register.
+//! The crate as a host uses it, through the public API alone. Every extension point is used
+//! here at least once: each hook of `Object`, `Filter`, `Tag` and `Node`, `Partials` with both
+//! kinds of `Partial`, every way `TagParser` hands out markup and bodies, and what `Context`
+//! gives a tag, a filter and an object. A change that breaks one of them from outside the
+//! crate fails here.
 
-// Tests assert with unwrap and index what they just built.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+// Tests assert with unwrap and index what they just built, and one hook panics on purpose.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
-use std::sync::{Arc, Mutex};
+use std::cell::Cell;
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 
 use limpid::filters::{arg, keyword};
-use limpid::syntax::{closing_tag, trims_after};
-use limpid::value::{to_integer, to_s, truthy};
+use limpid::syntax::{TokenKind, closing_tag, trims_after};
+use limpid::value::{self, to_integer, to_s, truthy};
 use limpid::{
-    Arity, Body, Context, Environment, Error, ErrorKind, Expr, Filter, Node, Object, Output,
-    ParseOptions, Partial, Partials, Registers, RenderMode, RenderOptions, Str, Tag, TagParser,
-    Value,
+    Arity, Body, Condition, Construct, Context, Ended, Environment, Error, ErrorKind, Expr, Filter,
+    Grammar, Interrupt, Node, Object, Output, ParseMode, ParseOptions, Partial, Partials,
+    Registers, RenderMode, RenderOptions, Rendered, Str, Tag, TagParser, Template, Value, Variable,
 };
 
 // A lazy host object: it resolves one key at a time and records each key it was asked for.
@@ -388,4 +394,754 @@ fn an_environment_can_start_empty() {
         "#1a"
     );
     assert!(env.parse("{% if true %}{% endif %}", &ParseOptions::default()).is_err());
+}
+
+// A lazy collection: the engine asks it for a window of items, or for one property.
+
+#[derive(Debug)]
+struct Products {
+    asked: Asked,
+    count: usize,
+}
+
+impl Products {
+    fn item(index: usize) -> Value {
+        Value::str(format!("p{index}"))
+    }
+}
+
+impl Object for Products {
+    fn get(&self, key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        let index = key.as_int().and_then(|index| index.as_usize());
+        self.asked.lock().unwrap().push(match (key_name(key), index) {
+            (Some(name), _) => format!("get({name})"),
+            (None, index) => format!("get({index:?})"),
+        });
+        Ok(match (key_name(key), index) {
+            (Some("size"), _) => Some(Value::from(self.count)),
+            (Some("first"), _) => Some(Products::item(0)),
+            (None, Some(index)) if index < self.count => Some(Products::item(index)),
+            _ => None,
+        })
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("Products"))
+    }
+
+    fn slice(
+        &self,
+        from: usize,
+        to: Option<usize>,
+        _cx: &mut Context,
+    ) -> Result<Option<Vec<Value>>, Error> {
+        self.asked.lock().unwrap().push(format!("slice({from},{to:?})"));
+        let end = to.unwrap_or(self.count).min(self.count);
+        Ok(Some((from..end).map(Products::item).collect()))
+    }
+
+    fn is_empty(&self, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        self.asked.lock().unwrap().push("empty?".to_string());
+        Ok(Some(self.count == 0))
+    }
+}
+
+/// Renders with a collection of `count` products and gives the output and what it was asked.
+fn with_products(count: usize, source: &str) -> (String, Vec<String>) {
+    let asked = Asked::default();
+    let products = Value::object(Products { asked: asked.clone(), count });
+    let globals = Value::hash([("products", products)]);
+    let output = render(&environment(), source, &globals, RenderOptions::default());
+    let asked = asked.lock().unwrap().clone();
+    (output, asked)
+}
+
+#[test]
+fn a_lazy_collection_is_asked_for_the_window_a_loop_walks() {
+    let asked = |source| with_products(5, source);
+    assert_eq!(
+        asked("{% for p in products limit: 2 offset: 1 %}{{ p }}{% endfor %}"),
+        ("p1p2".to_string(), vec!["slice(1,Some(3))".to_string()])
+    );
+    assert_eq!(
+        asked("{% for p in products reversed limit: 2 %}{{ p }}{% endfor %}"),
+        ("p1p0".to_string(), vec!["slice(0,Some(2))".to_string()])
+    );
+    assert_eq!(
+        asked("{{ products | join: ',' }}"),
+        ("p0,p1,p2,p3,p4".to_string(), vec!["slice(0,None)".to_string()])
+    );
+    // Size, the ends and one index are one `get` each, and never a `slice`.
+    assert_eq!(
+        asked(
+            "{{ products.size }}{{ products | size }}{{ products.first }}{{ products | first }}{{ products[2] }}"
+        ),
+        (
+            "55p0p0p2".to_string(),
+            ["get(size)", "get(size)", "get(first)", "get(first)", "get(Some(2))"]
+                .map(String::from)
+                .to_vec()
+        )
+    );
+}
+
+#[test]
+fn a_collection_answers_contains_empty_and_default() {
+    // Without a `contains` hook the items are searched, as Ruby's `Enumerable#include?` does.
+    assert_eq!(
+        with_products(3, "{% if products contains 'p2' %}yes{% else %}no{% endif %}"),
+        ("yes".to_string(), vec!["slice(0,None)".to_string()])
+    );
+    assert_eq!(
+        with_products(3, "{% if products contains 'p9' %}yes{% else %}no{% endif %}").0,
+        "no"
+    );
+    // `blank` falls back to `empty?` when the object has no `blank?` of its own.
+    let source = "{% if products == empty %}empty{% endif %}|{% if products == blank %}blank{% endif %}|{{ products | default: 'none' }}";
+    assert_eq!(
+        with_products(0, source),
+        ("empty|blank|none".to_string(), vec!["empty?".to_string(); 3])
+    );
+    assert_eq!(with_products(2, source).0, "||Products");
+}
+
+// An object that uses the hooks a value is converted and compared through.
+
+#[derive(Debug)]
+struct Price {
+    cents: i64,
+}
+
+impl Price {
+    fn against(rhs: &Value) -> Option<i64> {
+        rhs.as_int().and_then(|n| n.as_i64()).or_else(|| rhs.downcast::<Price>().map(|p| p.cents))
+    }
+}
+
+impl Object for Price {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new(format!("${}.{:02}", self.cents / 100, self.cents % 100)))
+    }
+
+    fn inspect(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new(format!("#<Price {}>", self.cents)))
+    }
+
+    fn to_number(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(Some(Value::from(self.cents)))
+    }
+
+    fn equals(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(Price::against(rhs).map(|other| other == self.cents))
+    }
+
+    fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
+        Ok(Price::against(rhs).map(|other| self.cents.cmp(&other)))
+    }
+}
+
+/// An object that stands for another value: `to_liquid` replaces it wherever a template
+/// reaches it, and `to_liquid_value` only where a condition or a key needs a plain value.
+#[derive(Debug)]
+struct Standing {
+    to_liquid: Option<Value>,
+    to_liquid_value: Option<Value>,
+    contains: Option<&'static str>,
+    blank: Option<bool>,
+}
+
+impl Standing {
+    fn new() -> Standing {
+        Standing { to_liquid: None, to_liquid_value: None, contains: None, blank: None }
+    }
+}
+
+impl Object for Standing {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("Standing"))
+    }
+
+    fn to_liquid(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(self.to_liquid.clone())
+    }
+
+    fn to_liquid_value(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(self.to_liquid_value.clone())
+    }
+
+    fn contains(&self, item: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(self.contains.map(|held| key_name(item) == Some(held)))
+    }
+
+    fn is_blank(&self, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(self.blank)
+    }
+}
+
+#[test]
+fn an_object_prints_converts_and_compares_through_its_hooks() {
+    let price = || Value::object(Price { cents: 1250 });
+    let globals = Value::hash([
+        ("price", price()),
+        ("prices", Value::array([price(), Value::object(Price { cents: 5 })])),
+        (
+            "page",
+            Value::object(Standing {
+                to_liquid: Some(Value::hash([("title", Value::str("Home"))])),
+                ..Standing::new()
+            }),
+        ),
+        (
+            "off",
+            Value::object(Standing {
+                to_liquid_value: Some(Value::from(false)),
+                ..Standing::new()
+            }),
+        ),
+        ("tags", Value::object(Standing { contains: Some("sale"), ..Standing::new() })),
+        ("gone", Value::object(Standing { blank: Some(true), ..Standing::new() })),
+    ]);
+    let show = |source: &str| render(&environment(), source, &globals, RenderOptions::default());
+
+    assert_eq!(show("{{ price }} {{ prices | append: '' }}"), "$12.50 [#<Price 1250>, #<Price 5>]");
+    assert_eq!(show("{{ price | plus: 1 }} {{ price | times: 2 }}"), "1251 2500");
+    assert_eq!(
+        show(
+            "{% if price == 1250 %}a{% endif %}{% if 1250 == price %}b{% endif %}{% if price != 1 %}c{% endif %}{% if price > 1000 %}d{% endif %}{% if 2000 > price %}e{% endif %}{% if price < prices[1] %}f{% endif %}"
+        ),
+        "abcde"
+    );
+    assert_eq!(show("{{ page.title }}"), "Home");
+    assert_eq!(
+        show("{% if off %}on{% else %}off{% endif %} {{ off | default: 'none' }}"),
+        "off none"
+    );
+    assert_eq!(
+        show(
+            "{% if tags contains 'sale' %}sale{% endif %}{% if tags contains 'new' %}new{% endif %}"
+        ),
+        "sale"
+    );
+    assert_eq!(
+        show("{% if gone == blank %}blank{% endif %}{% if gone == empty %}empty{% endif %}"),
+        "blank"
+    );
+}
+
+#[test]
+fn a_globals_object_is_asked_once_for_each_name() {
+    let asked = Asked::default();
+    let globals = Value::object(Shop { asked: asked.clone() });
+    let source = "{{ self.shop_name }}|{{ self['shop_name'] }}|{{ self.nothing }}";
+    assert_eq!(
+        render(&environment(), source, &globals, RenderOptions::default()),
+        "Limpid Goods|Limpid Goods|"
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["self", "shop_name", "self", "shop_name", "self", "nothing"]
+    );
+}
+
+#[test]
+fn strict_options_make_what_is_missing_an_error() {
+    let env = environment();
+    let globals = Value::object(Shop { asked: Asked::default() });
+    let strict = |mode| RenderOptions {
+        mode,
+        strict_variables: true,
+        strict_filters: true,
+        ..RenderOptions::default()
+    };
+    let raised = |source: &str| {
+        let template = env.parse(source, &ParseOptions::default()).unwrap();
+        let error = template.render(&globals, strict(RenderMode::Raise)).unwrap_err();
+        (error.kind(), error.message().to_string())
+    };
+    assert_eq!(
+        raised("{{ nothing }}"),
+        (ErrorKind::UndefinedVariable, "undefined variable nothing".to_string())
+    );
+    assert_eq!(
+        raised("{{ product.nothing }}"),
+        (ErrorKind::UndefinedDropMethod, "undefined method nothing".to_string())
+    );
+    assert_eq!(
+        raised("{{ shop_name | nothing }}"),
+        (ErrorKind::UndefinedFilter, "undefined filter nothing".to_string())
+    );
+
+    // Inline mode records them and writes nothing in their place.
+    let template = env
+        .parse("[{{ nothing }}{{ product.nothing }}{{ 1 | nothing }}]", &ParseOptions::default())
+        .unwrap();
+    let rendered = template.render(&globals, strict(RenderMode::Inline)).unwrap();
+    assert_eq!(rendered.output, b"[]");
+    assert_eq!(rendered.errors.len(), 3);
+}
+
+// Tags that read their markup and bodies every way `TagParser` offers.
+
+/// `{% tabs %}{% tab 'One' %}...{% tab 'Two' %}...{% endtabs %}`: branches, read with
+/// `parser.body()`. Each renders into a buffer of its own, under a title that goes through a
+/// filter.
+#[derive(Debug)]
+struct Tabs {
+    tabs: Vec<(Expr, Body)>,
+}
+
+fn parse_tabs(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
+    let mut tabs = Vec::new();
+    // What stands before the first tab is read and dropped.
+    let (_, mut ended) = parser.body()?;
+    loop {
+        let title = match &ended {
+            Ended::Tag { name, markup } if name == "tab" => {
+                parser.expr(markup).map_err(|error| parser.markup_error_in(markup, error))?
+            }
+            ended if ended.is_tag(&parser.end_name()) => break,
+            other => return Err(parser.unexpected(other)),
+        };
+        let (body, next) = parser.body()?;
+        tabs.push((title, body));
+        ended = next;
+    }
+    Ok(Box::new(Tabs { tabs }))
+}
+
+impl Node for Tabs {
+    fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        for (title, body) in &self.tabs {
+            let title = cx.evaluate(title)?;
+            let title = cx.invoke("upcase", title, &[])?;
+            let content = cx.capture(|cx, out| body.render(cx, out))?;
+            out.push_str("[");
+            value::write(&title, cx, out)?;
+            out.push_str(":");
+            out.write(&content)?;
+            out.push_str("]");
+        }
+        Ok(())
+    }
+}
+
+/// `{% check a > 1 and b %}...{% endcheck %}`: a condition read from the token parser.
+#[derive(Debug)]
+struct Check {
+    condition: Condition,
+    body: Body,
+}
+
+fn parse_check(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
+    let condition = parser
+        .tokens(parser.markup())
+        .and_then(|mut tokens| {
+            let condition = Condition::parse(&mut tokens)?;
+            tokens.finish()?;
+            Ok(condition)
+        })
+        .map_err(|error| parser.markup_error(error))?;
+    Ok(Box::new(Check { condition, body: parser.block()? }))
+}
+
+impl Node for Check {
+    fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        if self.condition.evaluate(cx)? { self.body.render(cx, out) } else { Ok(()) }
+    }
+
+    fn blank(&self) -> bool {
+        self.body.blank()
+    }
+}
+
+/// `{% say name | upcase %}`: an expression with its filter chain, as `{{ }}` has. It also
+/// prints which grammar its parse mode reads a tag's markup with.
+#[derive(Debug)]
+struct Say {
+    what: Variable,
+    grammar: Grammar,
+}
+
+fn parse_say(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
+    let what = parser.variable(parser.markup())?;
+    Ok(Box::new(Say { what, grammar: parser.grammar(Construct::Tag) }))
+}
+
+impl Node for Say {
+    fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        let value = self.what.evaluate(cx)?;
+        value::write(&value, cx, out)?;
+        out.push_str(match self.grammar {
+            Grammar::Token => "/token",
+            Grammar::Legacy => "/legacy",
+        });
+        Ok(())
+    }
+}
+
+/// `{% stop %}`: leaves a `break` for the loop around it.
+#[derive(Debug)]
+struct Stop;
+
+impl Node for Stop {
+    fn render(&self, cx: &mut Context, _out: &mut Output) -> Result<(), Error> {
+        cx.push_interrupt(Interrupt::Break);
+        Ok(())
+    }
+}
+
+/// `{% nth %}`: counts its own renders. Each instance of the tag has its count, under the id
+/// its parser gave it, in the frame's state.
+#[derive(Debug)]
+struct Nth {
+    id: u64,
+}
+
+#[derive(Default)]
+struct NthCounts(HashMap<u64, u32>);
+
+impl Node for Nth {
+    fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        let count = cx.state::<NthCounts>().0.entry(self.id).or_insert(0);
+        *count = count.saturating_add(1);
+        out.push_str(&count.to_string());
+        Ok(())
+    }
+}
+
+/// `{% section 'name' with expression %}`: renders a partial in a frame of its own, as `render`
+/// does, with a variable the tag sets and one evaluated where the tag was written.
+#[derive(Debug)]
+struct Section {
+    name: String,
+    with: Option<Expr>,
+}
+
+fn parse_section(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
+    let parsed = parser.tokens(parser.markup()).and_then(|mut tokens| {
+        let name = Expr::parse(&tokens.consume(TokenKind::String)?)?;
+        let with = if tokens.accept_id("with") { Some(tokens.expr()?) } else { None };
+        tokens.finish()?;
+        Ok((name, with))
+    });
+    let (name, with) = parsed.map_err(|error| parser.markup_error(error))?;
+    let name = name.as_literal().and_then(Value::as_str).map(|name| name.to_string_lossy());
+    Ok(Box::new(Section { name: name.unwrap_or_default().into_owned(), with }))
+}
+
+impl Node for Section {
+    fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        let partial = cx.partial(&self.name)?;
+        cx.with_disabled_tags(&["include"], |cx| {
+            cx.isolated(|cx| {
+                cx.set("section", Value::str(&self.name));
+                if let Some(with) = &self.with {
+                    let value = cx.in_caller(|cx| cx.evaluate(with))?;
+                    cx.set("with", value);
+                }
+                partial.render_into(cx, out)
+            })
+        })
+    }
+}
+
+fn tag_environment() -> limpid::EnvironmentBuilder {
+    Environment::builder()
+        .tag("tabs", parse_tabs)
+        .tag("check", parse_check)
+        .tag("say", parse_say)
+        .tag("stop", |_: &mut TagParser| Ok(Box::new(Stop) as Box<dyn Node>))
+        .tag("nth", |parser: &mut TagParser| Ok(Box::new(Nth { id: parser.id() }) as Box<dyn Node>))
+        .tag("section", parse_section)
+}
+
+fn sources(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs.iter().map(|(name, source)| (name.to_string(), source.to_string())).collect()
+}
+
+#[test]
+fn a_tag_reads_branches_conditions_and_filtered_expressions() {
+    let env = tag_environment().build();
+    let globals = Value::hash([("a", Value::from(2)), ("name", Value::str("teapot"))]);
+    let show = |source: &str| render(&env, source, &globals, RenderOptions::default());
+
+    assert_eq!(
+        show(
+            "{% tabs %}dropped{% tab 'one' %}1{{ a }}{% tab name %}{% if a %}2{% endif %}{% endtabs %}"
+        ),
+        "[ONE:12][TEAPOT:2]"
+    );
+    assert_eq!(show("{% liquid\n tabs\n tab 'x'\n echo a\n endtabs %}"), "[X:2]");
+    assert_eq!(
+        show(
+            "{% check a > 1 and name contains 'pot' %}yes{% endcheck %}{% check a > 2 %}no{% endcheck %}"
+        ),
+        "yes"
+    );
+    assert_eq!(show("{% say name | upcase | append: '!' %}"), "TEAPOT!/token");
+    assert_eq!(
+        show("{% for i in (1..5) %}{{ i }}{% if i == 2 %}{% stop %}{% endif %}{% endfor %}"),
+        "12"
+    );
+
+    // `strict` reads a tag's markup with the legacy grammar, and says so to the tag.
+    let strict = ParseOptions { mode: ParseMode::Strict, ..ParseOptions::default() };
+    let template = env.parse("{% say name %}", &strict).unwrap();
+    assert_eq!(
+        template.render(&globals, RenderOptions::default()).unwrap().output,
+        b"teapot/legacy"
+    );
+
+    let options = ParseOptions { line_numbers: true, ..ParseOptions::default() };
+    let error = |source: &str| env.parse(source, &options).unwrap_err().to_string();
+    assert_eq!(
+        error("{% tabs %}{% tab 'x' %}{% endif %}"),
+        "Liquid syntax error (line 1): 'endif' is not a valid delimiter for tabs tags. use endtabs"
+    );
+    assert_eq!(
+        error("\n{% check a > %}{% endcheck %}"),
+        "Liquid syntax error (line 2): [:end_of_string] is not a valid expression in \"a >\""
+    );
+    assert_eq!(
+        error("{% say a | %}"),
+        "Liquid syntax error (line 1): Expected id but found end_of_string in \"{{a | }}\""
+    );
+}
+
+#[test]
+fn a_tag_tells_its_instances_apart_and_keeps_state_per_frame() {
+    let env = tag_environment().build();
+    let options = || RenderOptions {
+        partials: Some(Arc::new(sources(&[("count", "{% nth %}")]))),
+        ..RenderOptions::default()
+    };
+    let show = |source: &str| render(&env, source, &Value::Nil, options());
+
+    // Two tags in a loop: each counts its own renders.
+    assert_eq!(show("{% for i in (1..2) %}{% nth %}{% nth %}{% endfor %}"), "1122");
+    // A partial is parsed once in a render, so its tag is one instance however often it is
+    // reached. `include` shares the caller's state, and `render` starts with none.
+    assert_eq!(
+        show("{% include 'count' %}{% include 'count' %}{% render 'count' %}{% render 'count' %}"),
+        "1211"
+    );
+}
+
+#[test]
+fn a_tag_renders_a_partial_in_a_frame_of_its_own() {
+    let env = tag_environment().build();
+    let options = || RenderOptions {
+        partials: Some(Arc::new(sources(&[
+            ("hero", "[{{ section }}|{{ with }}|{{ x }}{% assign x = 'inner' %}{{ x }}]"),
+            ("nested", "{% include 'hero' %}"),
+            ("again", "{% section 'again' %}"),
+        ]))),
+        ..RenderOptions::default()
+    };
+    let show = |source: &str| {
+        let options = options();
+        render(&env, source, &Value::hash([("shop", Value::str("Limpid"))]), options)
+    };
+
+    assert_eq!(
+        show("{% assign x = 'outer' %}{% section 'hero' with x %}{{ x }}{{ section }}"),
+        "[hero|outer|inner]outer"
+    );
+    assert_eq!(
+        show("{% section 'nested' %}"),
+        "Liquid error (nested line 1): include usage is not allowed in this context"
+    );
+    assert_eq!(show("{% section 'again' %}"), "Liquid error (again line 1): Nesting too deep");
+    assert_eq!(show("{% section 'none' %}"), "Liquid error (line 1): No such template 'none'");
+}
+
+// Partials the host parses itself and keeps across renders, registered on the environment.
+
+struct Theme {
+    sources: HashMap<String, String>,
+    parsed: Mutex<HashMap<ParseOptions, Template>>,
+    loaded: Asked,
+    /// Dropped with the theme, so a test can see whether the theme was freed.
+    _alive: Arc<()>,
+}
+
+impl Partials for Theme {
+    fn load(&self, name: &str, options: &ParseOptions, cx: &Context) -> Result<Partial, Error> {
+        if let Some(template) = self.parsed.lock().unwrap().get(options) {
+            return Ok(Partial::Template(template.clone()));
+        }
+        let Some(source) = self.sources.get(name) else {
+            return Err(Error::new(ErrorKind::FileSystem, format!("No snippet named {name}")));
+        };
+        self.loaded.lock().unwrap().push(format!("{name} as {:?}", options.name));
+        let template = cx.environment().parse(source, options)?;
+        self.parsed.lock().unwrap().insert(options.clone(), template.clone());
+        Ok(Partial::Template(template))
+    }
+}
+
+#[test]
+fn an_environment_keeps_parsed_partials_and_is_freed_with_them() {
+    let loaded = Asked::default();
+    let alive = Arc::new(());
+    let freed: Weak<()> = Arc::downgrade(&alive);
+    let env = Environment::builder()
+        .partials(Theme {
+            sources: sources(&[("card", "[{{ title }}]"), ("bad", "\n{{ 1 | plus }}")]),
+            parsed: Mutex::default(),
+            loaded: loaded.clone(),
+            _alive: alive,
+        })
+        .build();
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("templates/product".to_string()),
+        ..ParseOptions::default()
+    };
+    let template = env
+        .parse("{% render 'card', title: 'a' %}{% include 'card' %}{% render 'bad' %}", &options)
+        .unwrap();
+    let globals = Value::hash([("title", Value::str("b"))]);
+
+    // The environment's partials serve a render that names none, and the host's cache spares
+    // the second render the parsing. An error in a partial prints the partial's name.
+    for _ in 0..2 {
+        let rendered = template.render(&globals, RenderOptions::default()).unwrap();
+        assert_eq!(
+            String::from_utf8(rendered.output).unwrap(),
+            "[a][b]\nLiquid error (bad line 2): wrong number of arguments (given 1, expected 2)"
+        );
+    }
+    assert_eq!(*loaded.lock().unwrap(), ["card as Some(\"card\")", "bad as Some(\"bad\")"]);
+
+    // Partials a render names replace the environment's.
+    let replaced = RenderOptions {
+        partials: Some(Arc::new(sources(&[("card", "<{{ title }}>"), ("bad", "")]))),
+        ..RenderOptions::default()
+    };
+    assert_eq!(template.render(&globals, replaced).unwrap().output, b"<a><b>");
+
+    // The cached templates do not keep the environment's partials alive.
+    assert!(freed.upgrade().is_some());
+    drop(template);
+    drop(env);
+    assert!(freed.upgrade().is_none(), "the partials were not freed with their environment");
+}
+
+#[test]
+fn a_standard_filter_can_be_replaced() {
+    let env = Environment::builder()
+        .filter_fn("upcase", Arity::exactly(0), |input, _args, cx| {
+            Ok(Value::str(format!("<{}>", to_s(&input, cx)?.to_string_lossy())))
+        })
+        .build();
+    assert_eq!(
+        render(&env, "{{ 'a' | upcase | downcase }}", &Value::Nil, RenderOptions::default()),
+        "<a>"
+    );
+}
+
+#[test]
+fn a_host_filter_recognises_its_own_objects() {
+    let env = Environment::builder()
+        .filter_fn("cents", Arity::exactly(0), |input, _args, _cx| {
+            Ok(input.downcast::<Price>().map_or(Value::Nil, |price| Value::from(price.cents)))
+        })
+        .build();
+    let globals = Value::hash([("price", Value::object(Price { cents: 990 }))]);
+    assert_eq!(
+        render(&env, "{{ price | cents }}|{{ 990 | cents }}", &globals, RenderOptions::default()),
+        "990|"
+    );
+}
+
+#[test]
+fn an_empty_body_is_blank() {
+    assert!(Body::default().blank() && Body::default().is_empty());
+}
+
+// Threads: a template is shared, and a render has a thread of its own.
+
+#[test]
+fn templates_and_values_are_shared_between_threads() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Environment>();
+    shared::<Template>();
+    shared::<Value>();
+    shared::<Error>();
+    shared::<Rendered>();
+    shared::<ParseOptions>();
+    shared::<RenderOptions>();
+    fn sent<T: Send>() {}
+    sent::<Context>();
+
+    let env = environment();
+    let source = "{% for i in (1..50) %}{% ticket %}{{ i | money }}{% endfor %}{{ shop_name }}";
+    let template = env.parse(source, &ParseOptions::default()).unwrap();
+    let globals = Value::object(Shop { asked: Asked::default() });
+    let expected = template.render(&globals, RenderOptions::default()).unwrap().output;
+    std::thread::scope(|scope| {
+        let renders: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    (0..10)
+                        .map(|_| {
+                            template.render(&globals, RenderOptions::default()).unwrap().output
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for render in renders {
+            assert!(render.join().unwrap().iter().all(|output| *output == expected));
+        }
+    });
+}
+
+thread_local! {
+    static REQUEST: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Reads the calling thread's request id, and panics when asked to.
+#[derive(Debug)]
+struct Worker;
+
+impl Object for Worker {
+    fn get(&self, key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        match key_name(key) {
+            Some("request") => Ok(Some(Value::from(i64::from(REQUEST.get())))),
+            Some("crash") => panic!("connection pool exhausted"),
+            _ => Ok(None),
+        }
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("Worker"))
+    }
+}
+
+#[test]
+fn a_render_runs_on_a_thread_of_its_own() {
+    let env = environment();
+    let globals = Value::hash([("worker", Value::object(Worker))]);
+    REQUEST.set(42);
+
+    // A thread-local of the caller is not there for a hook. A register is.
+    let template = env.parse("{{ worker.request }}", &ParseOptions::default()).unwrap();
+    assert_eq!(template.render(&globals, RenderOptions::default()).unwrap().output, b"0");
+
+    // A panic in a hook ends the render with its message, in inline mode too.
+    let template = env.parse("before {{ worker.crash }}", &ParseOptions::default()).unwrap();
+    let error = template.render(&globals, RenderOptions::default()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Internal);
+    assert_eq!(error.cause(), Some("the render panicked: connection pool exhausted"));
+    assert!(error.cause().unwrap().starts_with(limpid::RENDER_PANICKED));
 }
