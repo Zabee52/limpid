@@ -54,7 +54,7 @@ module LimpidWire
     when nil, true, false then obj
     when Integer then INT64.cover?(obj) ? obj : { MARK => "Integer", "value" => obj.to_s }
     when Float then obj.finite? ? obj : { MARK => "Float", "value" => obj.to_s }
-    when Symbol then { MARK => "Symbol", "value" => string(obj.to_s) }
+    when Symbol then { MARK => "Symbol", "value" => string(obj.to_s.force_encoding(Encoding::UTF_8)) }
     when String then obj.instance_of?(String) ? string(obj) : object(obj, seen, string(String.new(obj)))
     when Hash
       nested(obj, seen) do
