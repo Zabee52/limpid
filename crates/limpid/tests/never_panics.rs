@@ -535,7 +535,8 @@ fn exercise(
                 ..RenderOptions::default()
             };
             if let Err(error) = template.render(globals, options) {
-                assert_ne!(error.cause(), Some("the render panicked"), "the render panicked");
+                let cause = error.cause().unwrap_or_default();
+                assert!(!cause.starts_with(limpid::RENDER_PANICKED), "{cause}");
             }
         }
     }

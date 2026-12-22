@@ -234,6 +234,13 @@ impl Template {
                 globals.clone(),
                 options,
             );
+    ///
+    /// The render runs on a thread of its own, started for this call and joined before it
+    /// returns. Objects, filters, tags and partials are therefore called on that thread: what
+    /// the caller keeps in a thread-local, such as an async runtime's handle or a tracing span,
+    /// is not there, and belongs in a register or in the object itself. A panic in one of them
+    /// ends the render with an `internal` error whose cause holds the panic's message, in
+    /// either render mode, and the output written so far is dropped.
             self.render_root(&mut cx)
         };
         // The walk recurses once per nested body, so it runs on a stack sized for the cap.
@@ -243,7 +250,7 @@ impl Template {
                 .spawn_scoped(scope, render);
             match thread.map(|handle| handle.join()) {
                 Ok(Ok(result)) => result,
-                Ok(Err(_)) => Err(Error::internal("the render panicked")),
+                Ok(Err(panic)) => Err(render_panicked(panic.as_ref())),
                 Err(error) => {
                     Err(Error::internal(format!("the render thread did not start: {error}")))
                 }
@@ -292,3 +299,17 @@ impl fmt::Debug for Template {
             .finish()
     }
 }
+/// The cause every panic in a render is reported under, followed by the panic's message.
+pub const RENDER_PANICKED: &str = "the render panicked";
+
+fn render_panicked(panic: &(dyn Any + Send)) -> Error {
+    let message = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+    Error::internal(match message {
+        Some(message) => format!("{RENDER_PANICKED}: {message}"),
+        None => RENDER_PANICKED.to_string(),
+    })
+}
+
