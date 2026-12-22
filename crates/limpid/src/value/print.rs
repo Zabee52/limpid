@@ -131,7 +131,9 @@ pub fn float_to_s(f: f64) -> String {
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     // The value is 0.DIGITS times ten to this power.
     let point = exponent.saturating_add(1);
-    if (1..=15).contains(&point) {
+    // Ruby writes up to fifteen digits before the point in full, and a sixteenth only when a
+    // fraction follows it.
+    if (1..=15).contains(&point) || (point == 16 && digits.len() > 16) {
         let point = point as usize;
         let (whole, fraction) = match digits.split_at_checked(point) {
             Some((whole, fraction)) => (whole.to_string(), fraction.to_string()),
@@ -209,6 +211,8 @@ mod tests {
             (1234567.0, "1234567.0"),
             (999999999999999.9, "999999999999999.9"),
             (1e15, "1.0e+15"),
+            (3000000000000000.5, "3000000000000000.5"),
+            (9007199254740992.0, "9.007199254740992e+15"),
             (1e16, "1.0e+16"),
             (1.5e20, "1.5e+20"),
             (0.0001, "0.0001"),
