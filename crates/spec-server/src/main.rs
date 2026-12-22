@@ -21,6 +21,9 @@ mod markers;
 mod ruby;
 mod wire;
 
+#[cfg(test)]
+mod bridge_tests;
+
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 
