@@ -2,9 +2,12 @@
 //! a stack overflow or a hang.
 //!
 //! The templates are random soup over Liquid's alphabet, mutations of a corpus that uses every
-//! standard tag, well-formed templates over random operands, and shapes built to nest or repeat
-//! without end. The generator is seeded, so a
-//! failure names a template that fails again.
+//! standard tag, well-formed templates that put every standard tag and filter over operands
+//! and arguments they were not written for, and shapes built to nest or repeat without end.
+//! The generator is seeded, so a failure names a template that fails again.
+//!
+//! The tests with a time limit hold what must be read once to being read once: markup, the
+//! text a string filter is given, and the digits of an integer.
 
 // Tests assert with unwrap and index what they just built.
 #![allow(
@@ -21,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use limpid::value::{Date, Time};
 use limpid::{
     Context, Encoding, Environment, Error, Limits, Object, ParseMode, ParseOptions, RenderMode,
     RenderOptions, Str, Value,
@@ -242,6 +246,13 @@ const OPERANDS: &[&str] = &[
     "big",
     "nan",
     "inf",
+    "nzero",
+    "least",
+    "most",
+    "digits",
+    "binary",
+    "moment",
+    "day",
     "bytes",
     "broken_text",
     "c",
@@ -258,9 +269,12 @@ const OPERANDS: &[&str] = &[
     "(1..big)",
     "'x'",
     "\"\"",
+    "' '",
     "1",
     "-7",
     "2.5",
+    "-9223372036854775808",
+    "9223372036854775807",
     "nil",
     "true",
     "false",
@@ -294,12 +308,133 @@ const FILTERS: &[&str] = &[
     "upcase: 1",
 ];
 
+/// Every standard filter, and one that is none.
+const FILTER_NAMES: &[&str] = &[
+    "default",
+    "base64_encode",
+    "base64_decode",
+    "base64_url_safe_encode",
+    "base64_url_safe_decode",
+    "escape",
+    "h",
+    "escape_once",
+    "strip_html",
+    "plus",
+    "minus",
+    "times",
+    "divided_by",
+    "modulo",
+    "abs",
+    "round",
+    "ceil",
+    "floor",
+    "at_least",
+    "at_most",
+    "upcase",
+    "downcase",
+    "capitalize",
+    "append",
+    "prepend",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "squish",
+    "strip_newlines",
+    "newline_to_br",
+    "replace",
+    "replace_first",
+    "replace_last",
+    "remove",
+    "remove_first",
+    "remove_last",
+    "slice",
+    "split",
+    "truncate",
+    "truncatewords",
+    "date",
+    "url_encode",
+    "url_decode",
+    "size",
+    "first",
+    "last",
+    "join",
+    "map",
+    "reverse",
+    "concat",
+    "compact",
+    "uniq",
+    "sort",
+    "sort_natural",
+    "where",
+    "reject",
+    "has",
+    "find",
+    "find_index",
+    "sum",
+    "nope",
+];
+
+/// What a filter may be handed where it expects a number, a text, a list or a property.
+const ARGUMENTS: &[&str] = &[
+    "nan",
+    "inf",
+    "nzero",
+    "big",
+    "least",
+    "most",
+    "digits",
+    "binary",
+    "''",
+    "' '",
+    "'a'",
+    "'title'",
+    "'%Y-%m-%d %H:%M:%S.%N %z %Z %s %c %10000000Y'",
+    "nested",
+    "(1..3)",
+    "(1..big)",
+    "moment",
+    "day",
+    "name",
+    "bytes",
+    "broken_text",
+    "items",
+    "hash",
+    "product",
+    "a",
+    "x",
+    "nil",
+    "true",
+    "empty",
+    "0",
+    "-1",
+    "2.5",
+    "1000000000000",
+];
+
 const COMPARISONS: &[&str] = &["==", "!=", "<>", "<", ">", "<=", ">=", "contains"];
+
+/// A filter call: one written out above, or any standard filter over any arguments.
+fn filter(random: &mut Random) -> String {
+    let name = random.pick(FILTER_NAMES);
+    let argument = |random: &mut Random| random.pick(ARGUMENTS);
+    match random.below(6) {
+        0 | 1 => random.pick(FILTERS).to_string(),
+        2 => name.to_string(),
+        3 => format!("{name}: {}", argument(random)),
+        4 => format!("{name}: {}, {}", argument(random), argument(random)),
+        _ => format!(
+            "{name}: {}, {}: {}",
+            argument(random),
+            random.pick(&["allow_false", "k"]),
+            argument(random)
+        ),
+    }
+}
 
 fn operand(random: &mut Random) -> String {
     let mut text = random.pick(OPERANDS).to_string();
     for _ in 0..random.below(3) {
-        text = format!("{text} | {}", random.pick(FILTERS));
+        text = format!("{text} | {}", filter(random));
     }
     text
 }
@@ -324,7 +459,7 @@ fn sketch(random: &mut Random, depth: usize) -> String {
             if depth < 4 { sketch(random, depth + 1) } else { "x".to_string() }
         };
         let (open, close) = if random.below(5) == 0 { ("{%-", "-%}") } else { ("{%", "%}") };
-        let piece = match random.below(17) {
+        let piece = match random.below(21) {
             0 => " text\n ".to_string(),
             1 | 2 => format!("{{{{ {} }}}}", operand(random)),
             3 => format!(
@@ -402,6 +537,29 @@ fn sketch(random: &mut Random, depth: usize) -> String {
                 random.pick(OPERANDS)
             ),
             15 => format!("{open} {} {close}", random.pick(&["break", "continue"])),
+            16 => format!(
+                "{open} tablerow item in {} cols: {} limit: {} offset: {} {close}{}{{{{ item }}}}{open} endtablerow {close}",
+                random.pick(OPERANDS),
+                random.pick(OPERANDS),
+                random.pick(OPERANDS),
+                random.pick(OPERANDS),
+                inner(random)
+            ),
+            17 => format!(
+                "{open} tablerow item in {} {close}{{{{ tablerowloop.col }}}}{open} endtablerow {close}",
+                random.pick(OPERANDS)
+            ),
+            18 => format!(
+                "{open} cycle {}{}, {} {close}",
+                random.pick(&["", "name: ", "nested: ", "x: ", "moment: ", "nan: ", "'g': "]),
+                random.pick(OPERANDS),
+                random.pick(OPERANDS)
+            ),
+            19 => format!(
+                "{open} ifchanged {close}{}{{{{ {} }}}}{open} endifchanged {close}",
+                inner(random),
+                random.pick(OPERANDS)
+            ),
             _ => format!("{{{{- {} -}}}}", operand(random)),
         };
         text.push_str(&piece);
@@ -493,6 +651,14 @@ fn globals() -> Value {
         ("big", Value::Int(limpid::Int::parse("123456789012345678901234567890").unwrap())),
         ("nan", Value::Float(f64::NAN)),
         ("inf", Value::Float(f64::NEG_INFINITY)),
+        ("nzero", Value::Float(-0.0)),
+        ("least", Value::from(i64::MIN)),
+        ("most", Value::from(i64::MAX)),
+        // More digits than an integer here may have, and an integer of thousands of bits.
+        ("digits", Value::str("7".repeat(12_000))),
+        ("binary", Value::str(format!("0b{}", "1".repeat(4096)))),
+        ("moment", Time::at(1_704_067_318, 500_000_000, 32_400).with_zone("KST").into()),
+        ("day", Date::new(2001, 2, 3).unwrap().into()),
         ("bytes", Value::Str(Str::from_bytes(vec![0xff, 0xfe, b'a'], Encoding::Binary))),
         ("broken_text", Value::Str(Str::from_bytes(vec![b'a', 0xc3], Encoding::Utf8))),
         ("nested", nested),
@@ -636,10 +802,107 @@ fn a_value_nested_past_every_cap_is_still_itself() {
     assert!(started.elapsed() < LONG_ENOUGH, "a deeply nested cycle name is slow");
 }
 
-/// How much markup of one shape the tests below parse, and how long it may take. Read once,
-/// it takes milliseconds. Read again from each of its characters, it takes minutes.
+/// How much text of one shape the tests below read, and how long it may take. Read once, it
+/// takes milliseconds. Read again from each of its characters, it takes minutes.
 const LONG: usize = 200_000;
 const LONG_ENOUGH: Duration = Duration::from_secs(10);
+
+/// Renders `source` over `globals` and fails when that takes longer than reading once does.
+fn render_in_time(env: &Environment, source: &str, globals: &Value, what: &str) -> Vec<u8> {
+    let started = std::time::Instant::now();
+    let template = env.parse(source, &ParseOptions::default()).unwrap();
+    let rendered = template.render(globals, RenderOptions::default()).unwrap();
+    assert!(started.elapsed() < LONG_ENOUGH, "slow: {what} took {:?}", started.elapsed());
+    rendered.output
+}
+
+/// The filters that search or rewrite text, over `LONG` bytes of one piece: runs a scan can
+/// retry over, and a needle that almost matches at every byte.
+#[test]
+fn the_string_filters_read_long_text_once() {
+    let env = Environment::builder().build();
+    let filters = [
+        "split: ''",
+        "split: ' '",
+        "split: needle",
+        "split: piece",
+        "replace: '', '-'",
+        "replace: needle, '-'",
+        "replace: piece, piece",
+        "replace_first: needle, '-'",
+        "replace_last: needle, '-'",
+        "replace_last: piece, '-'",
+        "remove: ''",
+        "remove: needle",
+        "remove: piece",
+        "remove_first: needle",
+        "remove_last: needle",
+        "truncatewords: 3",
+        "truncatewords: 1000000",
+        "truncate: 1000",
+        "squish",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "strip_newlines",
+        "newline_to_br",
+        "strip_html",
+        "escape",
+        "escape_once",
+        "url_encode",
+        "url_decode",
+        "base64_encode",
+        "capitalize",
+        "upcase",
+        "slice: -5, 5",
+        "append: needle",
+        "size",
+    ];
+    let runs = ["a", " ", "\r", "\n", "\r\n", "é", "日本", "a ", " a", "<", "<a", "&", "&a", "%"];
+    for run in runs {
+        // The run itself with its last byte changed is what almost matches everywhere.
+        let needle = format!("{}b", run.repeat(LONG / 2 / run.len()));
+        let globals = Value::hash([
+            ("text", Value::str(repeated(run))),
+            ("needle", Value::str(needle)),
+            ("piece", Value::str(run)),
+        ]);
+        for filter in filters {
+            let source = format!("{{{{ text | {filter} | size }}}}");
+            render_in_time(&env, &source, &globals, &format!("{filter} over a run of {run:?}"));
+        }
+        let source = "{% if text contains needle %}1{% else %}0{% endif %}";
+        let found = render_in_time(&env, source, &globals, &format!("contains over {run:?}"));
+        assert_eq!(found, b"0");
+    }
+}
+
+/// An integer as long as integers get, read from text in each radix and divided by one half
+/// its length, a hundred times each: the work of a turn is the digits, not their square
+/// times a word.
+#[test]
+fn long_integers_are_read_and_divided_in_time() {
+    let env = Environment::builder().build();
+    let digit = |index: usize| char::from(b'1' + (index % 9) as u8);
+    let globals = Value::hash([
+        ("binary", Value::str(format!("0b{}", "1".repeat(32_768)))),
+        ("octal", Value::str(format!("0o{}", "7".repeat(11_000)))),
+        ("hex", Value::str(format!("0x{}", "f".repeat(8_000)))),
+        ("long", Value::str((0..10_000).map(digit).collect::<String>())),
+        ("half", Value::str((0..5_000).map(digit).collect::<String>())),
+    ]);
+    for radix in ["binary", "octal", "hex"] {
+        let source =
+            format!("{{% for i in (1..100) %}}{{{{ 'abc' | truncate: {radix} }}}}{{% endfor %}}");
+        let output = render_in_time(&env, &source, &globals, &format!("reading {radix} digits"));
+        assert_eq!(String::from_utf8(output).unwrap(), "abc".repeat(100));
+    }
+    let source = "{% assign n = long | plus: 0 %}{% assign d = half | plus: 0 %}\
+        {% for i in (1..100) %}{% assign q = n | divided_by: d %}{% assign r = n | modulo: d %}{% endfor %}\
+        {% assign back = q | times: d | plus: r %}{% if back == n %}same{% endif %} {{ q | size }}";
+    let output = render_in_time(&env, source, &globals, "dividing long integers");
+    assert_eq!(String::from_utf8(output).unwrap(), "same 2077");
+}
 
 fn repeated(piece: &str) -> String {
     piece.repeat(LONG / piece.len())
