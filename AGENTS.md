@@ -104,10 +104,10 @@ fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
   `value::lookup`, which is a variable's lookup step and answers nil where Ruby's `[]` answers
   with a character of a string or a bit of an integer, or raises. A key the item's `[]` refuses
   is already the error `cannot select the property 'key'`. `Ok(None)` is an item with no `[]`
-  at all (nil, a boolean, a float, a range), and the reference's filters each treat it their
-  own way: `map` gives nil for that item, `sum` counts it as 0, and `where`, `sort`, `uniq`
-  and `compact` return nil for the whole filter. Read the filter in `standardfilters.rb` for
-  `respond_to?(:[])` before choosing. `map` in `array.rs` shows the use.
+  at all (nil, a boolean, a float, a range, a time, a date), and the reference's filters each
+  treat it their own way: `map` gives nil for that item, `sum` counts it as 0, and `where`,
+  `sort`, `uniq` and `compact` return nil for the whole filter. Read the filter in
+  `standardfilters.rb` for `respond_to?(:[])` before choosing. `map` in `array.rs` shows the use.
 - **Strings are bytes with an encoding.** `text.as_str()` is `Some` only for valid UTF-8 text.
   What Ruby does with a string that is not valid text differs from one method to the next:
   `upcase` raises `input string invalid` on broken UTF-8 and maps only ASCII letters in a

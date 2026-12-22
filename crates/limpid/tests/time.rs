@@ -90,6 +90,21 @@ fn times_compare_by_the_instant_and_dates_by_the_day() {
     assert_eq!(show(text), "other");
 }
 
+/// Ruby's Time and Date have no `[]`, so a filter that reads a property of each item finds
+/// none to read: `has`, `where` and `sort` give nil for the whole list, and `map` a nil for
+/// each item.
+#[test]
+fn a_time_in_a_list_has_no_property_to_filter_by() {
+    let list = [Value::object(Time::utc(1_704_067_318, 0)), Date::new(2001, 2, 3).unwrap().into()];
+    let globals = Value::hash([("list", Value::array(list))]);
+    let show = |source: &str| render(source, globals.clone(), RenderOptions::default());
+    assert_eq!(show("[{{ list | has: 'year' }}][{{ list | where: 'year' | size }}]"), "[][0]");
+    assert_eq!(
+        show("[{{ list | sort: 'year' | size }}][{{ list | map: 'year' | size }}]"),
+        "[0][2]"
+    );
+}
+
 #[test]
 fn the_render_s_clock_fills_in_what_a_text_leaves_out() {
     assert_eq!(plain("{{ 'now' | date: '%F %T %z' }}"), "2024-01-01 00:01:58 +0000");

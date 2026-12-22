@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{Int, Range, Str, Value, find_bytes, float_to_s, to_liquid, to_s};
+use super::{Date, Int, Range, Str, Time, Value, find_bytes, float_to_s, to_liquid, to_s};
 use crate::error::{
     Error, cannot_select_property, incompatible_encodings, memory_limits, undefined_drop_method,
 };
@@ -78,12 +78,13 @@ fn position(len: usize, index: i64) -> Option<usize> {
 /// and an object look the key up, a string answers with a character or with the substring it
 /// was asked for, an array with an item and an integer with a bit.
 ///
-/// `Ok(None)` is an item that has no `[]` at all: nil, a boolean, a float or a range. Each of
-/// the reference's filters answers that in its own way. A key the item's `[]` refuses, such
-/// as a name on an integer, is the error `cannot select the property`.
+/// `Ok(None)` is an item that has no `[]` at all: nil, a boolean, a float, a range, a time or
+/// a date. Each of the reference's filters answers that in its own way. A key the item's `[]`
+/// refuses, such as a name on an integer, is the error `cannot select the property`.
 pub fn property(item: &Value, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
     Ok(Some(match item {
         Value::Nil | Value::Bool(_) | Value::Float(_) | Value::Range(_) => return Ok(None),
+        Value::Object(_) if !has_subscript(item) => return Ok(None),
         Value::Hash(hash) => hash.get(key).cloned().unwrap_or(Value::Nil),
         Value::Object(host) => match host.get(key, cx)? {
             Some(found) => found,
@@ -116,9 +117,14 @@ pub fn property(item: &Value, key: &Value, cx: &mut Context) -> Result<Option<Va
 
 /// Whether the item's Ruby class has a `[]` at all, which the reference's `sort` asks of every
 /// item (`respond_to?(:[])`) before it reads a property of any. [`property`] answers `Ok(None)`
-/// for exactly the items this is false for: nil, a boolean, a float and a range.
+/// for exactly the items this is false for: nil, a boolean, a float, a range, and a time or a
+/// date, which are objects here and have no `[]` in Ruby either.
 pub fn has_subscript(item: &Value) -> bool {
-    !matches!(item, Value::Nil | Value::Bool(_) | Value::Float(_) | Value::Range(_))
+    match item {
+        Value::Nil | Value::Bool(_) | Value::Float(_) | Value::Range(_) => false,
+        Value::Object(_) => item.downcast::<Time>().is_none() && item.downcast::<Date>().is_none(),
+        _ => true,
+    }
 }
 
 /// What the `[]` of a Ruby string or array makes of its argument.
@@ -529,7 +535,9 @@ mod tests {
         assert_eq!(show(big(), range(60, 72)), "1024");
         assert_eq!(show(Value::from(5), Value::str("a")), "cannot select the property 'a'");
 
-        for item in [Value::Nil, Value::from(true), Value::from(1.5), range(1, 3)] {
+        let time = Value::from(Time::utc(0, 0));
+        let date = Value::from(Date::new(2001, 2, 3).unwrap());
+        for item in [Value::Nil, Value::from(true), Value::from(1.5), range(1, 3), time, date] {
             assert!(!has_subscript(&item));
             assert_eq!(show(item, Value::str("a")), "no []");
         }
