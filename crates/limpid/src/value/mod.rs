@@ -12,6 +12,7 @@ mod object;
 mod print;
 mod relate;
 mod str;
+mod time;
 
 use std::sync::Arc;
 
@@ -25,6 +26,7 @@ pub use self::object::*;
 pub use self::print::*;
 pub use self::relate::*;
 pub use self::str::*;
+pub use self::time::*;
 
 /// A Liquid value.
 #[derive(Clone, Debug, Default)]

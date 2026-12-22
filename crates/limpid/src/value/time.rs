@@ -1,0 +1,699 @@
+//! Ruby's `Time` and `Date` as Liquid shows them: what a host hands a template for a moment
+//! such as a product's `created_at`, and what the `date` filter computes with.
+//!
+//! Both are built-in implementations of [`Object`], so [`Value`] has no variant for them and
+//! a filter finds one with `value.downcast::<Time>()`. They print, compare and format as
+//! Ruby's do, and have no properties: `{{ time.year }}` is nil in Ruby Liquid too.
+//!
+//! The calendar is the proleptic Gregorian one with a year 0, as Ruby's `Time` has it, and
+//! the arithmetic is on integers of any size, because Ruby's is: `Time.at(10**20)` is a
+//! moment in the year 3168873852651.
+//!
+//! | File | Holds |
+//! |---|---|
+//! | `time.rs` | The two types, their constructors, the calendar, how they print and compare |
+//! | `time/strftime.rs` | Ruby's `Time#strftime` |
+//! | `time/parse.rs` | Ruby's `Time.parse`: `Date._parse` and the rules that make a time of its findings |
+//! | `time/regex.rs` | The pattern matcher `Date._parse` is written on |
+
+mod parse;
+mod regex;
+mod strftime;
+
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+use self::strftime::Moment;
+use super::{Encoding, Int, MathError, Object, Str, Value};
+use crate::error::Error;
+use crate::render::{Context, Timestamp};
+
+const NANOS_PER_SECOND: u32 = 1_000_000_000;
+const SECONDS_PER_DAY: i64 = 86_400;
+/// Ruby refuses a zone a whole day or more from UTC.
+const MAX_OFFSET: i32 = 86_399;
+/// Days from 0000-03-01 to 1970-01-01.
+const EPOCH_FROM_MARCH_OF_YEAR_0: i64 = 719_468;
+const DAYS_PER_400_YEARS: i64 = 146_097;
+/// The Julian day number of 1970-01-01, which `Date#inspect` counts from.
+const JULIAN_DAY_OF_EPOCH: i64 = 2_440_588;
+
+/// A moment and the zone it is shown in: Ruby's `Time`.
+///
+/// ```
+/// use limpid::value::{Time, Value};
+/// let created_at = Value::object(Time::utc(1_704_067_318, 0));
+/// let in_seoul = Value::object(Time::at(1_704_067_318, 0, 9 * 3600).with_zone("KST"));
+/// ```
+#[derive(Clone, Debug)]
+pub struct Time {
+    /// Whole seconds since the Unix epoch, rounded down.
+    seconds: Int,
+    nanos: u32,
+    /// The digits of the fraction after the ninth. Ruby keeps a fraction exactly, and
+    /// `Time.parse` can read one this fine. Empty for every other time.
+    finer: Arc<str>,
+    /// Seconds east of UTC.
+    offset: i32,
+    zone: Zone,
+    fields: Fields,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Zone {
+    /// Ruby's `utc?`. It prints as `UTC`.
+    Utc,
+    /// A zone with a name, which `%Z` prints: a host's, or the render's own when that is UTC.
+    Named(Arc<str>),
+    /// An offset alone, which has no name.
+    Offset,
+}
+
+/// A time's calendar fields in its own zone: Ruby's `struct vtm`.
+#[derive(Clone, Debug)]
+struct Fields {
+    year: Int,
+    /// 1 to 12.
+    mon: u32,
+    mday: u32,
+    hour: u32,
+    min: u32,
+    sec: u32,
+    /// 0 is Sunday.
+    wday: u32,
+    /// 1 to 366.
+    yday: u32,
+}
+
+impl Time {
+    /// A time in UTC, from seconds and nanoseconds since the Unix epoch. It prints as
+    /// `2024-01-01 00:01:58 UTC`.
+    pub fn utc(seconds: i64, nanos: u32) -> Time {
+        Time::build(Int::from(seconds), nanos, "", 0, Zone::Utc).unwrap_or_else(Time::epoch)
+    }
+
+    /// A time shown at `utc_offset` seconds east of UTC, which is kept within a day. It prints
+    /// as `2024-01-01 09:01:58 +0900`, and `%Z` prints nothing until [`Time::with_zone`] names
+    /// the zone.
+    pub fn at(seconds: i64, nanos: u32, utc_offset: i32) -> Time {
+        Time::build(Int::from(seconds), nanos, "", utc_offset, Zone::Offset)
+            .unwrap_or_else(Time::epoch)
+    }
+
+    /// The same time with a name for its zone, such as `KST`, which `%Z` prints.
+    pub fn with_zone(mut self, name: &str) -> Time {
+        self.zone = Zone::Named(Arc::from(name));
+        self
+    }
+
+    /// A time as the render's own clock gives it: Ruby's `Time.at(seconds)`. Ruby names the
+    /// local zone, and the engine knows the name of one zone only, UTC.
+    pub(crate) fn local(seconds: Int, nanos: u32, utc_offset: i32) -> Option<Time> {
+        Time::build(seconds, nanos, "", utc_offset, local_zone(utc_offset))
+    }
+
+    /// `None` when the moment is too far from the epoch for integers the engine computes with.
+    fn build(seconds: Int, nanos: u32, finer: &str, offset: i32, zone: Zone) -> Option<Time> {
+        let carry = Int::from(i64::from(nanos / NANOS_PER_SECOND));
+        let seconds = seconds.add(&carry).ok()?;
+        let offset = offset.clamp(MAX_OFFSET.saturating_neg(), MAX_OFFSET);
+        let fields = fields_at(&seconds, offset)?;
+        let nanos = nanos % NANOS_PER_SECOND;
+        Some(Time { seconds, nanos, finer: Arc::from(finer), offset, zone, fields })
+    }
+
+    /// What a constructor falls back on. No `i64` of seconds is out of reach, so this is
+    /// never seen.
+    fn epoch() -> Time {
+        Time {
+            seconds: Int::ZERO,
+            nanos: 0,
+            finer: Arc::from(""),
+            offset: 0,
+            zone: Zone::Utc,
+            fields: Fields {
+                year: Int::from(1970),
+                mon: 1,
+                mday: 1,
+                hour: 0,
+                min: 0,
+                sec: 0,
+                wday: 4,
+                yday: 1,
+            },
+        }
+    }
+
+    /// Ruby's `Time.parse(text, now)`: a time read from text in any of the many forms Ruby
+    /// accepts. `now` supplies the parts the text leaves out, and without it they are those of
+    /// 1970-01-01 00:00:00. `utc_offset` is the zone of a text that names none.
+    ///
+    /// `Ok(None)` is text Ruby refuses with an `ArgumentError`. An `Err` is the `RangeError`
+    /// Ruby raises for a field too large to be one, as in `10:99999999999`.
+    pub fn parse(
+        text: &Str,
+        now: Option<Timestamp>,
+        utc_offset: i32,
+    ) -> Result<Option<Time>, Error> {
+        parse::parse(text, now, utc_offset)
+    }
+
+    /// Ruby's `strftime`. The result has the format's encoding.
+    ///
+    /// It fails as Ruby does: with an `ArgumentError` for a format that ends inside a
+    /// directive, and with `Errno::ERANGE` for a width that would make the result larger than
+    /// Ruby allows, which is a megabyte for each byte of the format.
+    pub fn strftime(&self, format: &Str) -> Result<Str, Error> {
+        if format.is_empty() {
+            return Ok(format.clone());
+        }
+        strftime::strftime(&self.moment(), format.as_bytes()).map(|bytes| format.derive(bytes))
+    }
+
+    /// Seconds since the Unix epoch, when they fit.
+    pub fn unix_seconds(&self) -> Option<i64> {
+        self.seconds.as_i64()
+    }
+
+    pub fn nanos(&self) -> u32 {
+        self.nanos
+    }
+
+    /// The zone, in seconds east of UTC.
+    pub fn utc_offset(&self) -> i32 {
+        self.offset
+    }
+
+    /// Ruby's `utc?`.
+    pub fn is_utc(&self) -> bool {
+        self.zone == Zone::Utc
+    }
+
+    /// The day of the year, from 1, in the time's own zone.
+    fn yday(&self) -> u32 {
+        self.fields.yday
+    }
+
+    fn moment(&self) -> Moment<'_> {
+        Moment {
+            fields: &self.fields,
+            seconds: &self.seconds,
+            nanos: self.nanos,
+            finer: &self.finer,
+            offset: self.offset,
+            utc: self.zone == Zone::Utc,
+            zone: match &self.zone {
+                Zone::Named(name) => Some(name),
+                Zone::Utc | Zone::Offset => None,
+            },
+            date: false,
+        }
+    }
+
+    /// The instant alone, which is what two times are compared by.
+    fn instant(&self) -> (&Int, u32, &str) {
+        (&self.seconds, self.nanos, self.finer.trim_end_matches('0'))
+    }
+
+    /// Ruby's `Time#to_s`, and `Time#inspect`, which adds the fraction of the second.
+    fn print(&self, inspect: bool) -> Str {
+        let moment = self.moment();
+        let mut text = strftime::strftime(&moment, b"%Y-%m-%d %H:%M:%S").unwrap_or_default();
+        if inspect {
+            text.extend_from_slice(self.fraction().as_bytes());
+        }
+        let utc = self.zone == Zone::Utc;
+        let zone: &[u8] = if utc { b" UTC" } else { b" %z" };
+        text.extend(strftime::strftime(&moment, zone).unwrap_or_default());
+        // `%z` leaves the seconds of an offset out, and `inspect` does not.
+        let seconds = self.offset.unsigned_abs() % 60;
+        if inspect && !utc && seconds != 0 {
+            text.extend_from_slice(format!("{seconds:02}").as_bytes());
+        }
+        Str::from_bytes(text, Encoding::UsAscii)
+    }
+
+    /// The fraction as `inspect` writes it: `.5` for nanoseconds, and Ruby's rational for
+    /// anything finer.
+    fn fraction(&self) -> String {
+        let finer = self.finer.trim_end_matches('0');
+        if finer.is_empty() {
+            let digits = format!("{:09}", self.nanos);
+            let digits = digits.trim_end_matches('0');
+            return if digits.is_empty() { String::new() } else { format!(".{digits}") };
+        }
+        let digits = format!("{:09}{finer}", self.nanos);
+        let places = u32::try_from(digits.len()).unwrap_or(u32::MAX);
+        let (Some(mut numerator), Ok(mut denominator)) = (Int::parse(&digits), Int::pow10(places))
+        else {
+            return String::new();
+        };
+        // A power of ten shares only twos and fives with the numerator.
+        for prime in [2, 5] {
+            let prime = Int::from(prime);
+            while let (Ok((above, rest_above)), Ok((below, rest_below))) =
+                (numerator.div_mod_floor(&prime), denominator.div_mod_floor(&prime))
+            {
+                if !rest_above.is_zero() || !rest_below.is_zero() {
+                    break;
+                }
+                (numerator, denominator) = (above, below);
+            }
+        }
+        format!(" {numerator}/{denominator}")
+    }
+}
+
+/// The zone of a time the render's clock gives: Ruby would name it, and the engine can name
+/// only UTC.
+fn local_zone(utc_offset: i32) -> Zone {
+    if utc_offset == 0 { Zone::Named(Arc::from("UTC")) } else { Zone::Offset }
+}
+
+/// Liquid's `Utils.to_date`: the time a value stands for, which is what the `date` filter
+/// formats.
+///
+/// A [`Time`] is itself. An integer, and a string of digits, count seconds from the Unix
+/// epoch. `now` and `today` are the render's clock, in any case of letters. Any other string
+/// is read as Ruby's `Time.parse` reads it, with the clock for the parts it leaves out.
+/// Times that come from the clock or from text without a zone are in the render's zone.
+///
+/// `None` is a value that is no time: nil, a float, an empty string, text Ruby cannot read,
+/// and `now` in a render that was given no clock.
+pub fn to_time(value: &Value, cx: &mut Context) -> Result<Option<Time>, Error> {
+    if let Some(time) = value.downcast::<Time>() {
+        return Ok(Some(time.clone()));
+    }
+    let utc_offset = cx.utc_offset();
+    // Ruby's `Time.at`. Ruby has a time for every integer, and the engine for every integer
+    // it can hold.
+    let at = |seconds: Option<Int>| match seconds.and_then(|s| Time::local(s, 0, utc_offset)) {
+        Some(time) => Ok(Some(time)),
+        None => Err(Error::from(MathError::TooLarge)),
+    };
+    if let Some(seconds) = value.as_int() {
+        return at(Some(seconds.clone()));
+    }
+    // A string that is not text in its encoding is one Ruby refuses to compare or match.
+    let Some(text) = value.as_str().filter(|text| !text.is_empty() && text.is_valid()) else {
+        return Ok(None);
+    };
+    let text = match text.as_str() {
+        Some(valid) if text.encoding() == Encoding::Utf8 => {
+            text.derive(valid.to_lowercase().into_bytes())
+        }
+        _ => text.derive(text.as_bytes().to_ascii_lowercase()),
+    };
+    match text.as_bytes() {
+        b"now" | b"today" => {
+            let now = cx.now();
+            Ok(now.and_then(|now| Time::local(Int::from(now.seconds), now.nanos, utc_offset)))
+        }
+        digits if digits.iter().all(u8::is_ascii_digit) => {
+            at(std::str::from_utf8(digits).ok().and_then(Int::parse))
+        }
+        _ => Time::parse(&text, cx.now(), utc_offset),
+    }
+}
+
+impl Object for Time {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(self.print(false))
+    }
+
+    fn inspect(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(self.print(true))
+    }
+
+    /// Two times are equal when they are the same instant, whatever their zones.
+    fn equals(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(Some(rhs.downcast::<Time>().is_some_and(|other| self.instant() == other.instant())))
+    }
+
+    /// A time has an order among times only.
+    fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
+        Ok(rhs.downcast::<Time>().map(|other| self.instant().cmp(&other.instant())))
+    }
+}
+
+impl From<Time> for Value {
+    fn from(time: Time) -> Value {
+        Value::object(time)
+    }
+}
+
+/// A day of the calendar: Ruby's `Date`. It prints as `2001-02-03`.
+///
+/// The calendar is the proleptic Gregorian one throughout, which is what a date read from
+/// YAML has in Ruby. Ruby's own `Date.new` switches to the Julian calendar before 1582.
+#[derive(Clone, Debug)]
+pub struct Date {
+    /// Days since 1970-01-01.
+    days: Int,
+    fields: Fields,
+}
+
+impl Date {
+    /// The day `year`-`month`-`day`. `None` when the calendar has no such day.
+    pub fn new(year: i64, month: u32, day: u32) -> Option<Date> {
+        let year = Int::from(year);
+        let leap = is_leap(year.div_mod_floor(&Int::from(400)).ok()?.1.as_i64()?);
+        if !(1..=12).contains(&month) || day < 1 || day > days_in_month(month, leap) {
+            return None;
+        }
+        let days = days_from_civil(&year, month, day)?;
+        let seconds = days.mul(&Int::from(SECONDS_PER_DAY)).ok()?;
+        Some(Date { fields: fields_at(&seconds, 0)?, days })
+    }
+
+    /// The time of day `hour`:`minute`:`second` on this date, in a zone `utc_offset` seconds
+    /// east of UTC: Ruby's `Time.new(year, month, day, hour, minute, second, utc_offset)`.
+    /// An offset of zero is that offset and not UTC: [`Date::at_utc`] is UTC.
+    /// `None` when the time of day is not one.
+    pub fn at(
+        &self,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        nanos: u32,
+        utc_offset: i32,
+    ) -> Option<Time> {
+        let seconds = self.seconds_at(hour, minute, second, nanos, utc_offset)?;
+        Time::build(seconds, nanos, "", utc_offset, Zone::Offset)
+    }
+
+    /// The time of day `hour`:`minute`:`second` on this date in UTC: Ruby's `Time.utc`.
+    pub fn at_utc(&self, hour: u32, minute: u32, second: u32, nanos: u32) -> Option<Time> {
+        let seconds = self.seconds_at(hour, minute, second, nanos, 0)?;
+        Time::build(seconds, nanos, "", 0, Zone::Utc)
+    }
+
+    fn seconds_at(
+        &self,
+        hour: u32,
+        minute: u32,
+        second: u32,
+        nanos: u32,
+        utc_offset: i32,
+    ) -> Option<Int> {
+        if hour > 23 || minute > 59 || second > 59 || nanos >= NANOS_PER_SECOND {
+            return None;
+        }
+        if utc_offset.unsigned_abs() > MAX_OFFSET.unsigned_abs() {
+            return None;
+        }
+        let of_day = hour.saturating_mul(3600).saturating_add(minute.saturating_mul(60));
+        let of_day = i64::from(of_day.saturating_add(second));
+        let local =
+            self.days.mul(&Int::from(SECONDS_PER_DAY)).ok()?.add(&Int::from(of_day)).ok()?;
+        local.sub(&Int::from(i64::from(utc_offset))).ok()
+    }
+
+    /// Ruby's `Date#strftime`, which is `Time#strftime` for the start of the day with a zone
+    /// that prints as `+00:00`, and with `%Q` and `%+` besides.
+    pub fn strftime(&self, format: &Str) -> Result<Str, Error> {
+        if format.is_empty() {
+            return Ok(format.clone());
+        }
+        strftime::strftime(&self.moment(&Int::ZERO), format.as_bytes())
+            .map(|bytes| format.derive(bytes))
+    }
+
+    fn moment<'a>(&'a self, seconds: &'a Int) -> Moment<'a> {
+        Moment {
+            fields: &self.fields,
+            seconds,
+            nanos: 0,
+            finer: "",
+            offset: 0,
+            utc: false,
+            zone: Some("+00:00"),
+            date: true,
+        }
+    }
+
+    fn seconds(&self) -> Int {
+        self.days.mul(&Int::from(SECONDS_PER_DAY)).unwrap_or(Int::ZERO)
+    }
+
+    fn print(&self) -> Vec<u8> {
+        strftime::strftime(&self.moment(&self.seconds()), b"%Y-%m-%d").unwrap_or_default()
+    }
+}
+
+impl Object for Date {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::from_bytes(self.print(), Encoding::UsAscii))
+    }
+
+    /// Ruby's `Date#inspect`, with the Julian day number and the calendar of a date read from
+    /// YAML: `#<Date: 2001-02-03 ((2451944j,0s,0n),+0s,-Infj)>`.
+    fn inspect(&self, _cx: &mut Context) -> Result<Str, Error> {
+        let julian = self.days.add(&Int::from(JULIAN_DAY_OF_EPOCH)).unwrap_or(Int::ZERO);
+        let mut text = b"#<Date: ".to_vec();
+        text.extend(self.print());
+        text.extend_from_slice(format!(" (({julian}j,0s,0n),+0s,-Infj)>").as_bytes());
+        Ok(Str::from_bytes(text, Encoding::UsAscii))
+    }
+
+    fn equals(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(Some(rhs.downcast::<Date>().is_some_and(|other| self.days == other.days)))
+    }
+
+    /// A date has an order among dates only.
+    fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
+        Ok(rhs.downcast::<Date>().map(|other| self.days.cmp(&other.days)))
+    }
+}
+
+impl From<Date> for Value {
+    fn from(date: Date) -> Value {
+        Value::object(date)
+    }
+}
+
+/// The calendar fields of the moment `seconds` after the epoch, in a zone `offset` seconds
+/// east of UTC.
+fn fields_at(seconds: &Int, offset: i32) -> Option<Fields> {
+    let local = seconds.add(&Int::from(i64::from(offset))).ok()?;
+    let (days, of_day) = local.div_mod_floor(&Int::from(SECONDS_PER_DAY)).ok()?;
+    let of_day = u32::try_from(of_day.as_i64()?).ok()?;
+    let (year, mon, mday, yday) = civil_from_days(&days)?;
+    // 1970-01-01 was a Thursday.
+    let wday = days.add(&Int::from(4)).ok()?.div_mod_floor(&Int::from(7)).ok()?.1;
+    let wday = u32::try_from(wday.as_i64()?).ok()?;
+    Some(Fields {
+        year,
+        mon,
+        mday,
+        hour: of_day / 3600,
+        min: of_day % 3600 / 60,
+        sec: of_day % 60,
+        wday,
+        yday,
+    })
+}
+
+/// The year, month, day of the month and day of the year of a day counted from 1970-01-01.
+///
+/// The calendar repeats every 400 years, which are 146,097 days. Counting years from March
+/// puts the leap day last, so that a day's place in its year gives its month by one formula.
+fn civil_from_days(days: &Int) -> Option<(Int, u32, u32, u32)> {
+    let from_march = days.add(&Int::from(EPOCH_FROM_MARCH_OF_YEAR_0)).ok()?;
+    let (era, day_of_era) = from_march.div_mod_floor(&Int::from(DAYS_PER_400_YEARS)).ok()?;
+    // From here every number is below 146,097, so nothing can overflow.
+    let day_of_era = u32::try_from(day_of_era.as_i64()?).ok()?;
+    let year_of_era = day_of_era
+        .saturating_sub(day_of_era / 1460)
+        .saturating_add(day_of_era / 36_524)
+        .saturating_sub(day_of_era / 146_096)
+        / 365;
+    let days_before_year = year_of_era
+        .saturating_mul(365)
+        .saturating_add(year_of_era / 4)
+        .saturating_sub(year_of_era / 100);
+    // The day of a year that starts on March 1, from 0.
+    let day_of_year = day_of_era.saturating_sub(days_before_year);
+    let month_from_march = day_of_year.saturating_mul(5).saturating_add(2) / 153;
+    let days_before_month = month_from_march.saturating_mul(153).saturating_add(2) / 5;
+    let mday = day_of_year.saturating_sub(days_before_month).saturating_add(1);
+    let mon = if month_from_march < 10 {
+        month_from_march.saturating_add(3)
+    } else {
+        month_from_march.saturating_sub(9)
+    };
+    // January and February belong to the next calendar year.
+    let year_of_era = if mon <= 2 { year_of_era.saturating_add(1) } else { year_of_era };
+    let year = era.mul(&Int::from(400)).ok()?.add(&Int::from(i64::from(year_of_era))).ok()?;
+    let leap = is_leap(i64::from(year_of_era));
+    Some((year, mon, mday, day_of_year_from_january(mon, mday, leap)))
+}
+
+/// The day counted from 1970-01-01. A day past the end of its month is a day of the next.
+fn days_from_civil(year: &Int, mon: u32, mday: u32) -> Option<Int> {
+    let year = if mon <= 2 { year.sub(&Int::ONE).ok()? } else { year.clone() };
+    let (era, year_of_era) = year.div_mod_floor(&Int::from(400)).ok()?;
+    let year_of_era = year_of_era.as_i64()?;
+    let month_from_march = if mon > 2 { mon.saturating_sub(3) } else { mon.saturating_add(9) };
+    let day_of_year = month_from_march.saturating_mul(153).saturating_add(2) / 5;
+    let day_of_year = i64::from(day_of_year.saturating_add(mday).saturating_sub(1));
+    let day_of_era = year_of_era
+        .saturating_mul(365)
+        .saturating_add(year_of_era / 4)
+        .saturating_sub(year_of_era / 100)
+        .saturating_add(day_of_year);
+    era.mul(&Int::from(DAYS_PER_400_YEARS))
+        .ok()?
+        .add(&Int::from(day_of_era))
+        .ok()?
+        .sub(&Int::from(EPOCH_FROM_MARCH_OF_YEAR_0))
+        .ok()
+}
+
+/// Whether a year is a leap year, from its remainder by 400.
+fn is_leap(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(mon: u32, leap: bool) -> u32 {
+    match mon {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn day_of_year_from_january(mon: u32, mday: u32, leap: bool) -> u32 {
+    let before: u32 = (1..mon).map(|mon| days_in_month(mon, leap)).sum();
+    before.saturating_add(mday)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn civil(days: i64) -> (String, u32, u32, u32) {
+        let (year, mon, mday, yday) = civil_from_days(&Int::from(days)).unwrap();
+        (year.to_string(), mon, mday, yday)
+    }
+
+    #[test]
+    fn days_become_dates_and_back() {
+        assert_eq!(civil(0), ("1970".to_string(), 1, 1, 1));
+        assert_eq!(civil(-1), ("1969".to_string(), 12, 31, 365));
+        assert_eq!(civil(11_016), ("2000".to_string(), 2, 29, 60));
+        assert_eq!(civil(11_322), ("2000".to_string(), 12, 31, 366));
+        assert_eq!(civil(-719_528), ("0".to_string(), 1, 1, 1));
+        assert_eq!(civil(-719_529), ("-1".to_string(), 12, 31, 365));
+        // Every day of eight centuries around the epoch survives the round trip, and each
+        // follows the one before.
+        let mut before = civil(-150_000);
+        for days in -149_999..150_000 {
+            let (year, mon, mday, yday) = civil_from_days(&Int::from(days)).unwrap();
+            assert_eq!(days_from_civil(&year, mon, mday), Some(Int::from(days)));
+            let next_day = (before.1, before.2 + 1) == (mon, mday);
+            let next_month = mday == 1 && (before.1 % 12) + 1 == mon;
+            assert!(next_day || next_month, "{days}");
+            assert_eq!(yday == 1, (mon, mday) == (1, 1));
+            before = (year.to_string(), mon, mday, yday);
+        }
+    }
+
+    #[test]
+    fn a_day_past_the_end_of_a_month_is_in_the_next() {
+        let year = Int::from(2021);
+        assert_eq!(days_from_civil(&year, 4, 31), days_from_civil(&year, 5, 1));
+        assert_eq!(days_from_civil(&year, 2, 30), days_from_civil(&year, 3, 2));
+    }
+
+    #[test]
+    fn years_of_any_size_have_a_calendar() {
+        let huge = Int::parse("100000000000000000000").unwrap();
+        let time = Time::local(huge, 0, 0).unwrap();
+        assert_eq!(time.fields.year.to_string(), "3168873852651");
+        assert_eq!((time.fields.mon, time.fields.mday, time.fields.wday), (2, 22, 6));
+        let before = Time::local(huge_negative(), 0, 0).unwrap();
+        assert_eq!(before.fields.year.to_string(), "-316887385068114309645621034627737");
+        assert_eq!((before.fields.mon, before.fields.mday, before.fields.wday), (1, 19, 1));
+    }
+
+    fn huge_negative() -> Int {
+        Int::parse("-10000000000000000000000000000000000000000").unwrap()
+    }
+
+    fn text(time: &Time, inspect: bool) -> String {
+        String::from_utf8(time.print(inspect).as_bytes().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn times_print_like_ruby() {
+        assert_eq!(text(&Time::utc(1_704_067_318, 0), false), "2024-01-01 00:01:58 UTC");
+        assert_eq!(text(&Time::at(1_704_067_318, 0, 32_400), false), "2024-01-01 09:01:58 +0900");
+        assert_eq!(text(&Time::at(0, 0, 0), false), "1970-01-01 00:00:00 +0000");
+        assert_eq!(text(&Time::at(0, 0, -16_200), false), "1969-12-31 19:30:00 -0430");
+        assert_eq!(text(&Time::utc(0, 500_000_000), true), "1970-01-01 00:00:00.5 UTC");
+        assert_eq!(text(&Time::utc(0, 500_000_000), false), "1970-01-01 00:00:00 UTC");
+        assert_eq!(
+            text(&Time::at(0, 123_456_789, 34_215), true),
+            "1970-01-01 09:30:15.123456789 +093015"
+        );
+        assert_eq!(text(&Time::at(0, 0, 34_215), false), "1970-01-01 09:30:15 +0930");
+        // Nanoseconds past a second carry, and an offset stays within a day.
+        assert_eq!(text(&Time::utc(0, 1_500_000_000), true), "1970-01-01 00:00:01.5 UTC");
+        assert_eq!(Time::at(0, 0, i32::MAX).utc_offset(), 86_399);
+        assert_eq!(Time::at(0, 0, i32::MIN).utc_offset(), -86_399);
+    }
+
+    #[test]
+    fn a_fraction_finer_than_nanoseconds_prints_as_ruby_s_rational() {
+        let time = Time::build(Int::ZERO, 123_456_789, "1230", 0, Zone::Utc).unwrap();
+        assert_eq!(text(&time, true), "1970-01-01 00:00:00 123456789123/1000000000000 UTC");
+        let half = Time::build(Int::ZERO, 500_000_000, "05", 0, Zone::Utc).unwrap();
+        assert_eq!(text(&half, true), "1970-01-01 00:00:00 10000000001/20000000000 UTC");
+    }
+
+    #[test]
+    fn times_compare_by_instant() {
+        let utc = Time::utc(100, 5);
+        let seoul = Time::at(100, 5, 32_400);
+        assert_eq!(utc.instant(), seoul.instant());
+        assert!(Time::utc(100, 4).instant() < utc.instant());
+        assert!(Time::utc(99, 999_999_999).instant() < utc.instant());
+        let finer = Time::build(Int::from(100), 5, "1", 0, Zone::Utc).unwrap();
+        assert!(utc.instant() < finer.instant());
+        let same = Time::build(Int::from(100), 5, "000", 0, Zone::Utc).unwrap();
+        assert_eq!(utc.instant(), same.instant());
+    }
+
+    #[test]
+    fn dates_are_days_of_the_calendar() {
+        assert!(Date::new(2001, 2, 29).is_none());
+        assert!(Date::new(2000, 2, 29).is_some());
+        assert!(Date::new(2001, 13, 1).is_none());
+        assert!(Date::new(2001, 4, 31).is_none());
+        assert!(Date::new(2001, 4, 0).is_none());
+        let date = Date::new(2001, 2, 3).unwrap();
+        assert_eq!(String::from_utf8(date.print()).unwrap(), "2001-02-03");
+        assert_eq!(date.days, Int::from(11_356));
+        assert_eq!(String::from_utf8(Date::new(-5, 2, 3).unwrap().print()).unwrap(), "-0005-02-03");
+        assert_eq!(
+            String::from_utf8(Date::new(12345, 2, 3).unwrap().print()).unwrap(),
+            "12345-02-03"
+        );
+        let time = date.at(10, 0, 0, 5, -14_400).unwrap();
+        assert_eq!(text(&time, true), "2001-02-03 10:00:00.000000005 -0400");
+        assert_eq!(time.unix_seconds(), Some(981_208_800));
+        assert_eq!(text(&date.at_utc(23, 59, 59, 0).unwrap(), false), "2001-02-03 23:59:59 UTC");
+        assert!(date.at(24, 0, 0, 0, 0).is_none());
+        assert!(date.at(0, 0, 0, 0, 86_400).is_none());
+    }
+}
