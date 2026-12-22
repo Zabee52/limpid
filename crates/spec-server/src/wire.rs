@@ -11,10 +11,10 @@
 //! | `String` | `base64`, `encoding` | a string that is not valid UTF-8 text |
 //! | `Hash` | `pairs`: `[[key, value], ...]` | a hash, in its order, with keys of any type |
 //! | `Range` | `begin`, `end`, `exclude_end` | a range |
+//! | `Object` | `class`, `ivars`, `base` | any other object: [`crate::drops`] rebuilds it |
 //! | `Class` | `name` | a class or module itself, such as `Liquid::Drop` |
 //! | `BigDecimal` | `value`: `to_s`, `plain`: `to_s("F")` | a `BigDecimal` |
 //! | `Circular` | `up` | the array, hash or object that many levels around the marker |
-//! | `Object` | `class`, `ivars`, `base` | any other object: [`crate::drops`] rebuilds it |
 //!
 //! `ivars` holds `[name, value]` pairs without the `@`, and `base` the plain value of a subclass
 //! of String, Array or Hash. `up` counts the arrays, hashes and objects that enclose the marker,
@@ -37,9 +37,50 @@ use crate::markers::{Backref, BigDecimal, RubyClass};
 
 const MARK: &str = "_ruby_type";
 
+/// The arrays, hashes and objects being rebuilt, outermost first, each with the `Circular`
+/// references that wait for it.
+type Open = Vec<Vec<Arc<Backref>>>;
+
 /// Rebuilds the value a JSON document stands for.
 pub fn value(json: &Json) -> Value {
-    Decoder::default().value(json)
+    rebuild(json, &mut Open::new())
+}
+
+fn rebuild(json: &Json, open: &mut Open) -> Value {
+    match json {
+        Json::Null => Value::Nil,
+        Json::Bool(flag) => Value::Bool(*flag),
+        Json::Number(number) => match number.as_i64() {
+            Some(int) => Value::from(int),
+            None if number.is_u64() => integer(&number.to_string()),
+            None => Value::Float(number.as_f64().unwrap_or(f64::NAN)),
+        },
+        Json::String(text) => Value::str(text),
+        Json::Array(items) => enclosing(open, |open| array(items, open)),
+        Json::Object(fields) => match fields.get(MARK).and_then(Json::as_str) {
+            Some(kind) => marked(kind, fields, open),
+            None => enclosing(open, |open| {
+                let entries: Vec<_> =
+                    fields.iter().map(|(key, item)| (key.as_str(), rebuild(item, open))).collect();
+                Value::hash(entries)
+            }),
+        },
+    }
+}
+
+/// Rebuilds an array, a hash or an object, and then points at it the references that waited
+/// for it.
+fn enclosing(open: &mut Open, build: impl FnOnce(&mut Open) -> Value) -> Value {
+    open.push(Vec::new());
+    let built = build(open);
+    let waiting = open.pop().unwrap_or_default();
+    waiting.iter().for_each(|reference| reference.point_at(&built));
+    built
+}
+
+fn array(items: &[Json], open: &mut Open) -> Value {
+    let items: Vec<_> = items.iter().map(|item| rebuild(item, open)).collect();
+    Value::array(items)
 }
 
 /// A string, plain or marked. `None` when the document holds something else.
@@ -50,136 +91,39 @@ pub fn text(json: &Json) -> Option<Str> {
     }
 }
 
-/// Rebuilds one document, keeping track of the values a `Circular` marker may point at.
-#[derive(Default)]
-struct Decoder {
-    /// One entry for each array, hash and object being rebuilt, outermost first: the
-    /// references that wait for it.
-    open: Vec<Vec<Arc<Backref>>>,
-}
-
-impl Decoder {
-    fn value(&mut self, json: &Json) -> Value {
-        match json {
-            Json::Null => Value::Nil,
-            Json::Bool(flag) => Value::Bool(*flag),
-            Json::Number(number) => match number.as_i64() {
-                Some(int) => Value::from(int),
-                None if number.is_u64() => integer(&number.to_string()),
-                None => Value::Float(number.as_f64().unwrap_or(f64::NAN)),
-            },
-            Json::String(text) => Value::str(text),
-            Json::Array(items) => self.enclosing(|decoder| decoder.items(items)),
-            Json::Object(fields) => match fields.get(MARK).and_then(Json::as_str) {
-                Some(kind) => self.marked(kind, fields).unwrap_or_else(|| drops::unbuildable(kind)),
-                None => self.enclosing(|decoder| {
-                    let entries: Vec<_> = fields
-                        .iter()
-                        .map(|(key, item)| (key.as_str(), decoder.value(item)))
-                        .collect();
-                    Value::hash(entries)
-                }),
-            },
-        }
-    }
-
-    /// Rebuilds an array, a hash or an object, and then points at it the references that
-    /// waited for it.
-    fn enclosing(&mut self, build: impl FnOnce(&mut Decoder) -> Value) -> Value {
-        self.open.push(Vec::new());
-        let built = build(self);
-        let waiting = self.open.pop().unwrap_or_default();
-        waiting.iter().for_each(|reference| reference.point_at(&built));
-        built
-    }
-
-    fn items(&mut self, items: &[Json]) -> Value {
-        let items: Vec<_> = items.iter().map(|item| self.value(item)).collect();
-        Value::array(items)
-    }
-
-    fn pairs(&mut self, json: &Json) -> Option<Hash> {
-        let mut hash = Hash::new();
-        for pair in json.as_array()? {
-            match pair.as_array()?.as_slice() {
-                [key, item] => {
-                    let key = self.value(key);
-                    hash.insert(key, self.value(item));
-                }
-                _ => return None,
-            }
-        }
-        Some(hash)
-    }
-
-    /// A hash from its `[[key, value], ...]` pairs.
-    fn hash(&mut self, pairs: &Json) -> Value {
-        self.pairs(pairs).map_or_else(|| drops::unbuildable("Hash"), Value::from)
-    }
-
-    fn marked(&mut self, kind: &str, fields: &Map<String, Json>) -> Option<Value> {
-        let field = |name: &str| fields.get(name).unwrap_or(&Json::Null);
-        match kind {
-            "Symbol" => field("value").as_str().map(Value::symbol),
-            "Integer" => field("value").as_str().map(integer),
-            "Float" => match field("value").as_str() {
-                Some("NaN") => Some(Value::Float(f64::NAN)),
-                Some("Infinity") => Some(Value::Float(f64::INFINITY)),
-                Some("-Infinity") => Some(Value::Float(f64::NEG_INFINITY)),
-                _ => None,
-            },
-            "String" => string(field("base64"), field("encoding")),
-            "Hash" => Some(self.enclosing(|decoder| decoder.hash(field("pairs")))),
-            "Range" => {
-                let (begin, end) = (self.value(field("begin")), self.value(field("end")));
-                range(begin, end, field("exclude_end"))
-            }
-            "Class" => field("name").as_str().map(RubyClass::build),
-            "BigDecimal" => {
-                Some(BigDecimal::build(field("plain").as_str()?, field("value").as_str()?))
-            }
-            "Circular" => {
-                let up = usize::try_from(field("up").as_u64()?).ok()?;
-                let waiting = self.open.len().checked_sub(up)?;
-                let reference = Arc::new(Backref::default());
-                self.open.get_mut(waiting)?.push(reference.clone());
-                Some(Value::Object(reference))
-            }
-            "Object" => {
-                let class = field("class").as_str().unwrap_or("Object");
-                let base = fields.get("base");
-                let build = |decoder: &mut Decoder| {
-                    let ivars = decoder.pairs(field("ivars")).unwrap_or_default();
-                    let base = base.map(|base| decoder.base(base));
-                    drops::build(class, ivars, base)
-                };
-                // The adapter counts a String subclass as no enclosing value.
-                Some(if base.is_some_and(is_string) { build(self) } else { self.enclosing(build) })
-            }
+fn marked(kind: &str, fields: &Map<String, Json>, open: &mut Open) -> Value {
+    let field = |name: &str| fields.get(name).unwrap_or(&Json::Null);
+    let rebuilt = match kind {
+        "Symbol" => field("value").as_str().map(Value::symbol),
+        "Integer" => field("value").as_str().map(integer),
+        "Float" => match field("value").as_str() {
+            Some("NaN") => Some(Value::Float(f64::NAN)),
+            Some("Infinity") => Some(Value::Float(f64::INFINITY)),
+            Some("-Infinity") => Some(Value::Float(f64::NEG_INFINITY)),
             _ => None,
+        },
+        "String" => string(field("base64"), field("encoding")),
+        "Hash" => Some(enclosing(open, |open| hash(field("pairs"), open))),
+        "Range" => range(field("begin"), field("end"), field("exclude_end")),
+        "Object" => {
+            let class = field("class").as_str().unwrap_or("Object");
+            let base = fields.get("base");
+            let build = |open: &mut Open| {
+                let ivars = pairs(field("ivars"), open).unwrap_or_default();
+                drops::build(class, ivars, base.map(|base| base_value(base, open)))
+            };
+            // The adapter does not count a String subclass among the enclosing values.
+            Some(if base.is_some_and(is_string) { build(open) } else { enclosing(open, build) })
         }
-    }
-
-    /// The plain value of a subclass of String, Array or Hash. It is the object itself, so it
-    /// is rebuilt as part of the object and not as a value the object encloses.
-    fn base(&mut self, json: &Json) -> Value {
-        match json {
-            Json::Array(items) => self.items(items),
-            Json::Object(fields) if fields.get(MARK).and_then(Json::as_str) == Some("Hash") => {
-                self.hash(fields.get("pairs").unwrap_or(&Json::Null))
-            }
-            other => self.value(other),
-        }
-    }
-}
-
-/// Whether a document holds a string, plain or marked.
-fn is_string(json: &Json) -> bool {
-    match json {
-        Json::String(_) => true,
-        Json::Object(fields) => fields.get(MARK).and_then(Json::as_str) == Some("String"),
-        _ => false,
-    }
+        "Class" => field("name").as_str().map(RubyClass::build),
+        "BigDecimal" => match (field("plain").as_str(), field("value").as_str()) {
+            (Some(plain), Some(scientific)) => Some(BigDecimal::build(plain, scientific)),
+            _ => None,
+        },
+        "Circular" => circular(field("up"), open),
+        _ => None,
+    };
+    rebuilt.unwrap_or_else(|| drops::unbuildable(kind))
 }
 
 fn integer(digits: &str) -> Value {
@@ -197,9 +141,59 @@ fn string(base64: &Json, encoding: &Json) -> Option<Value> {
     Some(Value::Str(Str::from_bytes(bytes, encoding)))
 }
 
-fn range(begin: Value, end: Value, exclude_end: &Json) -> Option<Value> {
-    let Value::Int(begin) = begin else { return None };
-    let end = match end {
+fn pairs(json: &Json, open: &mut Open) -> Option<Hash> {
+    let mut hash = Hash::new();
+    for pair in json.as_array()? {
+        match pair.as_array()?.as_slice() {
+            [key, item] => {
+                let key = rebuild(key, open);
+                hash.insert(key, rebuild(item, open));
+            }
+            _ => return None,
+        }
+    }
+    Some(hash)
+}
+
+/// A hash from its `[[key, value], ...]` pairs.
+fn hash(pairs_json: &Json, open: &mut Open) -> Value {
+    pairs(pairs_json, open).map_or_else(|| drops::unbuildable("Hash"), Value::from)
+}
+
+/// The plain value of a subclass of String, Array or Hash. It is the object itself, so it is
+/// rebuilt as part of the object and not as a value the object encloses.
+fn base_value(json: &Json, open: &mut Open) -> Value {
+    match json {
+        Json::Array(items) => array(items, open),
+        Json::Object(fields) if fields.get(MARK).and_then(Json::as_str) == Some("Hash") => {
+            hash(fields.get("pairs").unwrap_or(&Json::Null), open)
+        }
+        other => rebuild(other, open),
+    }
+}
+
+/// Whether a document holds a string, plain or marked.
+fn is_string(json: &Json) -> bool {
+    match json {
+        Json::String(_) => true,
+        Json::Object(fields) => fields.get(MARK).and_then(Json::as_str) == Some("String"),
+        _ => false,
+    }
+}
+
+/// A reference to the value `up` levels around it, which gets its target when that value is
+/// rebuilt. `None` when there is no such level.
+fn circular(up: &Json, open: &mut Open) -> Option<Value> {
+    let up = usize::try_from(up.as_u64()?).ok()?;
+    let waiting = open.len().checked_sub(up)?;
+    let reference = Arc::new(Backref::default());
+    open.get_mut(waiting)?.push(reference.clone());
+    Some(Value::Object(reference))
+}
+
+fn range(begin: &Json, end: &Json, exclude_end: &Json) -> Option<Value> {
+    let Value::Int(begin) = value(begin) else { return None };
+    let end = match value(end) {
         Value::Int(end) => Some(end),
         Value::Nil => None,
         _ => return None,
