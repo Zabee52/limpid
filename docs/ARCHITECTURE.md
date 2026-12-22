@@ -43,9 +43,17 @@ error, and the filter is unknown to the engine.
    Liquid's behaviour is Ruby's. [The value model](#the-value-model) says what that takes.
 2. **Host data is lazy.** A host value is an `Object`: the engine asks it for one property, one
    index or one window of items at a time, and every such call may fail. Nothing requires a host
-   to build an object tree before rendering, and the globals may be an `Object` too. A hook is
-   called exactly when Ruby Liquid calls its counterpart, never early, twice or from a cache,
-   because an object may count its calls or fail. This is what Liquid calls a drop.
+   to build an object tree before rendering, and the globals may be an `Object` too. A hook
+   that resolves one thing, such as a property, an index, `to_s` or `to_liquid`, is called
+   when Ruby Liquid calls its counterpart, never early, twice or from a cache, because an
+   object may count its calls or fail. The items of a collection are the exception. `slice`
+   stands for Ruby's `each`, and it answers a window where `each` is a walk that can stop.
+   `for` and `tablerow` ask once for the window they show, and an array filter asks once for
+   every item, whatever the filter: `find`, `has` and `find_index`, which stop at the first
+   match in Ruby, receive the whole collection here, and `where`, `uniq`, `compact`, `sum`,
+   `sort` and `sort_natural`, which walk a collection two or three times in Ruby, ask for it
+   once. The output is Ruby's, and a collection that builds its items on demand builds all
+   of them for any array filter. This is what Liquid calls a drop.
 3. **Tags and filters are registered.** An `Environment` holds them. The standard ones are
    registered through the same public API a host uses, one file per tag and one file per filter
    family. Every standard tag and family has its file and its line in the registry already, so
@@ -374,7 +382,7 @@ pub trait Object: Any + Send + Sync + fmt::Debug {
     /// `<=>` against another value. `None`: the two have no order.
     fn compare(&self, rhs: &Value, cx: &mut Context) -> Result<Option<Ordering>, Error> { Ok(None) }
     /// Items `from..to` of a collection, to the end when `to` is `None`. `None`: not a collection.
-    /// `for` and `tablerow` pass their window, and filters ask for everything.
+    /// `for` and `tablerow` pass their window, and a filter asks for everything, once.
     fn slice(&self, from: usize, to: Option<usize>, cx: &mut Context)
         -> Result<Option<Vec<Value>>, Error> { Ok(None) }
     /// Ruby's `include?`, which `contains` asks. `None`: a collection is searched through

@@ -486,6 +486,30 @@ fn a_lazy_collection_is_asked_for_the_window_a_loop_walks() {
     );
 }
 
+/// An array filter asks for every item, once: also one that stops at the first match in Ruby,
+/// and one that walks the collection two or three times there.
+#[test]
+fn an_array_filter_asks_a_lazy_collection_for_everything_once() {
+    let everything = vec!["slice(0,None)".to_string()];
+    for (filter, output) in [
+        // The items are strings, which have no property.
+        ("find: 'size', 2", ""),
+        ("has: 'size', 2", "false"),
+        ("find_index: 'size', 2", ""),
+        ("where: 'size', 2 | join", ""),
+        ("uniq: 'size' | join", "p0"),
+        ("compact: 'size' | join", ""),
+        ("sum: 'size'", "0"),
+        ("map: 'size' | join", "  "),
+        ("sort | join", "p0 p1 p2"),
+        ("sort_natural | join", "p0 p1 p2"),
+        ("reverse | join", "p2 p1 p0"),
+    ] {
+        let asked = with_products(3, &format!("{{{{ products | {filter} }}}}"));
+        assert_eq!(asked, (output.to_string(), everything.clone()), "{filter}");
+    }
+}
+
 #[test]
 fn a_collection_answers_contains_empty_and_default() {
     // Without a `contains` hook the items are searched, as Ruby's `Enumerable#include?` does.
