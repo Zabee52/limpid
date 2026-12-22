@@ -37,6 +37,9 @@ its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](do
   list in liquid-spec's `examples/liquid_ruby.rb`.
 - **`spec/known_failures.txt` only shrinks.** Remove a name in the commit that makes its spec pass
   (`scripts/known-failures --prune`). A spec that starts failing is a regression: fix it.
+  liquid-spec matches the list by name, and a few names belong to two specs
+  (`slice_negative_index` and `slice_out_of_bounds` among the failing ones). While one of such a
+  pair passes and the other fails, the gate fails either way, so make both pass in one change.
 - **One rule, one place.** How a value prints, compares, converts and iterates is decided in
   `value/`. How an error is worded and shown is decided in `error.rs`. A tag or filter that
   re-implements either is wrong even when its specs pass.
