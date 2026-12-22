@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use super::print::inspect_symbol;
 use super::{
-    Int, Value, compare_int_float, find_bytes, float_to_s, is_temporal, temporal_key_eq,
+    Encoding, Int, Value, compare_int_float, find_bytes, float_to_s, is_temporal, temporal_key_eq,
     temporal_key_hash, to_s,
 };
-use crate::error::{Error, comparison_failed, nesting_too_deep, unmatchable_string};
+use crate::error::{Error, ErrorKind, comparison_failed, nesting_too_deep, unmatchable_string};
 use crate::render::Context;
 
 /// How deep `==` and `<=>` follow nested arrays and hashes. Two collections that are not one
@@ -274,7 +274,7 @@ impl OrderOp {
 /// sides have it, which leaves out nil, booleans, arrays and (by Liquid's own rule) hashes:
 /// with one of those the answer is false, as it is with a host's object that has no order
 /// with the other side. Numbers, strings, times and dates all have the operator, and two of
-/// them without an order are an error: a number against a string, a time against a number.
+/// them without an order are an error: a number against a string, a number against a time.
 pub fn order(left: &Value, right: &Value, op: OrderOp, cx: &mut Context) -> Result<bool, Error> {
     let comparable = |value: &Value| {
         matches!(value, Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Object(_))
@@ -283,7 +283,15 @@ pub fn order(left: &Value, right: &Value, op: OrderOp, cx: &mut Context) -> Resu
         return Ok(false);
     }
     let drop = |value: &Value| matches!(value, Value::Object(_)) && !is_temporal(value);
-    match compare(left, right, cx)? {
+    // Liquid makes its own argument error of a Ruby one raised by the operator, where `==`
+    // lets it through as it is.
+    let ordering = compare(left, right, cx).map_err(|error| {
+        match (error.kind(), error.cause_class(), error.cause()) {
+            (ErrorKind::Internal, Some("ArgumentError"), Some(cause)) => Error::argument(cause),
+            _ => error,
+        }
+    })?;
+    match ordering {
         Some(ordering) => Ok(op.holds(ordering)),
         None if drop(left) || drop(right) => Ok(false),
         // A NaN compares false with everything, and raises nothing.
@@ -353,7 +361,8 @@ fn comparison_operand(value: &Value) -> String {
 }
 
 /// The `contains` operator. False unless both sides are truthy and the left is a string, an
-/// array, a hash, a range, or an object that answers `contains` or is a collection.
+/// array, a hash, a range, or an object that answers `contains` or is a collection. A range
+/// contains a number within it and, as ActiveSupport has it, a range within it.
 pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, Error> {
     if !truthy(left) || !truthy(right) {
         return Ok(false);
@@ -387,6 +396,29 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
             };
             Ok(match right {
                 Value::Int(n) => within(n),
+                // ActiveSupport's `Range#include?` takes a range: one that does not run
+                // backwards, starts within this one and does not end past it.
+                Value::Range(inner) => {
+                    let Some(last) = &inner.end else {
+                        return Err(Error::internal_with_class(
+                            "RangeError",
+                            "cannot get the last element of endless range",
+                        ));
+                    };
+                    let backwards =
+                        if inner.exclusive { inner.begin >= *last } else { inner.begin > *last };
+                    // What the inner range ends on, and whether that may be this one's end:
+                    // `1...10` holds `1..9` and not `1..10`, `1..10` holds `1...11`.
+                    let last = if inner.exclusive && !range.exclusive {
+                        last.sub(&Int::ONE).unwrap_or_else(|_| last.clone())
+                    } else {
+                        last.clone()
+                    };
+                    let ends_within = range.end.as_ref().is_none_or(|end| {
+                        if range.exclusive && !inner.exclusive { last < *end } else { last <= *end }
+                    });
+                    !backwards && within(&inner.begin) && ends_within
+                }
                 Value::Float(f) => Int::from_f64(f.floor()).is_some_and(|floor| {
                     let ceil = Int::from_f64(f.ceil()).unwrap_or_else(|| floor.clone());
                     floor >= range.begin
@@ -432,16 +464,21 @@ pub fn is_empty(value: &Value, cx: &mut Context) -> Result<bool, Error> {
 /// What `== blank` tests: nil, false, a string of only whitespace, an empty array or hash, or
 /// an object that says it is blank or, when it does not say, empty.
 ///
-/// The reference matches a string against `/\A\s*\z/`. Ruby's `\s` is ASCII's, so a
-/// no-break space is not blank, and a regular expression refuses a string that is not text in
-/// its encoding with an error no filter stands by to make Liquid's.
+/// The reference asks a string ActiveSupport's `blank?`, which matches it against
+/// `/\A[[:space:]]*\z/`: in UTF-8 that is Unicode's white space, so a no-break space and an
+/// ideographic space are blank, and in a string of bytes it is ASCII's. A regular expression
+/// refuses a string that is not text in its encoding with an error no filter stands by to make
+/// Liquid's.
 pub fn is_blank(value: &Value, cx: &mut Context) -> Result<bool, Error> {
     Ok(match value {
         Value::Nil | Value::Bool(false) => true,
         Value::Str(s) if !s.is_valid() => {
             return Err(unmatchable_string(s.encoding().name()));
         }
-        Value::Str(s) => s.as_bytes().iter().all(|&b| super::is_space_byte(b)),
+        Value::Str(s) => match (s.encoding(), s.as_str()) {
+            (Encoding::Utf8, Some(text)) => text.chars().all(super::is_space_char),
+            _ => s.as_bytes().iter().all(|&b| super::is_space_byte(b)),
+        },
         Value::Array(items) => items.is_empty(),
         Value::Hash(hash) => hash.is_empty(),
         Value::Object(host) => match host.is_blank(cx)? {
@@ -535,14 +572,21 @@ mod tests {
     }
 
     #[test]
-    fn blank_is_ascii_whitespace_and_refuses_what_is_not_text() {
+    fn blank_is_unicode_white_space_and_refuses_what_is_not_text() {
         let env = Environment::builder().build();
         let mut cx =
             Context::new(env, ParseOptions::default(), Value::Nil, RenderOptions::default());
         assert!(is_blank(&Value::str(" \t\r\n\u{b}\u{c}"), &mut cx).unwrap());
-        for space in ["\u{a0}", "\u{85}", "\u{2028}", "\u{3000}", " \0"] {
-            assert!(!is_blank(&Value::str(space), &mut cx).unwrap(), "{space:?}");
+        for space in ["\u{a0}", "\u{85}", "\u{2028}", "\u{3000}", " \u{1680}\u{200a}\u{205f}"] {
+            assert!(is_blank(&Value::str(space), &mut cx).unwrap(), "{space:?}");
         }
+        for other in [" \0", "\u{200b}", "\u{180e}", "\u{feff}", "\u{1c}"] {
+            assert!(!is_blank(&Value::str(other), &mut cx).unwrap(), "{other:?}");
+        }
+        // In a string of bytes only ASCII's white space is.
+        let bytes =
+            Value::Str(crate::Str::from_bytes("\u{a0}".as_bytes(), crate::Encoding::Binary));
+        assert!(!is_blank(&bytes, &mut cx).unwrap());
         let broken = Value::Str(crate::Str::from_bytes(*b" \xff", crate::Encoding::Utf8));
         let error = is_blank(&broken, &mut cx).unwrap_err();
         assert_eq!(error.cause_class(), Some("ArgumentError"));

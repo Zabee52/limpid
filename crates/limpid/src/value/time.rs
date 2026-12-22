@@ -25,7 +25,7 @@ use std::hash::{Hash as _, Hasher};
 use std::sync::Arc;
 
 use self::strftime::Moment;
-use super::{Encoding, Int, MathError, Object, Str, Value, compare_int_float};
+use super::{Encoding, Int, MathError, Object, Str, Value};
 use crate::error::Error;
 use crate::render::{Context, Timestamp};
 
@@ -529,15 +529,59 @@ impl Object for Time {
         Ok(self.print(true))
     }
 
-    /// Two times are equal when they are the same instant, whatever their zones.
-    fn equals(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
-        Ok(Some(rhs.downcast::<Time>().is_some_and(|other| self.instant() == other.instant())))
+    /// Ruby's `Time#==` is `<=>` giving zero: two times are equal when they are the same
+    /// instant, whatever their zones, and a time equals the date or the number that `<=>`
+    /// finds it level with.
+    fn equals(&self, rhs: &Value, cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(Some(self.compare(rhs, cx)? == Some(Ordering::Equal)))
     }
 
-    /// A time has an order among times only.
+    /// `Time#<=>` as ActiveSupport has it: among times by the instant, and against anything
+    /// else as the `DateTime` of the same instant, which has an order with a date, whose day
+    /// starts at midnight UTC, and with a number, read as an astronomical Julian day.
     fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
-        Ok(rhs.downcast::<Time>().map(|other| self.instant().cmp(&other.instant())))
+        if let Some(other) = rhs.downcast::<Time>() {
+            return Ok(Some(self.instant().cmp(&other.instant())));
+        }
+        if let Some(date) = rhs.downcast::<Date>() {
+            return Ok(Some(self.instant().cmp(&(&date.seconds(), 0, ""))));
+        }
+        compare_julian(julian_ticks(&self.seconds, self.nanos), rhs)
     }
+}
+
+/// How many of the units of [`julian_ticks`] a day has: twice its nanoseconds.
+const TICKS_PER_DAY: i64 = 2 * SECONDS_PER_DAY * 1_000_000_000;
+
+/// The astronomical Julian day of an instant, in half nanoseconds, of which it is a whole
+/// number. Those days count from noon, so the epoch is at 2440587.5.
+fn julian_ticks(seconds: &Int, nanos: u32) -> Option<Int> {
+    let nanos = seconds.mul(&Int::from(1_000_000_000)).ok()?.add(&Int::from(i64::from(nanos)));
+    let half_days_to_epoch = JULIAN_DAY_OF_EPOCH.saturating_mul(2).saturating_sub(1);
+    let epoch = Int::from(half_days_to_epoch).mul(&Int::from(TICKS_PER_DAY / 2)).ok()?;
+    nanos.ok()?.mul(&Int::from(2)).ok()?.add(&epoch).ok()
+}
+
+/// Ruby's `Date#<=>` against a number, which it reads as an astronomical Julian day:
+/// 2024-02-29 starts at 2460369.5. An integer is compared exactly. Against a float Ruby
+/// compares the nearest float to the day, so a time is level with every float within some
+/// forty microseconds of it, and it raises on a NaN, naming the class its own number has.
+fn compare_julian(ticks: Option<Int>, rhs: &Value) -> Result<Option<Ordering>, Error> {
+    let per_day = Int::from(TICKS_PER_DAY);
+    let Some(ticks) = ticks else { return Ok(None) };
+    Ok(match rhs {
+        Value::Int(n) => n.mul(&per_day).ok().map(|n| ticks.cmp(&n)),
+        Value::Float(f) => {
+            let Ok((days, rest)) = ticks.div_mod_floor(&per_day) else { return Ok(None) };
+            if f.is_nan() {
+                let class = if rest.is_zero() { "Integer" } else { "Rational" };
+                let message = format!("comparison of {class} with NaN failed");
+                return Err(Error::internal_with_class("ArgumentError", message));
+            }
+            (days.to_f64() + rest.to_f64() / TICKS_PER_DAY as f64).partial_cmp(f)
+        }
+        _ => None,
+    })
 }
 
 impl From<Time> for Value {
@@ -654,13 +698,9 @@ impl Object for Date {
         Ok(Str::from_bytes(self.print(), Encoding::UsAscii))
     }
 
-    /// Ruby's `Date#inspect`, with the Julian day number and the calendar of a date read from
-    /// YAML: `#<Date: 2001-02-03 ((2451944j,0s,0n),+0s,-Infj)>`.
+    /// `Date#inspect` as ActiveSupport has it: `Sat, 03 Feb 2001`.
     fn inspect(&self, _cx: &mut Context) -> Result<Str, Error> {
-        let julian = self.days.add(&Int::from(JULIAN_DAY_OF_EPOCH)).unwrap_or(Int::ZERO);
-        let mut text = b"#<Date: ".to_vec();
-        text.extend(self.print());
-        text.extend_from_slice(format!(" (({julian}j,0s,0n),+0s,-Infj)>").as_bytes());
+        let text = strftime::strftime(&self.moment(&self.seconds()), b"%a, %d %b %Y")?;
         Ok(Str::from_bytes(text, Encoding::UsAscii))
     }
 
@@ -669,21 +709,17 @@ impl Object for Date {
         Ok(Some(self.compare(rhs, cx)? == Some(Ordering::Equal)))
     }
 
-    /// Ruby's `Date#<=>`: a date has an order among dates, and against a number, which it
-    /// reads as an astronomical Julian day. Those count from noon, so the start of a day is
-    /// its Julian day number less one half: 2024-02-29 is 2460369.5.
+    /// Ruby's `Date#<=>`: a date has an order among dates, against a number, which it reads
+    /// as an astronomical Julian day, and, as ActiveSupport has it, against a time, as the
+    /// midnight UTC its day starts at.
     fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
-        let two = Int::from(2);
-        // Twice the astronomical Julian day, which is a whole number.
-        let doubled = || {
-            let julian = self.days.add(&Int::from(JULIAN_DAY_OF_EPOCH)).ok()?;
-            julian.mul(&two).ok()?.sub(&Int::ONE).ok()
-        };
-        Ok(match rhs {
-            Value::Int(n) => doubled().zip(n.mul(&two).ok()).map(|(day, n)| day.cmp(&n)),
-            Value::Float(f) => doubled().and_then(|day| compare_int_float(&day, f * 2.0)),
-            _ => rhs.downcast::<Date>().map(|other| self.days.cmp(&other.days)),
-        })
+        if let Some(other) = rhs.downcast::<Date>() {
+            return Ok(Some(self.days.cmp(&other.days)));
+        }
+        if let Some(time) = rhs.downcast::<Time>() {
+            return Ok(Some((&self.seconds(), 0, "").cmp(&time.instant())));
+        }
+        compare_julian(julian_ticks(&self.seconds(), 0), rhs)
     }
 }
 

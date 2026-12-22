@@ -14,6 +14,9 @@
 
 require "bundler/setup"
 require "liquid"
+# The reference is Ruby Liquid as liquid-spec's own adapter for it runs it, and that adapter
+# (examples/liquid_ruby.rb) loads ActiveSupport, which changes what Ruby answers.
+require "active_support/all"
 require "json"
 require "liquid/spec/cli/adapter_dsl"
 require "liquid/spec/json_rpc/adapter"

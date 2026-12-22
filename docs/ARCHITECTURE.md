@@ -169,9 +169,11 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `value.downcast::<Time>()`. They print, inspect and format as Ruby's do, and have no
   properties. Where Ruby tells them from a drop the engine does too, by rules that all live in
   `value/time.rs`: two equal times, or dates, are one hash key and one item to `uniq`; they are
-  `Comparable`, so `<` against another kind of value is an error where a drop makes the
-  condition false, and a date reads a number as an astronomical Julian day; errors name them
-  `Time` and `Date`; an array filter iterates a time as Ruby's `Time#to_a`; and under strict
+  `Comparable`, so `<` against a value they have no order with is an error where a drop makes
+  the condition false; as ActiveSupport has `<=>`, both read a number as an astronomical
+  Julian day and they have an order with each other, a date as the midnight UTC it starts
+  at, and `==` is that `<=>`, so a time equals the date or the number it is level with;
+  errors name them `Time` and `Date`; an array filter iterates a time as Ruby's `Time#to_a`; and under strict
   variables a property of one is an undefined variable, not a drop's undefined method.
   A host builds one with a plain constructor: `Time::utc(seconds, nanos)`,
   `Time::at(seconds, nanos, utc_offset)` and `.with_zone("KST")` for the name `%Z` prints,
@@ -179,8 +181,8 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   Inside, seconds and years are integers of any size, as in Ruby, and the calendar is the
   proleptic Gregorian one, computed here without a dependency. Ruby's `Date` is not: by
   default it follows the Julian calendar before 15 October 1582, so a host's date before that
-  day is another day here, and the calendar's start that `Date#inspect` ends with is always
-  printed as the proleptic one. `value::to_date` is Liquid's
+  day is another day here. A date nested in an array or a hash prints as ActiveSupport has
+  `Date#inspect`, `Sat, 03 Feb 2001`. `value::to_date` is Liquid's
   `Utils.to_date`: the `Temporal`, a `Time` or a `Date`, that the `date` filter formats, for a
   host's own filter to take the same values.
   `strftime` is a port of Ruby's `strftime.c`, and for a `Date` of the date gem's, which
@@ -207,7 +209,9 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   equal to itself in one step, as in Ruby, which asks whether two collections are one object
   before it reads them. Key equality and a filter's flattening follow nesting of any depth
   without recursion. `==` and `<=>` follow 256 levels, and two collections that are not one
-  object and differ only below that are the error `Nesting too deep`. `contains`,
+  object and differ only below that are the error `Nesting too deep`. A string is blank when
+  it is all white space, Unicode's in UTF-8 and ASCII's in bytes, and a range contains a
+  range within it: both are ActiveSupport's. `contains`,
   empty and blank ask an object too, so they take the context: a collection that is an object
   answers `contains` itself or is searched through `slice`, and `== empty`, `== blank` and
   `default` are what its `is_empty` and `is_blank` say.

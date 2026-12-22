@@ -5,6 +5,18 @@ limpid is a Liquid template engine in Rust. It must render the same bytes as Sho
 "Correct" is decided by [liquid-spec](https://github.com/Shopify/liquid-spec), run with the settings
 its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+That adapter (`examples/liquid_ruby.rb` in the gem) loads ActiveSupport, so the reference is
+Ruby Liquid with ActiveSupport loaded, which is how Shopify runs it, and `scripts/versus` loads
+it too. ActiveSupport changes what Ruby answers: `blank?` of a string goes by Unicode's white
+space, a range includes a range, a Time has an order with a number and with a Date,
+`Date#inspect` is `Mon, 01 Jan 2024`. The engine follows it in all of these. Two things
+ActiveSupport does are not followed, and a probe will show them:
+- A Time against a string. ActiveSupport parses the string as a `DateTime`, so
+  `{% if time > '2024-01-01' %}` answers where the engine raises `comparison of Time with
+  String failed`, as plain Ruby does.
+- `ActiveSupport::SafeBuffer`. A string marked `html_safe` escapes what is joined to it. The
+  engine has no such string, which is the one spec in `spec/known_failures.txt`.
+
 ## The loop
 
 1. `scripts/known-failures` prints the score. `spec/known_failures.txt` is the queue of work.

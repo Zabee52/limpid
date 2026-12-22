@@ -89,30 +89,39 @@ fn times_compare_by_the_instant_and_dates_by_the_day() {
     assert_eq!(show("{% if in_seoul > in_new_york %}later{% endif %}"), "later");
     assert_eq!(show("{% if created_at != in_seoul %}differs{% endif %}"), "differs");
     assert_eq!(show("{% if day == day %}a day{% endif %}"), "a day");
-    // A date is not the midnight it starts with, and a time is not its text.
-    assert_eq!(show("{% if day == midnight %}same{% else %}other{% endif %}"), "other");
+    // A date is level with the midnight UTC it starts with, and a time is not its text.
+    assert_eq!(show("{% if day == midnight %}same{% else %}other{% endif %}"), "same");
+    assert_eq!(show("{% if midnight == day %}same{% else %}other{% endif %}"), "same");
+    assert_eq!(show("{% if day == tea %}same{% else %}other{% endif %}"), "other");
     let text = "{% if created_at == '2024-01-01 00:01:58 UTC' %}same{% else %}other{% endif %}";
     assert_eq!(show(text), "other");
 }
 
 /// Ruby's Time and Date are `Comparable`: against a value they have no order with they raise,
-/// where a drop answers false. A date reads a number as an astronomical Julian day.
+/// where a drop answers false. Both read a number as an astronomical Julian day, and they
+/// have an order with each other, as ActiveSupport has `<=>`. A number has none with them.
 #[test]
 fn a_time_ordered_against_another_kind_of_value_is_an_error() {
     let show = |source: &str| render(source, times(), RenderOptions::default());
     let failed = |left: &str, right: &str| {
         format!("Liquid error (line 1): comparison of {left} with {right} failed")
     };
-    assert_eq!(show("{% if created_at < 5 %}y{% endif %}"), failed("Time", "5"));
     assert_eq!(show("{% if 5 < created_at %}y{% endif %}"), failed("Integer", "Time"));
     assert_eq!(show("{% if created_at > 'a' %}y{% endif %}"), failed("Time", "String"));
-    assert_eq!(show("{% if created_at >= 1.5 %}y{% endif %}"), failed("Time", "1.5"));
-    assert_eq!(show("{% if created_at < day %}y{% endif %}"), failed("Time", "Date"));
-    assert_eq!(show("{% if day < created_at %}y{% endif %}"), failed("Date", "Time"));
     assert_eq!(show("{% if day > 'a' %}y{% endif %}"), failed("Date", "String"));
     assert_eq!(show("{% if 5 < day %}y{% endif %}"), failed("Integer", "Date"));
     // Nil has no `<` at all, so nothing is compared.
     assert_eq!(show("{% if created_at > nope %}y{% else %}n{% endif %}"), "n");
+
+    // 2024-01-01 00:01:58 UTC is a little past the astronomical Julian day 2460310.5.
+    assert_eq!(show("{% if created_at < 5 %}y{% else %}n{% endif %}"), "n");
+    assert_eq!(show("{% if created_at >= 1.5 %}y{% else %}n{% endif %}"), "y");
+    assert_eq!(show("{% if created_at > 2460310.5 %}y{% else %}n{% endif %}"), "y");
+    assert_eq!(show("{% if created_at < 2460311 %}y{% else %}n{% endif %}"), "y");
+    assert_eq!(show("{% if created_at < day %}y{% else %}n{% endif %}"), "n");
+    assert_eq!(show("{% if day < created_at %}y{% else %}n{% endif %}"), "y");
+    assert_eq!(show("{% if midnight == 2451943.5 %}y{% else %}n{% endif %}"), "y");
+    assert_eq!(show("{% if 2451943.5 == midnight %}y{% else %}n{% endif %}"), "y");
 
     // 2001-02-03 starts at the astronomical Julian day 2451943.5.
     assert_eq!(show("{% if day > 5 %}later{% endif %}"), "later");

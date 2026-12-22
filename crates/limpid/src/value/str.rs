@@ -315,6 +315,25 @@ pub fn is_space_byte(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | b' ')
 }
 
+/// Ruby's `[[:space:]]` in a regular expression over Unicode text: the characters with the
+/// White_Space property. A zero-width space is not one of them.
+pub fn is_space_char(c: char) -> bool {
+    matches!(
+        c,
+        '\t'..='\r'
+            | ' '
+            | '\u{85}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+    )
+}
+
 pub fn lstrip(bytes: &[u8]) -> &[u8] {
     let start = bytes.iter().position(|&b| !is_strip_byte(b)).unwrap_or(bytes.len());
     bytes.get(start..).unwrap_or_default()
