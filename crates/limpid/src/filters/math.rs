@@ -3,8 +3,9 @@
 //!
 //! Every number comes from `value::to_number` and every result from `value::Number`: integers
 //! stay integers of any size, and anything with a float or a decimal string is computed as
-//! Ruby's BigDecimal computes it and becomes a float again. The filters only say which
-//! operation it is and in what order the reference converts its operands.
+//! Ruby's BigDecimal computes it and becomes a float again. Only an object that answers
+//! `to_number` with a float computes as Ruby's Float. The filters only say which operation it
+//! is and in what order the reference converts its operands.
 
 use std::cmp::Ordering;
 
@@ -71,17 +72,28 @@ fn whole(
 fn round(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     let number = value::to_number(&input, cx)?;
     let places = match args.first() {
-        Some(places) => c_int(&value::to_number(places, cx)?.truncate()?)?,
+        Some(places) => c_int(&value::to_number(places, cx)?)?,
         None => 0,
     };
     Ok(Value::from(number.round(places)?))
 }
 
-/// Ruby's conversion of an integer to a C `int`, which is what its `round` takes. The failure
-/// is Ruby's `RangeError`, not a Liquid error.
-fn c_int(places: &Int) -> Result<i32, Error> {
-    let Some(long) = places.as_i64() else {
-        return Err(range_error("bignum too big to convert into 'long'".to_string()));
+/// Ruby's conversion of a number to a C `int`, which is what its `round` takes: the integer
+/// part, when an `int` holds it. The failure is Ruby's `RangeError`, not a Liquid error. Only
+/// a BigDecimal that is NaN or an infinity fails as those do everywhere else.
+fn c_int(places: &Number) -> Result<i32, Error> {
+    // A `long` holds every float from -2^63 up to, but not including, 2^63.
+    const LONG_LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    let long = match places {
+        // The machine cuts a Float, so one no `long` holds is refused as a float.
+        Number::Float(f) if (-LONG_LIMIT..LONG_LIMIT).contains(f) => f.trunc() as i64,
+        Number::Float(f) => {
+            return Err(range_error(format!("float {} out of range of integer", general(*f))));
+        }
+        other => other
+            .truncate()?
+            .as_i64()
+            .ok_or_else(|| range_error("bignum too big to convert into 'long'".to_string()))?,
     };
     i32::try_from(long).map_err(|_| {
         let side = if long < 0 { "small" } else { "big" };
@@ -91,6 +103,26 @@ fn c_int(places: &Int) -> Result<i32, Error> {
 
 fn range_error(message: String) -> Error {
     Error::internal_with_class("RangeError", message)
+}
+
+/// C's `%.10g` as Ruby prints it, for a float no `long` holds. Such a float always takes the
+/// exponent form: up to ten digits without the zeros at their end, a sign on the exponent
+/// and two digits in it at least.
+fn general(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".to_string();
+    }
+    if f.is_infinite() {
+        return if f < 0.0 { "-Inf" } else { "Inf" }.to_string();
+    }
+    let scientific = format!("{f:.9e}");
+    let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    let (sign, exponent) = match exponent.strip_prefix('-') {
+        Some(exponent) => ('-', exponent),
+        None => ('+', exponent),
+    };
+    format!("{digits}e{sign}{exponent:0>2}")
 }
 
 /// `at_least` and `at_most`: the argument when it lies on the `beyond` side of the input, and
@@ -232,5 +264,28 @@ mod tests {
             "bignum too big to convert into 'long'"
         );
         assert_eq!(render("{{ 1.5 | round: 2147483648 }}"), "Liquid error: internal");
+    }
+
+    /// Places that are a Float, as an object's `to_number` may be, are cut by the machine,
+    /// and a float no `long` holds is named the way Ruby's `%.10g` prints it.
+    #[test]
+    fn places_that_are_a_float_are_cut_or_named() {
+        let places = |float: f64| super::c_int(&super::Number::Float(float));
+        assert_eq!(places(2.9).unwrap(), 2);
+        assert_eq!(places(-0.9).unwrap(), 0);
+        assert_eq!(places(2_147_483_647.5).unwrap(), i32::MAX);
+        let failure = |float: f64| {
+            let error = places(float).unwrap_err();
+            assert_eq!(error.cause_class(), Some("RangeError"), "{float}");
+            error.cause().unwrap_or_default().to_string()
+        };
+        assert_eq!(failure(2_147_483_648.5), "integer 2147483648 too big to convert to 'int'");
+        assert_eq!(failure(1e18), "integer 1000000000000000000 too big to convert to 'int'");
+        assert_eq!(failure(1e20), "float 1e+20 out of range of integer");
+        assert_eq!(failure(-9.3e18), "float -9.3e+18 out of range of integer");
+        assert_eq!(failure(f64::MAX), "float 1.797693135e+308 out of range of integer");
+        assert_eq!(failure(f64::NAN), "float NaN out of range of integer");
+        assert_eq!(failure(f64::INFINITY), "float Inf out of range of integer");
+        assert_eq!(failure(f64::NEG_INFINITY), "float -Inf out of range of integer");
     }
 }

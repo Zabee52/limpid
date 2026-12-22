@@ -220,6 +220,15 @@ impl From<MathError> for Error {
                     NonFinite::NegativeInfinity => "Computation results in '-Infinity'",
                 },
             ),
+            MathError::FloatNotFinite(number) => Error::new(
+                ErrorKind::FloatDomain,
+                // The wording of Ruby's Float, which is the name alone.
+                match number {
+                    NonFinite::NaN => "NaN",
+                    NonFinite::Infinity => "Infinity",
+                    NonFinite::NegativeInfinity => "-Infinity",
+                },
+            ),
         }
     }
 }

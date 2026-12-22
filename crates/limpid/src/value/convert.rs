@@ -59,7 +59,9 @@ pub fn to_number(value: &Value, cx: &mut Context) -> Result<Number, Error> {
         },
         Value::Object(object) => match object.to_number(cx)? {
             Some(Value::Int(n)) => Number::Int(n),
-            Some(Value::Float(f)) => Number::from_f64(f),
+            // Liquid takes the object's number as it is: a float stays a Float here, where a
+            // float in the template's own data became a BigDecimal above.
+            Some(Value::Float(f)) => Number::Float(f),
             _ => Number::Int(Int::ZERO),
         },
         _ => Number::Int(Int::ZERO),

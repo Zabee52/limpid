@@ -21,6 +21,8 @@ pub enum MathError {
     TooLarge,
     /// An integer was asked of NaN or an infinity, which have none.
     NotFinite(NonFinite),
+    /// The same, asked of Ruby's Float, which words the refusal differently.
+    FloatNotFinite(NonFinite),
 }
 
 /// Arithmetic on magnitudes: limbs in base 10^9, least significant first.
@@ -440,6 +442,23 @@ impl Int {
         Ok(power)
     }
 
+    /// The bits the magnitude takes, none for zero.
+    fn bit_length(&self) -> usize {
+        match &self.0 {
+            Repr::Small(n) => {
+                let unused = n.unsigned_abs().leading_zeros();
+                usize::try_from(u64::BITS.saturating_sub(unused)).unwrap_or(0)
+            }
+            Repr::Big(b) => mag_bits(&b.mag),
+        }
+    }
+
+    /// The integer times `2^bits`, or divided by `2^-bits` and cut toward negative infinity.
+    fn shifted(&self, bits: i64) -> Result<Int, MathError> {
+        let by = usize::try_from(bits.unsigned_abs()).unwrap_or(usize::MAX);
+        if bits < 0 { self.shift_right(by) } else { self.shift_left(by) }
+    }
+
     /// More bits than the magnitude has: four for each decimal digit.
     fn bit_bound(&self) -> usize {
         usize::try_from(self.digits()).unwrap_or(usize::MAX).saturating_mul(4)
@@ -619,13 +638,26 @@ impl Decimal {
     /// The decimal a float prints as, which is how Ruby's `BigDecimal(float.to_s)` reads it.
     /// `None` for NaN and the infinities.
     pub fn from_f64(f: f64) -> Option<Decimal> {
+        Decimal::printed(f, usize::MAX)
+    }
+
+    /// The decimal a Float becomes when Ruby computes it with a BigDecimal: the digits it
+    /// prints, of which BigDecimal keeps sixteen and drops the seventeenth unrounded.
+    /// `None` for NaN and the infinities.
+    fn from_float_operand(f: f64) -> Option<Decimal> {
+        Decimal::printed(f, 16)
+    }
+
+    /// The first `most_digits` of the digits `f` prints as.
+    fn printed(f: f64, most_digits: usize) -> Option<Decimal> {
         if !f.is_finite() {
             return None;
         }
         if f == 0.0 {
             return Some(Decimal::zero(f.is_sign_negative()));
         }
-        let (digits, exponent) = float_digits(f);
+        let (mut digits, exponent) = float_digits(f);
+        digits.truncate(most_digits);
         let magnitude = Int::parse(&digits)?;
         let mantissa = if f < 0.0 { magnitude.neg() } else { magnitude };
         // The digits after the first are a fraction of that many places.
@@ -641,6 +673,24 @@ impl Decimal {
 
     pub fn from_int(n: &Int) -> Decimal {
         Decimal::new(n.clone(), 0)
+    }
+
+    /// `n * 2^power`, which is exact: a half is five tenths, so each halving is one more
+    /// decimal place.
+    fn binary(n: &Int, power: i64) -> Result<Decimal, MathError> {
+        if power >= 0 {
+            return Ok(Decimal::new(n.shifted(power)?, 0));
+        }
+        let places = u32::try_from(power.unsigned_abs()).map_err(|_| MathError::TooLarge)?;
+        let fives = Int::pow10(places)?.shifted(power)?;
+        Ok(Decimal::new(n.mul(&fives)?, places))
+    }
+
+    /// The value a finite float has, to its last binary place.
+    fn exact(f: f64) -> Result<Decimal, MathError> {
+        let (mantissa, exponent) = float_parts(f);
+        let magnitude = Int::from(mantissa);
+        Decimal::binary(&if f < 0.0 { magnitude.neg() } else { magnitude }, i64::from(exponent))
     }
 
     /// The nearest float, as Ruby's `BigDecimal#to_f` gives it: an infinity for a number too
@@ -795,6 +845,11 @@ impl NonFinite {
         if negative { NonFinite::NegativeInfinity } else { NonFinite::Infinity }
     }
 
+    /// Which of the three a float that is not finite is.
+    fn of(f: f64) -> NonFinite {
+        if f.is_nan() { NonFinite::NaN } else { NonFinite::infinity(f < 0.0) }
+    }
+
     fn is_negative(self) -> bool {
         self == NonFinite::NegativeInfinity
     }
@@ -816,23 +871,28 @@ impl NonFinite {
     }
 }
 
-/// What a math filter computes with: Ruby's Integer, or Ruby's BigDecimal, which is a decimal,
-/// an infinity or NaN. Two integers compute as integers, and anything else as BigDecimals.
+/// What a math filter computes with: Ruby's Integer, Ruby's BigDecimal, which is a decimal, an
+/// infinity or NaN, or Ruby's Float.
+///
+/// Liquid makes a BigDecimal of every float it is handed, so a `Float` is here only when an
+/// object's `to_number` answered with one. Two integers compute as integers. A Float computes
+/// as a Float with an integer or with another Float. Anything else computes as BigDecimals.
 #[derive(Clone, Debug)]
 pub enum Number {
     Int(Int),
     Decimal(Decimal),
     NonFinite(NonFinite),
+    Float(f64),
 }
 
 use NonFinite::NaN;
 
 impl Number {
+    /// The BigDecimal Liquid makes of a float.
     pub fn from_f64(f: f64) -> Number {
         match Decimal::from_f64(f) {
             Some(decimal) => Number::Decimal(decimal),
-            None if f.is_nan() => Number::NonFinite(NaN),
-            None => Number::NonFinite(NonFinite::infinity(f < 0.0)),
+            None => Number::NonFinite(NonFinite::of(f)),
         }
     }
 
@@ -841,6 +901,7 @@ impl Number {
             Number::Int(n) => n.to_f64(),
             Number::Decimal(d) => d.to_f64(),
             Number::NonFinite(n) => n.to_f64(),
+            Number::Float(f) => *f,
         }
     }
 
@@ -854,12 +915,27 @@ impl Number {
             Number::Int(n) => Ok(Decimal::from_int(n)),
             Number::Decimal(d) => Ok(d.clone()),
             Number::NonFinite(n) => Err(*n),
+            Number::Float(f) => Decimal::from_float_operand(*f).ok_or(NonFinite::of(*f)),
+        }
+    }
+
+    /// Both sides as Floats, when that is how Ruby computes them: one is a Float, and the
+    /// other is a Float or an integer, which becomes the nearest Float or an infinity.
+    fn floats(&self, rhs: &Number) -> Option<(f64, f64)> {
+        match (self, rhs) {
+            (Number::Float(a), Number::Float(b)) => Some((*a, *b)),
+            (Number::Float(a), Number::Int(b)) => Some((*a, b.to_f64())),
+            (Number::Int(a), Number::Float(b)) => Some((a.to_f64(), *b)),
+            _ => None,
         }
     }
 
     pub fn add(&self, rhs: &Number) -> Result<Number, MathError> {
         if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
             return a.add(b).map(Number::Int);
+        }
+        if let Some((a, b)) = self.floats(rhs) {
+            return Ok(Number::Float(a + b));
         }
         Number::sum(self.big(), rhs.big())
     }
@@ -869,6 +945,9 @@ impl Number {
     pub fn sub(&self, rhs: &Number) -> Result<Number, MathError> {
         if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
             return a.sub(b).map(Number::Int);
+        }
+        if let Some((a, b)) = self.floats(rhs) {
+            return Ok(Number::Float(a - b));
         }
         let negated = match rhs.big() {
             Ok(decimal) => Ok(decimal.neg()),
@@ -894,6 +973,9 @@ impl Number {
         if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
             return a.mul(b).map(Number::Int);
         }
+        if let Some((a, b)) = self.floats(rhs) {
+            return Ok(Number::Float(a * b));
+        }
         Ok(match (self.big(), rhs.big()) {
             (Ok(a), Ok(b)) => Number::Decimal(a.mul(&b)?),
             (Err(NaN), _) | (_, Err(NaN)) => Number::NonFinite(NaN),
@@ -904,11 +986,14 @@ impl Number {
     }
 
     /// Two integers divide as integers, rounding toward negative infinity, and only there does
-    /// a zero divisor fail. A BigDecimal divided by zero is an infinity, or NaN when it is
-    /// zero itself.
+    /// a zero divisor fail. A BigDecimal or a Float divided by zero is an infinity, or NaN when
+    /// it is zero itself.
     pub fn div(&self, rhs: &Number) -> Result<Number, MathError> {
         if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
             return a.div_mod_floor(b).map(|(quotient, _)| Number::Int(quotient));
+        }
+        if let Some((a, b)) = self.floats(rhs) {
+            return Ok(Number::Float(a / b));
         }
         Ok(match (self.big(), rhs.big()) {
             (Err(NaN), _) | (_, Err(NaN)) | (Err(_), Err(_)) => Number::NonFinite(NaN),
@@ -920,11 +1005,15 @@ impl Number {
         })
     }
 
-    /// The remainder with the sign of the divisor. A zero divisor fails for BigDecimals too,
-    /// unlike in [`Number::div`], though not before NaN has had its say.
+    /// The remainder with the sign of the divisor. A zero divisor fails for BigDecimals and
+    /// Floats too, unlike in [`Number::div`]. Between BigDecimals NaN has its say first, and
+    /// between Floats only a divisor that is NaN does.
     pub fn modulo(&self, rhs: &Number) -> Result<Number, MathError> {
         if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
             return a.div_mod_floor(b).map(|(_, remainder)| Number::Int(remainder));
+        }
+        if let Some((a, b)) = self.floats(rhs) {
+            return float_modulo(a, b).map(Number::Float);
         }
         Ok(match (self.big(), rhs.big()) {
             (Err(NaN), _) | (_, Err(NaN)) | (Err(_), Err(_)) => Number::NonFinite(NaN),
@@ -946,13 +1035,20 @@ impl Number {
             Number::Decimal(d) => Number::Decimal(d.abs()),
             Number::NonFinite(NaN) => Number::NonFinite(NaN),
             Number::NonFinite(_) => Number::NonFinite(NonFinite::Infinity),
+            Number::Float(f) => Number::Float(f.abs()),
         }
     }
 
-    /// `None` when one side is NaN.
+    /// `None` when one side is NaN. A Float and an integer compare by their exact values.
     pub fn compare(&self, rhs: &Number) -> Option<Ordering> {
-        if let (Number::Int(a), Number::Int(b)) = (self, rhs) {
-            return Some(a.cmp(b));
+        match (self, rhs) {
+            (Number::Int(a), Number::Int(b)) => return Some(a.cmp(b)),
+            (Number::Float(a), Number::Float(b)) => return a.partial_cmp(b),
+            (Number::Int(a), Number::Float(b)) => return compare_int_float(a, *b),
+            (Number::Float(a), Number::Int(b)) => {
+                return compare_int_float(b, *a).map(Ordering::reverse);
+            }
+            _ => {}
         }
         match (self.big(), rhs.big()) {
             (Err(NaN), _) | (_, Err(NaN)) => None,
@@ -973,6 +1069,7 @@ impl Number {
             Number::Int(n) => Ok(n.clone()),
             Number::Decimal(d) => d.floor(),
             Number::NonFinite(n) => Err(MathError::NotFinite(*n)),
+            Number::Float(f) => whole_float(f.floor()),
         }
     }
 
@@ -981,6 +1078,7 @@ impl Number {
             Number::Int(n) => Ok(n.clone()),
             Number::Decimal(d) => d.ceil(),
             Number::NonFinite(n) => Err(MathError::NotFinite(*n)),
+            Number::Float(f) => whole_float(f.ceil()),
         }
     }
 
@@ -990,14 +1088,16 @@ impl Number {
             Number::Int(n) => Ok(n.clone()),
             Number::Decimal(d) => d.truncate(),
             Number::NonFinite(n) => Err(MathError::NotFinite(*n)),
+            Number::Float(f) => whole_float(*f),
         }
     }
 
     /// Ruby's `round(places)`, half away from zero. An integer stays an integer. A BigDecimal
-    /// stays one from one place up, and below that becomes the integer it rounds to, which
-    /// NaN and the infinities do not have.
+    /// or a Float stays one from one place up, and below that becomes the integer it rounds
+    /// to, which NaN and the infinities do not have.
     pub fn round(&self, places: i32) -> Result<Number, MathError> {
         match self {
+            Number::Float(f) => round_float(*f, places),
             Number::Int(n) if places >= 0 => Ok(Number::Int(n.clone())),
             Number::Int(n) => Decimal::from_int(n).round(places)?.floor().map(Number::Int),
             Number::Decimal(d) if places >= 1 => d.round(places).map(Number::Decimal),
@@ -1010,6 +1110,152 @@ impl Number {
 
 fn infinity(negative: bool) -> Number {
     Number::NonFinite(NonFinite::infinity(negative))
+}
+
+/// The integer a Float without a fraction is. Ruby refuses NaN and the infinities by name.
+fn whole_float(f: f64) -> Result<Int, MathError> {
+    Int::from_f64(f).ok_or(MathError::FloatNotFinite(NonFinite::of(f)))
+}
+
+/// Ruby's `Float#%`: the remainder with the sign of the divisor.
+fn float_modulo(x: f64, y: f64) -> Result<f64, MathError> {
+    if y.is_nan() {
+        return Ok(y);
+    }
+    if y == 0.0 {
+        return Err(MathError::DividedByZero);
+    }
+    let remainder = if x == 0.0 || (y.is_infinite() && x.is_finite()) { x } else { x % y };
+    Ok(if y * remainder < 0.0 { remainder + y } else { remainder })
+}
+
+/// Ruby's `Float#round(places)`. Below one place it is the integer the float rounds to. From
+/// one place up it stays a Float, and Ruby computes it in floats: the float times `10^places`
+/// is rounded and divided back, and where that product fell on the wrong side of a half it is
+/// moved over, which is why `2.675 | round: 2` is 2.68 though no float is exactly 2.675.
+fn round_float(f: f64, places: i32) -> Result<Number, MathError> {
+    if f == 0.0 {
+        return Ok(if places > 0 { Number::Float(f) } else { Number::Int(Int::ZERO) });
+    }
+    if places < 0 {
+        // What stands after the point is cut off first, so it never tips a half.
+        return Number::Int(whole_float(f)?).round(places);
+    }
+    if places == 0 {
+        return whole_float(f.round()).map(Number::Int);
+    }
+    if !f.is_finite() {
+        return Ok(Number::Float(f));
+    }
+    // Ruby brackets the decimal exponent by a third and a quarter of the binary one. Past the
+    // upper bracket every place asked for is already there, and before the lower one none is.
+    let exponent = binary_exponent(f);
+    let (upper, lower) = if exponent > 0 {
+        (exponent / 4, (exponent / 3).saturating_add(1))
+    } else {
+        ((exponent / 3).saturating_sub(1), exponent / 4)
+    };
+    if places >= 17i32.saturating_sub(upper) {
+        return Ok(Number::Float(f));
+    }
+    if places < lower.saturating_neg() {
+        return Ok(Number::Float(0.0));
+    }
+    if places > 14 {
+        // `10^places` is no longer sure to be an exact float, and Ruby rounds a fraction.
+        return round_float_exactly(f, places).map(Number::Float);
+    }
+    let scale = 10f64.powi(places);
+    let mut scaled = (f * scale).round();
+    if f > 0.0 && (scaled + 0.5) / scale <= f {
+        scaled += 1.0;
+    }
+    if f < 0.0 && (scaled - 0.5) / scale >= f {
+        scaled -= 1.0;
+    }
+    Ok(Number::Float(scaled / scale))
+}
+
+/// `Float#round` past fourteen places: the float's exact value is rounded half away from
+/// zero, and the fraction that leaves is divided out the way Ruby's `Rational#to_f` divides.
+fn round_float_exactly(f: f64, places: i32) -> Result<f64, MathError> {
+    let rounded = Decimal::exact(f)?.round(places)?;
+    if rounded.is_zero() {
+        return Ok(0.0);
+    }
+    // The fraction in lowest terms: the denominator is a power of ten, so only twos and
+    // fives can be taken out of it.
+    let mut numerator = rounded.mantissa.abs();
+    let mut left = [rounded.scale, rounded.scale];
+    for (factor, left) in [2i64, 5].into_iter().zip(left.iter_mut()) {
+        let factor = Int::from(factor);
+        while *left > 0 {
+            let (quotient, remainder) = numerator.div_mod_floor(&factor)?;
+            if !remainder.is_zero() {
+                break;
+            }
+            numerator = quotient;
+            *left = left.saturating_sub(1);
+        }
+    }
+    let [twos, fives] = left;
+    let twos = usize::try_from(twos).map_err(|_| MathError::TooLarge)?;
+    let fives = Int::pow10(fives)?.shifted(i64::from(fives).saturating_neg())?;
+    let quotient = fraction_to_f64(&numerator, &fives.shift_left(twos)?)?;
+    Ok(if f < 0.0 { -quotient } else { quotient })
+}
+
+/// Ruby's `Rational#to_f` for two positive integers without a common factor. It is not always
+/// the nearest float. Two integers that are machine words become floats and divide as floats,
+/// and larger ones divide as integers after the divisor is cut to its leading 64 bits and the
+/// dividend brought up to 128.
+fn fraction_to_f64(numerator: &Int, denominator: &Int) -> Result<f64, MathError> {
+    // Ruby's machine-word integer has 62 bits, and a float holds every integer of 53.
+    const WORD: i64 = 0x4000_0000_0000_0000;
+    const EXACT: i64 = 0x0020_0000_0000_0000;
+    let word = |n: &Int| n.as_i64().filter(|&n| n < WORD);
+    match (word(numerator), word(denominator)) {
+        (Some(x), Some(y)) if y < EXACT => return Ok(x as f64 / y as f64),
+        (None, Some(y)) if numerator.to_f64().is_finite() => {
+            return Ok(numerator.to_f64() / y as f64);
+        }
+        _ => {}
+    }
+    let bits = |n: &Int| i64::try_from(n.bit_length()).unwrap_or(i64::MAX);
+    let divisor_shift = 64i64.saturating_sub(bits(denominator));
+    // A dividend of up to 192 bits is left as it is, and a longer one is cut to 192.
+    let dividend_shift = match 128i64.saturating_sub(bits(numerator)) {
+        short if short >= 0 => short,
+        long if long >= -64 => 0,
+        long => long.saturating_add(64),
+    };
+    let (quotient, _) =
+        numerator.shifted(dividend_shift)?.div_mod_floor(&denominator.shifted(divisor_shift)?)?;
+    // The quotient becomes a float, and only then is it scaled back.
+    let nearest = Int::from_f64(quotient.to_f64()).ok_or(MathError::TooLarge)?;
+    Ok(Decimal::binary(&nearest, divisor_shift.saturating_sub(dividend_shift))?.to_f64())
+}
+
+const FRACTION: u64 = 0x000f_ffff_ffff_ffff;
+const HIDDEN_BIT: u64 = 0x0010_0000_0000_0000;
+
+/// A finite float as `mantissa * 2^exponent`, without its sign.
+fn float_parts(f: f64) -> (u64, i32) {
+    let bits = f.to_bits();
+    let biased = i32::try_from(bits.wrapping_shr(52) & 0x7ff).unwrap_or(0);
+    // A subnormal has no hidden bit.
+    match biased {
+        0 => (bits & FRACTION, -1074),
+        _ => ((bits & FRACTION) | HIDDEN_BIT, biased.saturating_sub(1075)),
+    }
+}
+
+/// The exponent C's `frexp` gives a float that is finite and not zero: the float is a
+/// fraction of at least a half and less than one, times two to this power.
+fn binary_exponent(f: f64) -> i32 {
+    let (mantissa, exponent) = float_parts(f);
+    let length = i32::try_from(u64::BITS.saturating_sub(mantissa.leading_zeros())).unwrap_or(0);
+    exponent.saturating_add(length)
 }
 
 impl From<Number> for super::Value {
@@ -1041,15 +1287,7 @@ pub fn float_digits(f: f64) -> (String, i32) {
 /// The digits Ruby prints when `f` lies exactly halfway between two numbers of as many digits
 /// as `shortest` that both read back as `f`. `None` when there is no such tie.
 fn even_of_a_tie(f: f64, shortest: &str) -> Option<String> {
-    const FRACTION: u64 = 0x000f_ffff_ffff_ffff;
-    const HIDDEN_BIT: u64 = 0x0010_0000_0000_0000;
-    let bits = f.to_bits();
-    let biased = i32::try_from(bits.wrapping_shr(52) & 0x7ff).ok()?;
-    // The float is `mantissa * 2^exponent`, and a subnormal has no hidden bit.
-    let (mantissa, exponent) = match biased {
-        0 => (bits & FRACTION, -1074),
-        _ => ((bits & FRACTION) | HIDDEN_BIT, biased.checked_sub(1075)?),
-    };
+    let (mantissa, exponent) = float_parts(f);
     let shift = mantissa.trailing_zeros();
     let odd = mantissa.checked_shr(shift)?;
     // An odd number over `2^halvings` has exactly `halvings` decimal places and ends in 5. An
@@ -1214,6 +1452,106 @@ mod tests {
         assert_eq!(shown(inf().round(2)), "Infinity");
         assert_eq!(inf().round(0).unwrap_err(), MathError::NotFinite(NonFinite::Infinity));
         assert_eq!(shown(Ok(Number::from_f64(f64::NEG_INFINITY).abs())), "Infinity");
+    }
+
+    /// What Ruby computes when one side is a Float, as an object's `to_number` may be.
+    #[test]
+    fn a_float_computes_as_rubys_float_does() {
+        let float = Number::Float;
+        let big = |digits: &str| Number::Int(int(digits));
+        // With an integer or another Float the arithmetic is the machine's.
+        assert_eq!(shown(float(4.6).add(&whole(-3))), "1.5999999999999996");
+        assert_eq!(shown(whole(3).mul(&float(0.1))), "0.30000000000000004");
+        assert_eq!(shown(whole(3).sub(&float(4.6))), "-1.5999999999999996");
+        assert_eq!(shown(float(4.6).div(&whole(3))), "1.5333333333333332");
+        assert_eq!(shown(float(0.1).add(&float(0.2))), "0.30000000000000004");
+        assert_eq!(shown(big("9007199254740993").add(&float(0.0))), "9.007199254740992e+15");
+        let huge = Number::Int(Int::pow10(400).unwrap());
+        assert_eq!(shown(huge.mul(&float(0.0))), "NaN");
+        assert_eq!(shown(float(0.5).sub(&huge)), "-Infinity");
+        // With a BigDecimal it becomes one, of the first sixteen digits it prints.
+        assert_eq!(shown(float(0.30000000000000004).sub(&decimal("0.1"))), "0.2");
+        assert_eq!(
+            shown(float(1.7976931348623157e308).add(&decimal("0.1"))),
+            "1.797693134862315e+308"
+        );
+        assert_eq!(shown(decimal("0.5").mul(&float(0.12345678901234565))), "0.0617283945061728");
+        assert_eq!(shown(decimal("1.0").div(&float(0.0))), "Infinity");
+        assert_eq!(float(0.0).modulo(&decimal("0.0")).unwrap_err(), MathError::DividedByZero);
+        assert_eq!(float(0.30000000000000004).compare(&decimal("0.3")), Some(Ordering::Equal));
+        // Division by zero is an infinity, and only the remainder refuses it.
+        assert_eq!(shown(float(4.6).div(&whole(0))), "Infinity");
+        assert_eq!(shown(float(-4.6).div(&whole(0))), "-Infinity");
+        assert_eq!(shown(float(0.0).div(&whole(0))), "NaN");
+        assert_eq!(float(4.6).modulo(&whole(0)).unwrap_err(), MathError::DividedByZero);
+        assert_eq!(float(f64::NAN).modulo(&whole(0)).unwrap_err(), MathError::DividedByZero);
+        assert_eq!(whole(5).modulo(&float(0.0)).unwrap_err(), MathError::DividedByZero);
+        assert_eq!(shown(float(5.5).modulo(&float(f64::NAN))), "NaN");
+        assert_eq!(shown(float(-5.5).modulo(&float(f64::INFINITY))), "Infinity");
+        assert_eq!(shown(float(5.5).modulo(&float(f64::INFINITY))), "5.5");
+        assert_eq!(shown(float(f64::INFINITY).modulo(&float(5.5))), "NaN");
+        assert_eq!(shown(float(-7.5).modulo(&whole(2))), "0.5");
+        assert_eq!(shown(float(-6.0).modulo(&whole(2))), "-0.0");
+        assert_eq!(shown(whole(7).modulo(&float(-2.0))), "-1.0");
+        assert_eq!(shown(float(1e23).modulo(&float(4.6))), "4.406088045447214");
+        assert_eq!(shown(Ok(float(-0.0).abs())), "0.0");
+        // A Float and an integer compare by what they exactly are.
+        assert_eq!(
+            float(1e23).compare(&Number::Int(Int::pow10(23).unwrap())),
+            Some(Ordering::Less)
+        );
+        assert_eq!(float(f64::NAN).compare(&whole(1)), None);
+        // An integer is asked of the float itself, and refused in the Float's words.
+        assert_eq!(float(1e23).ceil().unwrap().to_string(), "99999999999999991611392");
+        assert_eq!(float(-4.6).floor().unwrap(), Int::from(-5i64));
+        assert_eq!(
+            float(f64::INFINITY).ceil().unwrap_err(),
+            MathError::FloatNotFinite(NonFinite::Infinity)
+        );
+        assert_eq!(float(f64::NAN).floor().unwrap_err(), MathError::FloatNotFinite(NaN));
+    }
+
+    #[test]
+    fn a_float_rounds_as_rubys_float_does() {
+        let rounded = |f: f64, places: i32| shown(Number::Float(f).round(places));
+        // No float is exactly 2.675 or 1.005, and Ruby rounds them as they are written.
+        assert_eq!(rounded(2.675, 2), "2.68");
+        assert_eq!(rounded(1.005, 2), "1.01");
+        assert_eq!(rounded(-2.675, 2), "-2.68");
+        assert_eq!(rounded(2.5, 0), "3");
+        assert_eq!(rounded(-2.5, 0), "-3");
+        assert_eq!(rounded(0.49999999999999994, 0), "0");
+        assert_eq!(rounded(1e23, 0), "99999999999999991611392");
+        // Below zero places the integer part is what rounds: 5e22 is a little under it.
+        assert_eq!(rounded(1250.0, -2), "1300");
+        assert_eq!(rounded(1234.5678, -2), "1200");
+        assert_eq!(rounded(5e22, -23), "0");
+        assert_eq!(rounded(1e23, -20), "100000000000000000000000");
+        assert_eq!(rounded(1e23, i32::MIN), "0");
+        // A zero keeps its sign from one place up, and what rounds to nothing loses it.
+        assert_eq!(rounded(-0.0, 2), "-0.0");
+        assert_eq!(rounded(-0.0, 0), "0");
+        assert_eq!(rounded(-0.04, 1), "-0.0");
+        assert_eq!(rounded(-1e-300, 2), "0.0");
+        assert_eq!(rounded(1e300, 2), "1.0e+300");
+        assert_eq!(rounded(1e300, i32::MAX), "1.0e+300");
+        // Past fourteen places the exact value is rounded.
+        assert_eq!(rounded(0.12345678901234565, 15), "0.123456789012346");
+        assert_eq!(rounded(0.12345678901234565, 16), "0.1234567890123456");
+        assert_eq!(rounded(0.12345678901234565, 17), "0.12345678901234565");
+        assert_eq!(rounded(7.123456789012345, 15), "7.123456789012345");
+        assert_eq!(rounded(5e-324, 323), "0.0");
+        assert_eq!(rounded(5e-324, 324), "5.0e-324");
+        assert_eq!(rounded(2.5e-310, 315), "2.5e-310");
+        assert_eq!(rounded(1.2345e-300, 302), "1.23e-300");
+        // NaN and the infinities stay from one place up, and have no integer below that.
+        assert_eq!(rounded(f64::NAN, 2), "NaN");
+        assert_eq!(rounded(f64::NEG_INFINITY, 3), "-Infinity");
+        assert_eq!(Number::Float(f64::NAN).round(0).unwrap_err(), MathError::FloatNotFinite(NaN));
+        assert_eq!(
+            Number::Float(f64::INFINITY).round(-2).unwrap_err(),
+            MathError::FloatNotFinite(NonFinite::Infinity)
+        );
     }
 
     #[test]
