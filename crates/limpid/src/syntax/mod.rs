@@ -7,10 +7,9 @@ pub mod legacy;
 mod lexer;
 mod tokens;
 
-pub use block::{Ended, TagParser};
-pub(crate) use block::{ParseState, parse_document};
-pub use expr::{Condition, Expr, Operand, Variable};
-pub(crate) use expr::{SelfDrop, literal_list_key};
+pub use block::{Ended, TagParser, TagToken, closing_tag, liquid_line, tag_token, trims_after};
+pub(crate) use block::{Slots, parse_document};
+pub use expr::{Condition, Expr, Operand, Variable, literal_list_key};
 pub use tokens::{TokenKind, Tokens};
 
 /// How strictly markup is read. Ruby Liquid's `error_mode`.

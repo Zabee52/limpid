@@ -1,0 +1,502 @@
+//! Rendering: `Context`, which holds everything that changes during a render, `Body`, `Output`
+//! and the resource meter.
+
+mod body;
+mod forloop;
+mod meter;
+mod output;
+mod registers;
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub use body::Body;
+pub use forloop::ForLoop;
+pub use meter::Limits;
+pub use output::Output;
+pub use registers::Registers;
+
+use crate::error::{
+    Error, ErrorKind, Outcome, RenderMode, nesting_too_deep, outcome, undefined_filter, undefined_variable,
+};
+use crate::partials::{Partial, Partials};
+use crate::syntax::{Expr, ParseMode};
+use crate::value::{self, Int, Object, Str, Value, to_liquid};
+use crate::{Environment, ParseOptions, RenderOptions, Template};
+use meter::Meter;
+
+/// Liquid's depth limit: a frame's base plus its scopes.
+const MAX_DEPTH: usize = 100;
+/// How many `Body` renders may be nested. The reference completes about a thousand, and the
+/// render thread's stack is sized for this many.
+pub(crate) const MAX_NESTING: usize = 2_000;
+
+/// What `break` and `continue` leave for the loop around them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interrupt {
+    Break,
+    Continue,
+}
+
+/// A point in time the host gives a render as "now". The engine never reads the clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timestamp {
+    /// Seconds since the Unix epoch.
+    pub seconds: i64,
+    pub nanos: u32,
+}
+
+type Scope = HashMap<String, Value>;
+
+/// What `render` isolates: a partial rendered with `render` gets a fresh frame, and one
+/// rendered with `include` stays in its caller's.
+#[derive(Default)]
+struct Frame {
+    /// The outermost scope, which `assign` and `capture` write.
+    bottom: Scope,
+    /// The scopes that loops and `include` pushed, innermost last.
+    pushed: Vec<Scope>,
+    counters: HashMap<String, Int>,
+    interrupts: Vec<Interrupt>,
+    state: HashMap<TypeId, Box<dyn Any + Send>>,
+    /// How many `render` frames are below this one.
+    base_depth: usize,
+    template_name: Option<Arc<str>>,
+}
+
+impl Frame {
+    fn lookup(&self, name: &str) -> Option<&Value> {
+        self.pushed.iter().rev().find_map(|scope| scope.get(name)).or_else(|| self.bottom.get(name))
+    }
+
+    fn depth(&self) -> usize {
+        self.base_depth.saturating_add(1).saturating_add(self.pushed.len())
+    }
+}
+
+/// Everything that changes during one top-level render. Tags, filters and host objects are
+/// handed it and reach variables, state, partials and limits through it.
+pub struct Context {
+    env: Environment,
+    parse_options: ParseOptions,
+    globals: Value,
+    current: Frame,
+    /// The frames below the current one, outermost first.
+    parents: Vec<Frame>,
+    registers: Registers,
+    partials: Option<Arc<dyn Partials>>,
+    partial_cache: HashMap<(String, ParseMode), Template>,
+    meter: Meter,
+    errors: Vec<Error>,
+    disabled_tags: HashMap<String, usize>,
+    nesting: usize,
+    mode: RenderMode,
+    strict_variables: bool,
+    strict_filters: bool,
+    now: Option<Timestamp>,
+    utc_offset: i32,
+}
+
+impl Context {
+    pub(crate) fn new(
+        env: Environment,
+        parse_options: ParseOptions,
+        globals: Value,
+        options: RenderOptions,
+    ) -> Context {
+        Context {
+            partials: options.partials.or_else(|| env.partials()),
+            env,
+            parse_options,
+            globals,
+            current: Frame::default(),
+            parents: Vec::new(),
+            registers: options.registers,
+            partial_cache: HashMap::new(),
+            meter: Meter::new(options.limits),
+            errors: Vec::new(),
+            disabled_tags: HashMap::new(),
+            nesting: 0,
+            mode: options.mode,
+            strict_variables: options.strict_variables,
+            strict_filters: options.strict_filters,
+            now: options.now,
+            utc_offset: options.utc_offset,
+        }
+    }
+
+    // Variables.
+
+    /// The value of an expression a tag got from its parser.
+    pub fn evaluate(&mut self, expr: &Expr) -> Result<Value, Error> {
+        expr.evaluate(self)
+    }
+
+    /// The variable `name`: from the frame's scopes, innermost first, then its counters, then
+    /// the globals. A variable nobody set is nil, or an error under strict variables.
+    pub fn get(&mut self, name: &str) -> Result<Value, Error> {
+        self.find_variable(&Value::str(name))
+    }
+
+    /// Like [`Context::get`], for a name that an expression produced and that may be any value.
+    pub fn find_variable(&mut self, key: &Value) -> Result<Value, Error> {
+        self.find_in(self.parents.len(), key)
+    }
+
+    fn frame(&self, depth: usize) -> &Frame {
+        self.parents.get(depth).unwrap_or(&self.current)
+    }
+
+    fn global(&mut self, key: &Value) -> Result<Option<Value>, Error> {
+        match self.globals.clone() {
+            Value::Hash(hash) => Ok(hash.get(key).cloned()),
+            Value::Object(host) => host.get(key, self),
+            _ => Ok(None),
+        }
+    }
+
+    fn find_in(&mut self, depth: usize, key: &Value) -> Result<Value, Error> {
+        let name = key.as_str().and_then(Str::as_str);
+        let frame = self.frame(depth);
+        if let Some(found) = name.and_then(|name| frame.lookup(name)).cloned() {
+            return to_liquid(found, self);
+        }
+        let found = match name.and_then(|name| frame.counters.get(name)).cloned() {
+            Some(counter) => Some(Value::Int(counter)),
+            None => self.global(key)?,
+        };
+        match found {
+            Some(found) if !found.is_nil() => to_liquid(found, self),
+            _ if name == Some("self") => Ok(Value::Object(Arc::new(SelfDrop { depth }))),
+            None if self.strict_variables => {
+                let key = value::to_s(key, self)?;
+                Err(undefined_variable(&key.to_string_lossy()))
+            }
+            _ => Ok(Value::Nil),
+        }
+    }
+
+    fn defined_in(&mut self, depth: usize, key: &Value) -> Result<bool, Error> {
+        let name = key.as_str().and_then(Str::as_str);
+        let frame = self.frame(depth);
+        let local =
+            name.is_some_and(|name| frame.lookup(name).is_some() || frame.counters.contains_key(name));
+        Ok(local || self.global(key)?.is_some())
+    }
+
+    /// Sets a variable in the frame's outermost scope, as `assign` and `capture` do.
+    pub fn set(&mut self, name: &str, value: Value) {
+        self.current.bottom.insert(name.to_string(), value);
+    }
+
+    /// Sets a variable in the innermost scope, as a loop does for its variable and a partial
+    /// tag for its arguments.
+    pub fn set_local(&mut self, name: &str, value: Value) {
+        let scope = self.current.pushed.last_mut().unwrap_or(&mut self.current.bottom);
+        scope.insert(name.to_string(), value);
+    }
+
+    /// The counter `increment` and `decrement` share under `name`. It starts at zero, and a
+    /// variable lookup finds it after the scopes and before the globals.
+    pub fn counter(&mut self, name: &str) -> &mut Int {
+        self.current.counters.entry(name.to_string()).or_insert(Int::ZERO)
+    }
+
+    /// Runs `body` with a new innermost scope, which `for`, `tablerow` and `include` do. It
+    /// fails with `Nesting too deep` beyond Liquid's depth limit.
+    pub fn scoped<T>(&mut self, body: impl FnOnce(&mut Context) -> Result<T, Error>) -> Result<T, Error> {
+        self.current.pushed.push(Scope::new());
+        let result = if self.current.depth() > MAX_DEPTH { Err(nesting_too_deep()) } else { body(self) };
+        self.current.pushed.pop();
+        result
+    }
+
+    /// Runs `body` in a new frame, which `render` does: no variables but the globals, its own
+    /// counters, interrupts and tag state. Registers, partials, limits, recorded errors and
+    /// disabled tags stay shared.
+    pub fn isolated<T>(&mut self, body: impl FnOnce(&mut Context) -> Result<T, Error>) -> Result<T, Error> {
+        if self.current.depth() > MAX_DEPTH {
+            return Err(nesting_too_deep());
+        }
+        let frame = Frame { base_depth: self.current.base_depth.saturating_add(1), ..Frame::default() };
+        self.parents.push(std::mem::replace(&mut self.current, frame));
+        let result = body(self);
+        if let Some(parent) = self.parents.pop() {
+            self.current = parent;
+        }
+        result
+    }
+
+    /// Runs `body` in the frame that called [`Context::isolated`], which `render` does to
+    /// evaluate a partial's arguments where they were written.
+    pub fn in_caller<T>(&mut self, body: impl FnOnce(&mut Context) -> T) -> T {
+        let Some(caller) = self.parents.pop() else {
+            return body(self);
+        };
+        let inner = std::mem::replace(&mut self.current, caller);
+        let result = body(self);
+        self.parents.push(std::mem::replace(&mut self.current, inner));
+        result
+    }
+
+    // Memory.
+
+    /// A tag's own state for this render, created on first use. It is per frame: empty inside
+    /// `render`, shared with `include`.
+    pub fn state<T: Default + Send + 'static>(&mut self) -> &mut T {
+        let slot = self.current.state.entry(TypeId::of::<T>()).or_insert_with(|| Box::<T>::default());
+        // The key is the type, so the cast holds. The fallback only keeps this free of panics.
+        slot.downcast_mut().unwrap_or_else(|| Box::leak(Box::default()))
+    }
+
+    /// A value the host put in the render's registers. Templates cannot see registers.
+    pub fn register<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.registers.get()
+    }
+
+    // Interrupts.
+
+    /// Leaves an interrupt for the loop around the current node. `Body::render` stops at once.
+    pub fn push_interrupt(&mut self, interrupt: Interrupt) {
+        self.current.interrupts.push(interrupt);
+    }
+
+    /// Takes the latest interrupt, which a loop does after each pass.
+    pub fn pop_interrupt(&mut self) -> Option<Interrupt> {
+        self.current.interrupts.pop()
+    }
+
+    pub fn interrupted(&self) -> bool {
+        !self.current.interrupts.is_empty()
+    }
+
+    // Filters.
+
+    /// Calls the filter `name`. The engine checks the number of arguments first. A name that
+    /// is no filter gives the input back, or an error under strict filters.
+    pub fn invoke(&mut self, name: &str, input: Value, args: &[Value]) -> Result<Value, Error> {
+        let Some(filter) = self.env.filter(name) else {
+            return if self.strict_filters { Err(undefined_filter(name)) } else { to_liquid(input, self) };
+        };
+        filter.arity().check(args.len())?;
+        let result = filter.call(input, args, self)?;
+        to_liquid(result, self)
+    }
+
+    // Partials.
+
+    /// The partial `name`, loaded through [`Partials`], parsed with the options of the
+    /// template being rendered and cached for the rest of the render. A parse failure is not
+    /// cached and comes back as an error under the partial's name.
+    pub fn partial(&mut self, name: &str) -> Result<Template, Error> {
+        let key = (name.to_string(), self.parse_options.mode);
+        if let Some(cached) = self.partial_cache.get(&key) {
+            return Ok(cached.clone());
+        }
+        let Some(partials) = self.partials.clone() else {
+            return Err(Error::new(ErrorKind::FileSystem, "This liquid context does not allow includes."));
+        };
+        let partial = partials.load(name, &self.parse_options, self)?;
+        let template = match partial {
+            Partial::Template(template) => template,
+            Partial::Source { name, source } => {
+                let options = ParseOptions { name: Some(name.clone()), ..self.parse_options.clone() };
+                self.env.parse(&source, &options).map_err(|error| error.named(&name))?
+            }
+        };
+        self.partial_cache.insert(key, template.clone());
+        Ok(template)
+    }
+
+    /// The name of the template being rendered, which errors print.
+    pub fn template_name(&self) -> Option<&str> {
+        self.current.template_name.as_deref()
+    }
+
+    pub(crate) fn swap_template_name(&mut self, name: Option<Arc<str>>) -> Option<Arc<str>> {
+        std::mem::replace(&mut self.current.template_name, name)
+    }
+
+    // Limits and output.
+
+    /// Renders into a buffer of its own and gives back what was written, as `capture` does.
+    /// The bytes count toward the assign score.
+    pub fn capture(
+        &mut self,
+        body: impl FnOnce(&mut Context, &mut Output) -> Result<(), Error>,
+    ) -> Result<Str, Error> {
+        let previous = self.meter.begin_capture();
+        let mut out = Output::new();
+        let result = body(self, &mut out);
+        self.meter.end_capture(previous);
+        result.map(|()| out.into_str())
+    }
+
+    /// Adds to the render score, which a loop does for each item of a range.
+    pub fn charge_render(&mut self, amount: usize) -> Result<(), Error> {
+        self.meter.render_score(amount)
+    }
+
+    /// Adds to the assign score, which `assign` does with the size of what it stores.
+    pub fn charge_assign(&mut self, amount: u64) -> Result<(), Error> {
+        self.meter.assign_score(amount)
+    }
+
+    pub(crate) fn charge_write(&mut self, out: &Output) -> Result<(), Error> {
+        self.meter.write_score(out.len())
+    }
+
+    pub(crate) fn reset_scores(&mut self) -> Result<(), Error> {
+        self.meter.reset()
+    }
+
+    pub(crate) fn enter_body(&mut self) -> Result<(), Error> {
+        if self.nesting >= MAX_NESTING {
+            return Err(nesting_too_deep());
+        }
+        self.nesting = self.nesting.saturating_add(1);
+        Ok(())
+    }
+
+    pub(crate) fn leave_body(&mut self) {
+        self.nesting = self.nesting.saturating_sub(1);
+    }
+
+    // Disabled tags.
+
+    /// Runs `body` with the tags `names` disabled, as `render` does with `include`. A
+    /// disabled tag renders as an error.
+    pub fn with_disabled_tags<T>(&mut self, names: &[&str], body: impl FnOnce(&mut Context) -> T) -> T {
+        for name in names {
+            let count = self.disabled_tags.entry((*name).to_string()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        let result = body(self);
+        for name in names {
+            if let Some(count) = self.disabled_tags.get_mut(*name) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        result
+    }
+
+    pub fn tag_disabled(&self, name: &str) -> bool {
+        self.disabled_tags.get(name).is_some_and(|count| *count > 0)
+    }
+
+    // Options.
+
+    pub fn environment(&self) -> &Environment {
+        &self.env
+    }
+
+    /// The options the template being rendered was parsed with.
+    pub fn parse_options(&self) -> &ParseOptions {
+        &self.parse_options
+    }
+
+    pub fn mode(&self) -> RenderMode {
+        self.mode
+    }
+
+    pub fn strict_variables(&self) -> bool {
+        self.strict_variables
+    }
+
+    pub fn strict_filters(&self) -> bool {
+        self.strict_filters
+    }
+
+    /// The time the host gave as "now", for `now` and `today` in the date filter.
+    pub fn now(&self) -> Option<Timestamp> {
+        self.now
+    }
+
+    /// The render's time zone, in seconds east of UTC.
+    pub fn utc_offset(&self) -> i32 {
+        self.utc_offset
+    }
+
+    // Errors.
+
+    fn record(&mut self, error: Error) -> Error {
+        if error.is_recorded() {
+            return error;
+        }
+        let error = error.recorded();
+        self.errors.push(error.clone());
+        error
+    }
+
+    /// Decides what becomes of the error of a node on `line`. Every error is recorded. Raise
+    /// mode hands it on, and inline mode writes its text where the node stood, unless the
+    /// node is blank or the error is one that is only recorded.
+    pub(crate) fn handle(
+        &mut self,
+        error: Error,
+        line: Option<u32>,
+        blank: bool,
+        out: &mut Output,
+    ) -> Result<(), Error> {
+        let decided = outcome(self.mode, error.kind(), blank);
+        if decided == Outcome::Abort {
+            // On its way to the template boundary, which records it.
+            return Err(error);
+        }
+        let error = self.record(error.at_line(line).in_template(self.current.template_name.as_ref()));
+        match decided {
+            Outcome::Raise | Outcome::Abort => Err(error),
+            Outcome::Write => {
+                out.push_str(&error.to_string());
+                Ok(())
+            }
+            Outcome::Silent => Ok(()),
+        }
+    }
+
+    /// Records a limit breach at the boundary of the template it stopped. In raise mode it
+    /// goes on to the caller of the render.
+    pub(crate) fn abort(&mut self, error: Error) -> Result<Error, Error> {
+        let error = self.record(error.in_template(self.current.template_name.as_ref()));
+        match self.mode {
+            RenderMode::Raise => Err(error),
+            RenderMode::Inline => Ok(error),
+        }
+    }
+
+    pub(crate) fn take_errors(&mut self) -> Vec<Error> {
+        std::mem::take(&mut self.errors)
+    }
+}
+
+/// Liquid's `self`: the variables of the frame that asked for it, without the rest of the
+/// context. `self['name']` is how strict2 writes a bare `['name']`.
+#[derive(Debug)]
+struct SelfDrop {
+    depth: usize,
+}
+
+impl Object for SelfDrop {
+    fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
+        if !cx.defined_in(self.depth, key)? {
+            if cx.strict_variables() {
+                let key = value::to_s(key, cx)?;
+                return Err(undefined_variable(&key.to_string_lossy()));
+            }
+            return Ok(None);
+        }
+        match cx.find_in(self.depth, key) {
+            Err(error) if error.kind() == ErrorKind::UndefinedVariable => Ok(Some(Value::Nil)),
+            found => found.map(Some),
+        }
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("Liquid::SelfDrop"))
+    }
+
+    fn equals(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(Some(rhs.downcast::<SelfDrop>().is_some_and(|other| other.depth == self.depth)))
+    }
+}

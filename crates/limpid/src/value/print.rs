@@ -43,8 +43,7 @@ fn write_at(value: &Value, cx: &mut Context, out: &mut Output, depth: usize) -> 
         }
         other => {
             let text = to_s(other, cx)?;
-            out.push(text.as_bytes());
-            Ok(())
+            out.write(&text)
         }
     }
 }

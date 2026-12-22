@@ -279,7 +279,7 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
 }
 
 /// The first place `needle` occurs in `haystack`.
-pub(crate) fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }

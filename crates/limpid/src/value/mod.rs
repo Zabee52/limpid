@@ -25,9 +25,8 @@ pub use num::{Decimal, Int, MathError, Number, compare_int_float};
 pub use object::Object;
 pub use print::{float_to_s, inspect, inspect_str, to_s, write};
 pub use relate::{
-    OrderOp, compare, contains, is_blank, is_empty, key_eq, key_hash, loose_eq, order, truthy,
+    OrderOp, compare, contains, find_bytes, is_blank, is_empty, key_eq, key_hash, loose_eq, order, truthy,
 };
-pub(crate) use relate::find_bytes;
 pub use str::{Encoding, Str, is_space_byte, is_strip_byte, lstrip, rstrip, strip};
 
 /// A Liquid value.

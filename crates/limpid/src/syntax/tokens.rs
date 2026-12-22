@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use super::expr::Expr;
 use crate::error::{Error, nesting_too_deep};
 use crate::value::{Str, inspect_str, is_space_byte};
 
@@ -223,8 +224,14 @@ impl Tokens {
         self.consume(TokenKind::EndOfString).map(drop)
     }
 
+    /// Reads one expression and parses it.
+    pub fn expr(&mut self) -> Result<Expr, Error> {
+        Expr::parse(&self.expression()?)
+    }
+
     /// Reads one expression and gives it back as text: a literal, a variable with its lookups,
-    /// or a range.
+    /// or a range. A tag that needs the text, as `for` does for its loop's name, parses it
+    /// with [`Expr::parse`] itself.
     pub fn expression(&mut self) -> Result<String, Error> {
         self.expression_at(0)
     }

@@ -416,6 +416,12 @@ impl From<i64> for Int {
     }
 }
 
+impl From<i32> for Int {
+    fn from(n: i32) -> Int {
+        Int(Repr::Small(i64::from(n)))
+    }
+}
+
 impl From<usize> for Int {
     fn from(n: usize) -> Int {
         Int::from_i128(n as i128)
@@ -609,7 +615,7 @@ impl Decimal {
         let drop = (self.scale as i64).saturating_sub(places);
         let drop = u32::try_from(drop).map_err(|_| MathError::TooLarge)?;
         let unit = Int::pow10(drop)?;
-        let half = unit.div_mod_floor(&Int::from(2))?.0;
+        let half = unit.div_mod_floor(&Int::from(2i64))?.0;
         let magnitude = self.mantissa.abs().add(&half)?.div_mod_floor(&unit)?.0;
         let rounded = if self.is_negative() { magnitude.neg() } else { magnitude };
         if places >= 0 {
@@ -737,6 +743,16 @@ impl Number {
             Number::Int(n) => Decimal::from_int(n).round(places)?.floor().map(Number::Int),
             Number::Decimal(d) => d.round(places).map(Number::Decimal),
             Number::NonFinite(f) => Ok(Number::NonFinite(*f)),
+        }
+    }
+}
+
+impl From<Number> for super::Value {
+    /// What a math filter gives back: an integer as it is, and a decimal as a float again.
+    fn from(number: Number) -> super::Value {
+        match number {
+            Number::Int(n) => super::Value::Int(n),
+            other => super::Value::Float(other.to_f64()),
         }
     }
 }

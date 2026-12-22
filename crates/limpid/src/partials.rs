@@ -1,0 +1,42 @@
+//! Where `include` and `render` find their templates.
+
+use std::collections::HashMap;
+
+use crate::error::{Error, ErrorKind};
+use crate::{Context, ParseOptions, Template};
+
+/// What a host hands back for a partial's name.
+#[derive(Clone, Debug)]
+pub enum Partial {
+    /// The source, which the engine parses with the options of the including template.
+    /// `name` is what errors print, as in `Liquid error (snippets/card line 3)`.
+    Source { name: String, source: String },
+    /// A template the host parsed with the options it was given, and may keep across renders.
+    /// Errors print the name it was parsed under.
+    Template(Template),
+}
+
+impl Partial {
+    pub fn source(name: impl Into<String>, source: impl Into<String>) -> Partial {
+        Partial::Source { name: name.into(), source: source.into() }
+    }
+}
+
+/// Where `{% include %}` and `{% render %}` find their templates.
+pub trait Partials: Send + Sync {
+    /// Loads the partial `name`. The engine asks once per name and parse mode in a render and
+    /// caches the result for the rest of it.
+    ///
+    /// When there is no such partial, the error says so: Liquid has no wording of its own.
+    fn load(&self, name: &str, options: &ParseOptions, cx: &Context) -> Result<Partial, Error>;
+}
+
+/// Partials held in memory, by name.
+impl Partials for HashMap<String, String> {
+    fn load(&self, name: &str, _options: &ParseOptions, _cx: &Context) -> Result<Partial, Error> {
+        match self.get(name) {
+            Some(source) => Ok(Partial::source(name, source.as_str())),
+            None => Err(Error::new(ErrorKind::FileSystem, format!("No such template '{name}'"))),
+        }
+    }
+}

@@ -581,7 +581,7 @@ impl Condition {
 
 /// The key a `cycle` without a name shares its position under: how Ruby prints the list of
 /// its values. `None` when a value is not a literal, since then every tag has its own key.
-pub(crate) fn literal_list_key(values: &[Expr]) -> Option<Str> {
+pub fn literal_list_key(values: &[Expr]) -> Option<Str> {
     let mut text = String::from("[");
     for (at, value) in values.iter().enumerate() {
         if at > 0 {
