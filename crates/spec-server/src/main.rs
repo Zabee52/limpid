@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 
-use limpid::{Cx, Error, Host, Kind, Limits, Map, Scope, Template, Value};
+use limpid::legacy::{Cx, Error, Host, Kind, Limits, Map, Scope, Template, Value};
 use serde_json::{Value as Json, json};
 
 const LIMITS: Limits = Limits { steps: 5_000_000, output: 16 << 20, value: 4 << 20, depth: 100 };

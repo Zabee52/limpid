@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use crate::parser::{Args, Cond, Expr, For, Node, NodeKind, Op, Piped, Seg};
-use crate::{Error, Map, Template, Value, escape_html};
+use crate::legacy::parser::{Args, Cond, Expr, For, Node, NodeKind, Op, Piped, Seg};
+use crate::legacy::{Error, Map, Template, Value, escape_html};
 
 /// What one render may use. The same input always stops at the same place, unlike a timeout.
 #[derive(Debug, Clone, Copy)]

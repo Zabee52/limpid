@@ -1,0 +1,234 @@
+//! Printing: `to_s`, `inspect`, and what `{{ }}` writes.
+
+use super::{Encoding, Hash, Range, Str, Value};
+use crate::error::Error;
+use crate::render::{Context, Output};
+
+/// How deep printing follows nested arrays and hashes. Deeper levels print as Ruby prints a
+/// structure that contains itself.
+const MAX_DEPTH: usize = 256;
+
+/// The one conversion to a string, for output and filters alike.
+pub fn to_s(value: &Value, cx: &mut Context) -> Result<Str, Error> {
+    Ok(match value {
+        Value::Nil => Str::empty(),
+        Value::Str(s) => s.clone(),
+        Value::Object(object) => object.to_s(cx)?,
+        Value::Symbol(name) => Str::new(name),
+        other => {
+            let mut bytes = Vec::new();
+            print(other, cx, &mut bytes, false, 0)?;
+            Str::from_bytes(bytes, Encoding::Utf8)
+        }
+    })
+}
+
+/// The form of a value nested in an array or hash: a string in quotes, nil as `nil`.
+pub fn inspect(value: &Value, cx: &mut Context) -> Result<Str, Error> {
+    let mut bytes = Vec::new();
+    print(value, cx, &mut bytes, true, 0)?;
+    Ok(Str::from_bytes(bytes, Encoding::Utf8))
+}
+
+/// What `{{ value }}` writes. An array is written item by item, with nothing between.
+pub fn write(value: &Value, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+    write_at(value, cx, out, 0)
+}
+
+fn write_at(value: &Value, cx: &mut Context, out: &mut Output, depth: usize) -> Result<(), Error> {
+    match value {
+        Value::Nil => Ok(()),
+        Value::Array(items) if depth <= MAX_DEPTH => {
+            items.iter().try_for_each(|item| write_at(item, cx, out, depth.saturating_add(1)))
+        }
+        other => {
+            let text = to_s(other, cx)?;
+            out.push(text.as_bytes());
+            Ok(())
+        }
+    }
+}
+
+fn print(
+    value: &Value,
+    cx: &mut Context,
+    out: &mut Vec<u8>,
+    nested: bool,
+    depth: usize,
+) -> Result<(), Error> {
+    match value {
+        Value::Nil => out.extend_from_slice(if nested { b"nil" } else { b"" }),
+        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        Value::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
+        Value::Float(f) => out.extend_from_slice(float_to_s(*f).as_bytes()),
+        Value::Str(s) if nested => out.extend_from_slice(inspect_str(s).as_bytes()),
+        Value::Str(s) => out.extend_from_slice(s.as_bytes()),
+        Value::Symbol(name) if nested => out.extend_from_slice(inspect_symbol(name).as_bytes()),
+        Value::Symbol(name) => out.extend_from_slice(name.as_bytes()),
+        Value::Range(range) => out.extend_from_slice(range_to_s(range).as_bytes()),
+        Value::Object(object) if nested => out.extend_from_slice(object.inspect(cx)?.as_bytes()),
+        Value::Object(object) => out.extend_from_slice(object.to_s(cx)?.as_bytes()),
+        Value::Array(items) => {
+            if depth > MAX_DEPTH {
+                out.extend_from_slice(b"[...]");
+                return Ok(());
+            }
+            out.push(b'[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.extend_from_slice(b", ");
+                }
+                print(item, cx, out, true, depth.saturating_add(1))?;
+            }
+            out.push(b']');
+        }
+        Value::Hash(hash) => print_hash(hash, cx, out, depth)?,
+    }
+    Ok(())
+}
+
+fn print_hash(hash: &Hash, cx: &mut Context, out: &mut Vec<u8>, depth: usize) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        out.extend_from_slice(b"{...}");
+        return Ok(());
+    }
+    out.push(b'{');
+    for (at, (key, value)) in hash.iter().enumerate() {
+        if at > 0 {
+            out.extend_from_slice(b", ");
+        }
+        print(key, cx, out, true, depth.saturating_add(1))?;
+        out.extend_from_slice(b"=>");
+        print(value, cx, out, true, depth.saturating_add(1))?;
+    }
+    out.push(b'}');
+    Ok(())
+}
+
+fn range_to_s(range: &Range) -> String {
+    let dots = if range.exclusive { "..." } else { ".." };
+    match &range.end {
+        Some(end) => format!("{}{dots}{end}", range.begin),
+        None => format!("{}{dots}", range.begin),
+    }
+}
+
+/// Ruby's `Float#to_s`: the shortest digits that read back as the same float, in plain
+/// notation from 0.0001 up to 16 digits before the point and in scientific notation beyond.
+pub fn float_to_s(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".to_string();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    let sign = if f.is_sign_negative() { "-" } else { "" };
+    if f == 0.0 {
+        return format!("{sign}0.0");
+    }
+    let scientific = format!("{:e}", f.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    // The value is 0.DIGITS times ten to this power.
+    let point = exponent.saturating_add(1);
+    if (1..=16).contains(&point) {
+        let point = point as usize;
+        let (whole, fraction) = match digits.split_at_checked(point) {
+            Some((whole, fraction)) => (whole.to_string(), fraction.to_string()),
+            None => (format!("{digits:0<point$}"), String::new()),
+        };
+        let fraction = if fraction.is_empty() { "0" } else { &fraction };
+        format!("{sign}{whole}.{fraction}")
+    } else if (-3..=0).contains(&point) {
+        format!("{sign}0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
+    } else {
+        let (first, rest) = digits.split_at_checked(1).unwrap_or((&digits, ""));
+        let rest = if rest.is_empty() { "0" } else { rest };
+        format!("{sign}{first}.{rest}e{exponent:+03}")
+    }
+}
+
+/// Ruby's `String#inspect`.
+pub fn inspect_str(s: &Str) -> String {
+    let mut out = String::from("\"");
+    let unicode = s.encoding() == Encoding::Utf8;
+    let chars = s.chars();
+    let mut iter = chars.iter().peekable();
+    while let Some(bytes) = iter.next() {
+        let decoded = std::str::from_utf8(bytes).ok().and_then(|text| text.chars().next());
+        match decoded {
+            Some('"') => out.push_str("\\\""),
+            Some('\\') => out.push_str("\\\\"),
+            Some('\n') => out.push_str("\\n"),
+            Some('\r') => out.push_str("\\r"),
+            Some('\t') => out.push_str("\\t"),
+            Some('\x0c') => out.push_str("\\f"),
+            Some('\x0b') => out.push_str("\\v"),
+            Some('\x08') => out.push_str("\\b"),
+            Some('\x07') => out.push_str("\\a"),
+            Some('\x1b') => out.push_str("\\e"),
+            Some('#') => {
+                let interpolates =
+                    iter.peek().is_some_and(|next| matches!(next.first(), Some(b'{' | b'$' | b'@')));
+                out.push_str(if interpolates { "\\#" } else { "#" });
+            }
+            Some(c) if unicode && !c.is_control() => out.push(c),
+            Some(c) if c.is_ascii() && !c.is_control() => out.push(c),
+            Some(c) if unicode && (c as u32) <= 0xffff => out.push_str(&format!("\\u{:04X}", c as u32)),
+            Some(c) if unicode => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
+            _ => bytes.iter().for_each(|byte| out.push_str(&format!("\\x{byte:02X}"))),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn inspect_symbol(name: &str) -> String {
+    let mut chars = name.chars();
+    let plain = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .trim_end_matches(['?', '!', '='])
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.chars().filter(|c| matches!(c, '?' | '!' | '=')).count() <= 1;
+    if plain { format!(":{name}") } else { format!(":{}", inspect_str(&Str::new(name))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floats_print_like_ruby() {
+        let cases = [
+            (1.0, "1.0"),
+            (0.1, "0.1"),
+            (1234567.0, "1234567.0"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1.0e+16"),
+            (1.5e20, "1.5e+20"),
+            (0.0001, "0.0001"),
+            (0.00001, "1.0e-05"),
+            (-2.5, "-2.5"),
+            (-0.0, "-0.0"),
+            (3.14159, "3.14159"),
+            (123456789.123456789, "123456789.12345679"),
+            (f64::NAN, "NaN"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ];
+        for (float, text) in cases {
+            assert_eq!(float_to_s(float), text);
+        }
+    }
+
+    #[test]
+    fn strings_inspect_like_ruby() {
+        assert_eq!(inspect_str(&Str::new("a\"b\\c\n")), r#""a\"b\\c\n""#);
+        assert_eq!(inspect_str(&Str::new("#{x} # é")), r##""\#{x} # é""##);
+        assert_eq!(inspect_str(&Str::new("\u{1}")), r#""\u0001""#);
+        assert_eq!(inspect_str(&Str::from_bytes(vec![0xff, b'a'], Encoding::Binary)), r#""\xFFa""#);
+        assert_eq!(inspect_symbol("foo"), ":foo");
+        assert_eq!(inspect_symbol("foo bar"), ":\"foo bar\"");
+    }
+}

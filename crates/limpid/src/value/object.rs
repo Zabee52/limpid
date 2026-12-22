@@ -1,0 +1,63 @@
+//! The trait host data implements.
+
+use std::any::Any;
+use std::cmp::Ordering;
+use std::fmt;
+
+use super::{Str, Value};
+use crate::error::Error;
+use crate::render::Context;
+
+/// Host data, resolved one step at a time. Liquid's "drop". `Any` lets a host filter downcast.
+///
+/// The engine calls a hook exactly when Ruby Liquid calls its counterpart: never early, never
+/// twice, never from a cache. Every hook may fail.
+pub trait Object: Any + Send + Sync + fmt::Debug {
+    /// A property or index. `None` means there is no such key. `size`, `first` and `last` come
+    /// here too, from a lookup or from the filter of that name, which gives 0 or nil on `None`.
+    fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error>;
+
+    /// Ruby's `to_s`: what `{{ object }}` prints and what a filter that needs a string receives.
+    fn to_s(&self, cx: &mut Context) -> Result<Str, Error>;
+
+    /// The form printed when the object is nested in an array or hash.
+    fn inspect(&self, cx: &mut Context) -> Result<Str, Error> {
+        self.to_s(cx)
+    }
+
+    /// The value that replaces this object at the `to_liquid` points. `None`: itself.
+    fn to_liquid(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    /// The plain value this object stands for where `to_liquid_value` applies. `None`: itself.
+    fn to_liquid_value(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    /// The number that math filters compute with. `None` counts as 0.
+    fn to_number(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    /// `==` against another value. `None`: equal only to itself.
+    fn equals(&self, _rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(None)
+    }
+
+    /// `<=>` against another value. `None`: the two have no order.
+    fn compare(&self, _rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
+        Ok(None)
+    }
+
+    /// Items `from..to` of a collection, to the end when `to` is `None`. `None`: not a collection.
+    /// `for` and `tablerow` pass their window, and filters ask for everything.
+    fn slice(
+        &self,
+        _from: usize,
+        _to: Option<usize>,
+        _cx: &mut Context,
+    ) -> Result<Option<Vec<Value>>, Error> {
+        Ok(None)
+    }
+}

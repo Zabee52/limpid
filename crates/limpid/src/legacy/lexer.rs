@@ -1,4 +1,4 @@
-use crate::{Error, Kind};
+use crate::legacy::{Error, Kind};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Piece<'a> {

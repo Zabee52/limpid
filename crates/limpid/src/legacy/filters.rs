@@ -3,8 +3,8 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use crate::render::Cx;
-use crate::{Error, Value, escape_html};
+use crate::legacy::render::Cx;
+use crate::legacy::{Error, Value, escape_html};
 
 type Run = fn(&mut Cx, Value, &[Value]) -> Result<Value, Error>;
 

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
-use crate::Error;
+use crate::legacy::Error;
 
 pub type Map = BTreeMap<Arc<str>, Value>;
 

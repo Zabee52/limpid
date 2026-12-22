@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use crate::filters::{self, Filter};
-use crate::lexer::{self, Piece, Token};
-use crate::{Error, Kind, Template, Value};
+use crate::legacy::filters::{self, Filter};
+use crate::legacy::lexer::{self, Piece, Token};
+use crate::legacy::{Error, Kind, Template, Value};
 
 /// How deep blocks and index expressions may nest in one template.
 const MAX_NESTING: u32 = 24;
