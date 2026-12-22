@@ -7,7 +7,10 @@
 # An argument is a template, or the path of a Ruby file whose value is an array of cases. A case
 # is a template string or a hash:
 #   { t: "{% render 'a' %}{{ x }}", env: { "x" => 1 }, fs: { "a" => "A" },
-#     limits: { render_score_limit: 50 } }
+#     limits: { render_score_limit: 50 }, now: Time.utc(2024, 1, 1, 0, 1, 58) }
+# `now` is the present for both sides, as the specs freeze it: Ruby's `Time.now`, and the
+# `current_time` register limpid's clock is set from. Its zone is the zone limpid renders in, so
+# run with `TZ=UTC` (or the zone of `now`) for Ruby to render in the same one.
 
 require "bundler/setup"
 require "liquid"
@@ -26,6 +29,18 @@ verbose = ARGV.delete("-v")
 cases = ARGV.flat_map { |arg| File.file?(arg) ? eval(File.read(arg), binding, arg) : [arg] } # rubocop:disable Security/Eval
 abort "usage: scripts/versus [-v] TEMPLATE|CASES.rb ..." if cases.empty?
 
+def at(now)
+  return yield unless now
+
+  real = Time.method(:now)
+  Time.define_singleton_method(:now) { now }
+  begin
+    yield
+  ensure
+    Time.define_singleton_method(:now, real)
+  end
+end
+
 def reference(kase, mode, raise_mode, files)
   template = Liquid::Template.parse(kase[:t], line_numbers: true, error_mode: mode)
   limits = kase[:limits] && Liquid::ResourceLimits.new({}).tap do |l|
@@ -37,7 +52,7 @@ def reference(kase, mode, raise_mode, files)
     rethrow_errors: raise_mode,
     resource_limits: limits,
   )
-  template.render(context)
+  at(kase[:now]) { template.render(context) }
 rescue Exception => e # rubocop:disable Lint/RescueException
   "RAISED #{e.class.name}: #{e.message}"
 end
@@ -48,6 +63,7 @@ def limpid(adapter, kase, mode, raise_mode, files)
   id = adapter.compile(kase[:t], options)
   render_options = { strict_errors: raise_mode, registers: (files ? { file_system: files } : {}) }
   render_options[:resource_limits] = kase[:limits] if kase[:limits]
+  render_options[:registers][:current_time] = kase[:now] if kase[:now]
   adapter.render(id, kase[:env] || {}, render_options)
 rescue Exception => e # rubocop:disable Lint/RescueException
   "RAISED #{e.class.name}: #{e.message}"

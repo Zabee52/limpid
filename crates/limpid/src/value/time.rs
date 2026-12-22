@@ -419,7 +419,7 @@ impl Date {
         if format.is_empty() {
             return Ok(format.clone());
         }
-        strftime::strftime(&self.moment(&Int::ZERO), format.as_bytes())
+        strftime::strftime(&self.moment(&self.seconds()), format.as_bytes())
             .map(|bytes| format.derive(bytes))
     }
 

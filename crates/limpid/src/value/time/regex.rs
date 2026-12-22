@@ -99,7 +99,7 @@ impl Class {
             Item::Digit => c.is_ascii_digit(),
             Item::Space => is_space(c),
             Item::Alpha => c.is_alphabetic(),
-            Item::Alnum => c.is_alphanumeric(),
+            Item::Alnum => is_alnum(c),
         });
         found != self.negated
     }
@@ -109,9 +109,113 @@ fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
 
-/// What `\b` takes for part of a word: Ruby's follows Unicode.
+/// Ruby's `[[:alnum:]]`: a letter or a decimal digit of any script. Rust counts `²` and `½`
+/// as numbers too, and Ruby as neither.
+pub(super) fn is_alnum(c: char) -> bool {
+    c.is_alphanumeric() && (c.is_ascii() || !is_other_number(c))
+}
+
+/// What `\b` takes for part of a word, which follows Unicode in Ruby: letters, digits and the
+/// punctuation that connects words. Ruby counts every combining mark as well, and this the
+/// alphabetic ones only.
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    let connector = matches!(
+        c,
+        '_' | '\u{203f}' | '\u{2040}' | '\u{2054}' | '\u{fe33}' | '\u{fe34}' | '\u{fe4d}'
+            ..='\u{fe4f}' | '\u{ff3f}'
+    );
+    is_alnum(c) || connector
+}
+
+/// Unicode's category `No`, "other number", as of Unicode 17: superscripts, fractions,
+/// circled numbers and the numerals of scripts that count without decimal digits.
+const OTHER_NUMBERS: [(u32, u32); 72] = [
+    (0xB2, 0xB3),
+    (0xB9, 0xB9),
+    (0xBC, 0xBE),
+    (0x9F4, 0x9F9),
+    (0xB72, 0xB77),
+    (0xBF0, 0xBF2),
+    (0xC78, 0xC7E),
+    (0xD58, 0xD5E),
+    (0xD70, 0xD78),
+    (0xF2A, 0xF33),
+    (0x1369, 0x137C),
+    (0x17F0, 0x17F9),
+    (0x19DA, 0x19DA),
+    (0x2070, 0x2070),
+    (0x2074, 0x2079),
+    (0x2080, 0x2089),
+    (0x2150, 0x215F),
+    (0x2189, 0x2189),
+    (0x2460, 0x249B),
+    (0x24EA, 0x24FF),
+    (0x2776, 0x2793),
+    (0x2CFD, 0x2CFD),
+    (0x3192, 0x3195),
+    (0x3220, 0x3229),
+    (0x3248, 0x324F),
+    (0x3251, 0x325F),
+    (0x3280, 0x3289),
+    (0x32B1, 0x32BF),
+    (0xA830, 0xA835),
+    (0x10107, 0x10133),
+    (0x10175, 0x10178),
+    (0x1018A, 0x1018B),
+    (0x102E1, 0x102FB),
+    (0x10320, 0x10323),
+    (0x10858, 0x1085F),
+    (0x10879, 0x1087F),
+    (0x108A7, 0x108AF),
+    (0x108FB, 0x108FF),
+    (0x10916, 0x1091B),
+    (0x109BC, 0x109BD),
+    (0x109C0, 0x109CF),
+    (0x109D2, 0x109FF),
+    (0x10A40, 0x10A48),
+    (0x10A7D, 0x10A7E),
+    (0x10A9D, 0x10A9F),
+    (0x10AEB, 0x10AEF),
+    (0x10B58, 0x10B5F),
+    (0x10B78, 0x10B7F),
+    (0x10BA9, 0x10BAF),
+    (0x10CFA, 0x10CFF),
+    (0x10E60, 0x10E7E),
+    (0x10F1D, 0x10F26),
+    (0x10F51, 0x10F54),
+    (0x10FC5, 0x10FCB),
+    (0x11052, 0x11065),
+    (0x111E1, 0x111F4),
+    (0x1173A, 0x1173B),
+    (0x118EA, 0x118F2),
+    (0x11C5A, 0x11C6C),
+    (0x11FC0, 0x11FD4),
+    (0x16B5B, 0x16B61),
+    (0x16E80, 0x16E96),
+    (0x1D2C0, 0x1D2D3),
+    (0x1D2E0, 0x1D2F3),
+    (0x1D360, 0x1D378),
+    (0x1E8C7, 0x1E8CF),
+    (0x1EC71, 0x1ECAB),
+    (0x1ECAD, 0x1ECAF),
+    (0x1ECB1, 0x1ECB4),
+    (0x1ED01, 0x1ED2D),
+    (0x1ED2F, 0x1ED3D),
+    (0x1F100, 0x1F10C),
+];
+
+fn is_other_number(c: char) -> bool {
+    let c = u32::from(c);
+    let place = |(low, high): &(u32, u32)| {
+        if c < *low {
+            std::cmp::Ordering::Greater
+        } else if c > *high {
+            std::cmp::Ordering::Less
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    };
+    OTHER_NUMBERS.binary_search_by(place).is_ok()
 }
 
 /// One match: where it starts and ends, and where each group does.

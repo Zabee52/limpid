@@ -15,7 +15,7 @@
 
 use std::sync::OnceLock;
 
-use super::regex::Pattern;
+use super::regex::{Pattern, is_alnum};
 use super::{Time, Zone, days_from_civil, is_leap, local_zone};
 use crate::error::Error;
 use crate::render::Timestamp;
@@ -276,8 +276,7 @@ impl Has {
 fn find(text: Vec<char>, patterns: &Patterns) -> Result<Found, Error> {
     // Every run of characters that can be no part of a date or a time is one space.
     let kept = |c: &char| {
-        matches!(c, '-' | '+' | '\'' | ',' | '.' | '/' | ':' | '@' | '[' | ']')
-            || c.is_alphanumeric()
+        matches!(c, '-' | '+' | '\'' | ',' | '.' | '/' | ':' | '@' | '[' | ']') || is_alnum(*c)
     };
     let mut text: Vec<char> = text.iter().map(|c| if kept(c) { *c } else { ' ' }).collect();
     text.dedup_by(|c, before| *c == ' ' && *before == ' ');

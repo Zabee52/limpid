@@ -98,7 +98,8 @@ lib.rs          public API: Environment and its builder, Template, ParseOptions,
                 Rendered, re-exports
 error.rs        error kinds, the wording files share, and the one function that decides what
                 becomes of an error
-value/          Value, Str, numbers, Object (the drop trait), conversions, relations, printing
+value/          Value, Str, numbers, Object (the drop trait), conversions, relations, printing,
+                Time and Date
 syntax/         template lexer, block parser and TagParser, token parser, legacy scanners, Expr,
                 the mode table
 render/         Context and its frames, Body, Output, the resource meter, registers, the forloop
@@ -111,12 +112,13 @@ partials.rs     the trait a host implements to supply `include` and `render` tem
 
 `crates/limpid/tests/extension.rs` uses the crate from outside, as a host does, and exercises
 every extension point. When an extension point changes, that test changes with it.
+`tests/time.rs` does the same for `Time`, `Date` and the render's clock.
 
 **Registration.** Each file of `tags/` and `filters/` has one function,
 `register(env: EnvironmentBuilder) -> EnvironmentBuilder`, that adds what the file defines through
 the builder's public methods. `tags::standard` and `filters::standard` call every file's function,
 and `Environment::builder()` starts from them. A file that defines nothing yet (`cycle`, `doc`,
-`ifchanged`, `tablerow`, and the `date`, `encoding` and `url` families) registers nothing, and its
+`ifchanged`, `tablerow`, and the `encoding` and `url` families) registers nothing, and its
 line in the registry is already there. The `liquid` tag has no file: its lines become statements
 of the enclosing body, so it belongs to the block parser.
 
@@ -140,6 +142,22 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
 - **Symbols, hashes and ranges.** A symbol is only a hash key or a nested element, and becomes a
   string at `to_liquid`. A hash keeps insertion order, and a key is any value, matched by key
   equality. A range is an integer begin, an optional end and an exclusive flag, never expanded.
+- **Times.** `Time` and `Date` are Ruby's: what a host hands a template as `created_at`, and
+  what the `date` filter computes with. They are built-in implementations of `Object`
+  (`value/time.rs`), so `Value` has no variant for them and a filter finds one with
+  `value.downcast::<Time>()`. They print, inspect, compare and format as Ruby's do, and have no
+  properties. A host builds one with a plain constructor: `Time::utc(seconds, nanos)`,
+  `Time::at(seconds, nanos, utc_offset)` and `.with_zone("KST")` for the name `%Z` prints,
+  `Date::new(year, month, day)`, and `date.at(..)` or `date.at_utc(..)` for a time of day.
+  Inside, seconds and years are integers of any size, as in Ruby, and the calendar is the
+  proleptic Gregorian one, computed here without a dependency. `value::to_time` is Liquid's
+  `Utils.to_date`: what the `date` filter, and a host's own filter, takes for a time.
+  `strftime` is a port of Ruby's `strftime.c`, and for a `Date` of the date gem's, which
+  differs. `Time::parse` is a port of `Date._parse` and of `make_time` in Ruby's `time.rb`, on
+  a small matcher for Ruby's own patterns (`value/time/regex.rs`), so that the patterns stay
+  as Ruby wrote them. A zone is an offset, and the engine has no zone database: the clock and
+  a text without a zone are at the render's one offset whatever the date, and `%Z` prints a
+  name only for UTC and for a zone the host named.
 - **Relations.** One function each, never one `PartialEq`: truth; loose equality (`==`, for
   conditions, `where` and `contains`); key equality and its hash (`eql?`, for hash keys and
   `uniq`), under which `1`, `1.0` and `"1"` differ; and ordering (`<=>`, for `sort`, `<` and `>`).
@@ -233,8 +251,10 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   it, `cx.capture(..)` renders into its own, and its byte length is what the limits measure. It
   is also the string builder of a filter that joins strings, since it follows their encodings.
 - **Time.** `RenderOptions` carries the current time and the zone's offset, and `cx.now()` and
-  `cx.utc_offset()` read them. The engine never reads the clock. There is no time value yet: the
-  `date` filter brings one, in `value/`.
+  `cx.utc_offset()` read them. The engine never reads the clock. `value::to_time` turns them
+  into the `Time` that `now` and `today` are, and gives `Time::parse` the parts a text leaves
+  out. In a render without a clock `now` is no time, so the `date` filter gives it back, and
+  what a text leaves out is 1970-01-01 00:00:00.
 - **Depth.** Liquid's depth is the frame's base plus its scope count, at most 100: `for`,
   `tablerow` and `include` push a scope with `cx.scoped(..)`, and `render` adds one to the base.
   Separately, `Context` counts nested `Body` renders and fails at 2,000, above the roughly 1,000

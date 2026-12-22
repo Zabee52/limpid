@@ -25,7 +25,9 @@ pub(super) struct Moment<'a> {
     pub utc: bool,
     /// The zone's name, which `%Z` prints for a time that is not UTC. `None` prints nothing.
     pub zone: Option<&'a str>,
-    /// A `Date`, whose own `strftime` knows `%Q` and `%+` as well.
+    /// A `Date`, whose `strftime` is another piece of C than a time's. It knows `%Q` and `%+`
+    /// as well, prints a directive the format ends in as it is written, and gives up on a
+    /// result a thousandth the size.
     pub date: bool,
 }
 
@@ -54,11 +56,18 @@ const FIXNUM_MAX: i64 = (1 << 62) - 1;
 const FIXNUM_MIN: i64 = -(1 << 62);
 
 /// Formats `moment`. The result is as long as Ruby allows: a megabyte for each byte of the
-/// format.
+/// format, and for a date a kilobyte.
 pub(super) fn strftime(moment: &Moment, format: &[u8]) -> Result<Vec<u8>, Error> {
-    // strftime_size_limit
-    let limit = format.len().saturating_mul(1024 * 1024).max(1024);
-    let mut out = Out { bytes: Vec::new(), capacity: EMBEDDED, limit };
+    let mut out = if moment.date {
+        // `date_strftime_alloc` doubles a buffer of 1024 bytes until it is 1024 times the
+        // format, and the result must fit the last of them with a byte to spare.
+        let limit = format.len().max(1).next_power_of_two().saturating_mul(1024);
+        Out { bytes: Vec::new(), capacity: limit, limit, fixed: true }
+    } else {
+        // `strftime_size_limit`
+        let limit = format.len().saturating_mul(1024 * 1024).max(1024);
+        Out { bytes: Vec::new(), capacity: EMBEDDED, limit, fixed: false }
+    };
     write(moment, format, &mut out)?;
     Ok(out.bytes)
 }
@@ -69,6 +78,8 @@ struct Out {
     bytes: Vec<u8>,
     capacity: usize,
     limit: usize,
+    /// A date's buffer, which has its largest size from the start and never grows.
+    fixed: bool,
 }
 
 /// Ruby's buffer would have to grow past its limit.
@@ -81,6 +92,9 @@ impl Out {
         let len = self.bytes.len();
         if len < self.capacity && n < self.capacity.saturating_sub(len).saturating_sub(1) {
             return Ok(());
+        }
+        if self.fixed {
+            return Err(Full);
         }
         let need = len.saturating_add(n.saturating_mul(2));
         let mut capacity = self.capacity.max(1);
@@ -98,6 +112,9 @@ impl Out {
     /// ended: `sprintf` doubles a buffer it overran, and the resize to the final length gives
     /// slack back.
     fn settle(&mut self) {
+        if self.fixed {
+            return;
+        }
         let len = self.bytes.len();
         let mut capacity = self.capacity.max(1);
         while len >= capacity {
@@ -237,7 +254,15 @@ fn write(moment: &Moment, format: &[u8], out: &mut Out) -> Result<(), Error> {
     while at < format.len() {
         let rest = format.get(at..).unwrap_or_default();
         let literal = rest.iter().position(|byte| *byte == b'%').unwrap_or(rest.len());
-        out.needs(literal).map_err(full)?;
+        if out.fixed {
+            // A date's format is copied a byte at a time while two bytes are free.
+            let after = out.bytes.len().saturating_add(literal.max(1));
+            if after >= out.limit {
+                return Err(too_large(format));
+            }
+        } else {
+            out.needs(literal).map_err(full)?;
+        }
         out.bytes.extend_from_slice(rest.get(..literal).unwrap_or_default());
         at = at.saturating_add(literal);
         if at >= format.len() {
@@ -247,10 +272,17 @@ fn write(moment: &Moment, format: &[u8], out: &mut Out) -> Result<(), Error> {
         let mut spec = Spec::NONE;
         let (text, spec) = loop {
             at = at.saturating_add(1);
-            // Ruby reads one byte past a format that ends inside a directive, and then refuses
-            // the whole format.
-            let Some(directive) = format.get(at).copied() else {
-                return Err(invalid_format(format));
+            let directive = match format.get(at).copied() {
+                // A date's format is a C string: it ends at a zero byte too, and a directive
+                // it ends in is text.
+                None | Some(0) if moment.date => {
+                    at = at.saturating_sub(1);
+                    break (format.get(start..=at).unwrap_or_default(), Spec::NONE);
+                }
+                // Ruby reads one byte past a format that ends inside a directive, and then
+                // refuses the whole format.
+                None => return Err(invalid_format(format)),
+                Some(directive) => directive,
             };
             let unknown = |at: usize| {
                 let text = format.get(start..=at).unwrap_or_default();
@@ -275,6 +307,24 @@ fn write(moment: &Moment, format: &[u8], out: &mut Out) -> Result<(), Error> {
                 b'_' => {
                     spec.padding = b' ';
                     Piece::Again
+                }
+                b':' if moment.date => {
+                    // A date counts every colon there is, and a `z` takes up to three.
+                    let rest = format.get(at..).unwrap_or_default();
+                    let colons = rest.iter().take_while(|byte| **byte == b':').count();
+                    let last = at.saturating_add(colons).saturating_sub(1);
+                    match (format.get(last.saturating_add(1)), u8::try_from(colons)) {
+                        (Some(b'z'), Ok(colons @ 1..=3)) => {
+                            spec.colons = colons;
+                            at = last;
+                            Piece::Again
+                        }
+                        (Some(b'z'), _) => {
+                            at = last;
+                            unknown(at)
+                        }
+                        _ => unknown(at),
+                    }
                 }
                 b':' => {
                     // One to three colons before a `z`. Four are read as well, and then
@@ -310,6 +360,14 @@ fn write(moment: &Moment, format: &[u8], out: &mut Out) -> Result<(), Error> {
                         .get(..count)
                         .and_then(|digits| std::str::from_utf8(digits).ok()?.parse::<i64>().ok());
                     match width {
+                        // A date gives up on a width its buffer could not hold, used or not.
+                        Some(width)
+                            if moment.date
+                                && usize::try_from(width).is_ok_and(|width| width > out.limit) =>
+                        {
+                            return Err(too_large(format));
+                        }
+                        None if moment.date => return Err(too_large(format)),
                         Some(width) if width <= i64::from(i32::MAX) => {
                             spec.precision = width;
                             at = at.saturating_add(count.saturating_sub(1));
@@ -352,6 +410,10 @@ fn write(moment: &Moment, format: &[u8], out: &mut Out) -> Result<(), Error> {
         }
         at = at.saturating_add(1);
     }
+    // A number may have been written past the end of a date's buffer, which Ruby sees here.
+    if out.fixed && out.bytes.len() >= out.limit {
+        return Err(too_large(format));
+    }
     Ok(())
 }
 
@@ -379,11 +441,16 @@ fn conversion<'a>(
         out.settle();
         let size = out.bytes.len().saturating_sub(from);
         convert_case(out.bytes.get_mut(from..).unwrap_or_default(), &spec);
-        // Unlike a name or a number, a nested format is padded even under `-`.
+        // Unlike a name or a number, a time's nested format is padded even under `-`.
         if let Ok(width) = usize::try_from(spec.precision)
             && width > size
+            && !(moment.date && spec.left)
         {
-            out.needs(width).map_err(full)?;
+            if !out.fixed {
+                out.needs(width).map_err(full)?;
+            } else if from.saturating_add(width) > out.limit {
+                return Err(too_large(format));
+            }
             let padding = vec![spec.pad_byte(); width.saturating_sub(size)];
             out.bytes.splice(from..from, padding);
         }
@@ -429,6 +496,7 @@ fn conversion<'a>(
         b'r' => nested(out, b"%I:%M:%S %p")?,
         b'R' => nested(out, b"%H:%M")?,
         b'T' | b'X' => nested(out, b"%H:%M:%S")?,
+        b'v' if moment.date => nested(out, b"%e-%^b-%Y")?,
         b'v' => nested(out, b"%e-%^b-%4Y")?,
         b'+' if moment.date => nested(out, b"%a %b %e %H:%M:%S %Z %Y")?,
         b'd' => small(out, b'0', 2, fields.mday)?,
@@ -527,7 +595,10 @@ fn number(
     value: i64,
 ) -> Result<(), Full> {
     let width = spec.width(default_width);
-    out.needs(width)?;
+    // A date's number is written without asking for room, and judged when the format ends.
+    if !out.fixed {
+        out.needs(width)?;
+    }
     let digits = value.unsigned_abs().to_string();
     let sign: &[u8] = if value < 0 { b"-" } else { b"" };
     let padding = width.saturating_sub(digits.len().saturating_add(sign.len()));
@@ -566,17 +637,24 @@ fn zone_offset(moment: &Moment, spec: &Spec, out: &mut Out) -> Result<(), Full> 
     let offset = offset.unsigned_abs();
     let (hours, minutes, seconds) = (offset / 3600, offset % 3600 / 60, offset % 60);
     let precision = spec.precision;
-    let narrowed = |limit: i64, taken: i64| {
-        if precision <= limit { 2 } else { precision.saturating_sub(taken) }
+    // The hours have two digits, and a date's have one under `-` when one is enough. A width
+    // wider than the whole is all given to the hours.
+    let least: i64 = if moment.date && spec.left && hours < 10 { 1 } else { 2 };
+    let narrowed = |taken: i64| {
+        if precision <= taken.saturating_add(least) {
+            least
+        } else {
+            precision.saturating_sub(taken)
+        }
     };
     // How many digits the hours get, and how many bytes follow them.
     let (hour_digits, room) = match spec.colons {
-        0 => (narrowed(5, 3), 3),
-        1 => (narrowed(6, 4), 4),
-        2 => (narrowed(9, 7), 7),
-        _ if offset % 3600 == 0 => (narrowed(3, 1), 3),
-        _ if offset % 60 == 0 => (narrowed(6, 4), 4),
-        _ => (narrowed(9, 7), 9),
+        0 => (narrowed(3), 3),
+        1 => (narrowed(4), 4),
+        2 => (narrowed(7), 7),
+        _ if offset % 3600 == 0 => (narrowed(1), 3),
+        _ if offset % 60 == 0 => (narrowed(4), 4),
+        _ => (narrowed(7), 9),
     };
     let hour_digits = usize::try_from(hour_digits).unwrap_or(2);
     out.needs(hour_digits.saturating_add(room))?;
@@ -658,4 +736,234 @@ fn iso_week_of(year: i64, mon: u32, mday: u32, wday: u32, yday: u32, look_back: 
     // The last days of December can belong to week 1 of the next year.
     let next_year = mon == 12 && matches!((wday, mday), (1, 29..=31) | (2, 30..=31) | (3, 31));
     if next_year { 1 } else { number }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::value::{Date, Str, Time};
+
+    /// 2024-01-01 00:01:58.123456789 UTC, a Monday.
+    fn utc() -> Time {
+        Time::utc(1_704_067_318, 123_456_789)
+    }
+
+    fn day(year: i64, month: u32, day: u32) -> Date {
+        Date::new(year, month, day).unwrap()
+    }
+
+    /// The result, or the error as the specs see it: its Ruby class and its message.
+    fn checked(result: Result<Str, crate::Error>) -> String {
+        match result {
+            Ok(text) => String::from_utf8(text.as_bytes().to_vec()).unwrap(),
+            Err(error) => {
+                let class = error.cause_class().unwrap_or("ArgumentError");
+                format!("{class}: {}", error.cause().unwrap_or(error.message()))
+            }
+        }
+    }
+
+    fn format(time: &Time, format: &str) -> String {
+        checked(time.strftime(&Str::new(format)))
+    }
+
+    fn format_date(date: &Date, format: &str) -> String {
+        checked(date.strftime(&Str::new(format)))
+    }
+
+    #[track_caller]
+    fn same(time: &Time, cases: &[(&str, &str)]) {
+        for (directive, expected) in cases {
+            assert_eq!(format(time, directive), *expected, "{directive}");
+        }
+    }
+
+    #[test]
+    fn every_directive() {
+        same(
+            &utc(),
+            &[
+                ("%Y-%m-%d %H:%M:%S", "2024-01-01 00:01:58"),
+                ("%a %A %b %B %h", "Mon Monday Jan January Jan"),
+                ("%C %y %G %g", "20 24 2024 24"),
+                ("%e|%k|%l|%I|%j", " 1| 0|12|12|001"),
+                ("%p %P", "AM am"),
+                ("%u %w %U %W %V", "1 1 00 01 01"),
+                ("%s %N %L", "1704067318 123456789 123"),
+                ("%z %:z %::z %:::z %Z", "+0000 +00:00 +00:00:00 +00 UTC"),
+                ("%c", "Mon Jan  1 00:01:58 2024"),
+                ("%D %x %F", "01/01/24 01/01/24 2024-01-01"),
+                ("%r|%R|%T|%X", "12:01:58 AM|00:01|00:01:58|00:01:58"),
+                ("%v", " 1-JAN-2024"),
+                ("%%|%n|%t", "%|\n|\t"),
+                ("plain é", "plain é"),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_week_of_the_year_at_its_edges() {
+        let on = |year, month, of_month| day(year, month, of_month).at_utc(0, 0, 0, 0).unwrap();
+        // The first days of 2021 belong to week 53 of 2020, and the last of 2024 to 2025.
+        same(&on(2021, 1, 1), &[("%G-%V %U %W %g", "2020-53 00 00 20")]);
+        same(&on(2024, 12, 30), &[("%G-%V %U %W %g", "2025-01 52 53 25")]);
+        same(&on(2020, 12, 31), &[("%G-%V %j", "2020-53 366")]);
+        same(&on(2023, 1, 1), &[("%G-%V %u %w", "2022-52 7 0")]);
+    }
+
+    #[test]
+    fn flags_change_case_and_padding() {
+        same(
+            &utc(),
+            &[
+                ("%^A|%#A|%#a|%#b|%^b", "MONDAY|MONDAY|MON|JAN|JAN"),
+                ("%#p|%#P|%^p|%^P|%#Z", "am|AM|AM|AM|utc"),
+                ("%^c|%#c", "MON JAN  1 00:01:58 2024|Mon Jan  1 00:01:58 2024"),
+                ("%-d|%_d|%0e|%-e|%-m|%-H|%-I|%-j", "1| 1|01|1|1|0|12|1"),
+                ("%_m|%_H|%_y|%_j|%0k|%0l", " 1| 0|24|  1|00|12"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_width_pads_and_a_minus_sign_cancels_it() {
+        same(
+            &utc(),
+            &[
+                ("%10A|%-10A|%010A|%_10A", "    Monday|Monday|0000Monday|    Monday"),
+                ("%3%|%03%|%5n", "  %|00%|    \n"),
+                ("%_5d|%-5d|%05e|%3S|%5d", "    1|1|00001|058|00001"),
+                ("%10Y|%_10Y|%-10Y|%_Y|%3Y", "0000002024|      2024|2024|2024|2024"),
+                ("%30c", "      Mon Jan  1 00:01:58 2024"),
+                // Unlike a name, a format of formats is padded under `-` too.
+                ("%-30c", "      Mon Jan  1 00:01:58 2024"),
+                ("%10Z|%-10Z", "       UTC|UTC"),
+                ("%10s|%-10s|%_12s", "1704067318|1704067318|  1704067318"),
+            ],
+        );
+    }
+
+    #[test]
+    fn years_before_ten_thousand_have_four_digits_and_a_sign() {
+        let year = |year| day(year, 1, 1).at_utc(0, 0, 0, 0).unwrap();
+        same(&year(5), &[("%Y|%_Y|%-Y|%3Y|%C|%y", "0005|   5|5|005|00|05")]);
+        same(&year(-5), &[("%Y|%10Y|%_10Y|%C|%y|%G", "-0005|-000000005|        -5|-1|95|-0006")]);
+        same(&year(12345), &[("%Y|%C|%y|%3Y|%v", "12345|123|45|12345| 1-JAN-12345")]);
+    }
+
+    #[test]
+    fn integers_past_ruby_s_small_ones_pad_before_their_sign() {
+        let far = Time::local(crate::value::Int::parse("-100000000000000000000").unwrap(), 0, 0);
+        let far = far.unwrap();
+        assert_eq!(format(&far, "%25s"), "000-100000000000000000000");
+        assert_eq!(format(&far, "%Y"), "-3168873848712");
+        let further = crate::value::Int::parse("-10000000000000000000000000000").unwrap();
+        let further = Time::local(further, 0, 0).unwrap();
+        assert_eq!(
+            format(&further, "%Y|%30Y"),
+            "-316887385068114307676|00000000-316887385068114307676"
+        );
+    }
+
+    #[test]
+    fn the_offset_in_all_its_forms() {
+        same(
+            &utc(),
+            &[("%-z|%_z|%10z|%_10z|%-10z", "-0000| +000|+000000000|      +000|-000000000")],
+        );
+        same(
+            &Time::at(0, 0, 34_215),
+            &[
+                ("%z|%:z|%::z|%:::z", "+0930|+09:30|+09:30:15|+09:30:15"),
+                ("%_z|%-z|%10z|%10:z|%Z", " +930|+0930|+000000930|+000009:30|"),
+            ],
+        );
+        same(&Time::at(0, 0, 34_200), &[("%:::z", "+09:30")]);
+        same(&Time::at(0, 0, -1800), &[("%z|%_z|%:z|%:::z", "-0030| -030|-00:30|-00:30")]);
+        same(&Time::at(0, 0, 0), &[("%z|%-z|%Z|%:::z", "+0000|+0000||+00")]);
+        same(&Time::at(0, 0, 32_400).with_zone("KST"), &[("%Z|%#Z|%8Z", "KST|kst|     KST")]);
+    }
+
+    #[test]
+    fn fractions_of_a_second_take_a_width_and_no_flag() {
+        same(
+            &utc(),
+            &[
+                ("%N|%3N|%6N|%12N|%1N", "123456789|123|123456|123456789000|1"),
+                ("%-N|%_3N|%03N|%L|%20L", "123456789|123|123|123|12345678900000000000"),
+            ],
+        );
+    }
+
+    #[test]
+    fn what_is_no_directive_prints_as_written() {
+        same(
+            &utc(),
+            &[
+                ("%Q|%+|%i|%J|%K|%f|%q", "%Q|%+|%i|%J|%K|%f|%q"),
+                ("%Ea|%EOy|%E5Y|%:a|%::::z", "%Ea|%EOy|%E5Y|%:a|%::::z"),
+                ("%Ec|%EY|%Od|%5EY|%OH", "Mon Jan  1 00:01:58 2024|2024|01|02024|00"),
+                // A fifth colon starts the count again.
+                ("%:::::z", "+00:00"),
+                ("%E|%:|%O", "%E|%:|%O"),
+                ("%2147483648d|%10-d|%1^a", "%2147483648d|%10-d|%1^a"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_format_that_ends_inside_a_directive_is_refused() {
+        for bad in ["%", "%-", "%10", "%Y %", "%^", "%_0"] {
+            assert_eq!(format(&utc(), bad), format!("ArgumentError: invalid format: {bad}"));
+        }
+    }
+
+    #[test]
+    fn the_result_takes_the_format_s_encoding_and_its_bytes() {
+        let binary = Str::from_bytes(b"%Y\xff\0%d".to_vec(), crate::value::Encoding::Binary);
+        let formatted = utc().strftime(&binary).unwrap();
+        assert_eq!(formatted.as_bytes(), b"2024\xff\x0001");
+        assert_eq!(formatted.encoding(), crate::value::Encoding::Binary);
+        assert!(utc().strftime(&Str::empty()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ruby_gives_up_where_its_buffer_would_pass_a_megabyte_per_byte_of_format() {
+        assert_eq!(format(&utc(), "%3932160d").len(), 3_932_160);
+        assert_eq!(format(&utc(), "%3932161d"), "Errno::ERANGE: Result too large - %3932161d");
+        assert_eq!(format(&utc(), "%1024d").len(), 1024);
+        assert_eq!(format(&utc(), "%999999999d"), "Errno::ERANGE: Result too large - %999999999d");
+        assert_eq!(format(&utc(), "%3932160A").len(), 3_932_160);
+        assert_eq!(format(&utc(), "%3932161A"), "Errno::ERANGE: Result too large - %3932161A");
+    }
+
+    #[test]
+    fn a_date_formats_by_its_own_rules() {
+        let date = day(2001, 2, 3);
+        for (directive, expected) in [
+            ("%Y-%m-%d %H:%M:%S", "2001-02-03 00:00:00"),
+            ("%Z|%z|%-z|%:::z|%-:z", "+00:00|+0000|+000|+00|+0:00"),
+            ("%s|%Q|%10s", "981158400|981158400000|0981158400"),
+            ("%+", "Sat Feb  3 00:00:00 +00:00 2001"),
+            (
+                "%c|%-30c|%26c",
+                "Sat Feb  3 00:00:00 2001|Sat Feb  3 00:00:00 2001|  Sat Feb  3 00:00:00 2001",
+            ),
+            // What a time refuses, a date prints.
+            ("%", "%"),
+            ("%-", "%-"),
+            ("%10", "%10"),
+            ("%:::::z|%::::z", "%:::::z|%::::z"),
+            ("%\0d", "%\0d"),
+        ] {
+            assert_eq!(format_date(&date, directive), expected, "{directive}");
+        }
+        assert_eq!(format_date(&day(-5, 2, 3), "%Y|%v|%C"), "-0005| 3-FEB--0005|-1");
+        // A date's buffer is a thousandth of a time's.
+        assert_eq!(format_date(&date, "%8191d").len(), 8191);
+        assert_eq!(format_date(&date, "%8192d"), "Errno::ERANGE: Result too large - %8192d");
+        assert_eq!(
+            format_date(&date, "%2147483648d"),
+            "Errno::ERANGE: Result too large - %2147483648d"
+        );
+    }
 }
