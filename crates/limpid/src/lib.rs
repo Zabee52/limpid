@@ -46,14 +46,15 @@ const RENDER_STACK_BYTES: usize = 256 << 20;
 /// share it, and parse with it. Cloning is cheap.
 #[derive(Clone)]
 pub struct Environment {
-    inner: Arc<Registry>,
+    registry: Arc<Registry>,
+    /// Kept beside the registry, so that the environment a render hands out can leave it out.
+    partials: Option<Arc<dyn Partials>>,
 }
 
 #[derive(Default)]
 struct Registry {
     tags: HashMap<String, Arc<dyn Tag>>,
     filters: HashMap<String, Arc<dyn Filter>>,
-    partials: Option<Arc<dyn Partials>>,
 }
 
 impl Environment {
@@ -78,17 +79,23 @@ impl Environment {
 
     /// The tag registered as `name`.
     pub fn tag(&self, name: &str) -> Option<Arc<dyn Tag>> {
-        self.inner.tags.get(name).cloned()
+        self.registry.tags.get(name).cloned()
     }
 
     /// The filter registered as `name`.
     pub fn filter(&self, name: &str) -> Option<Arc<dyn Filter>> {
-        self.inner.filters.get(name).cloned()
+        self.registry.filters.get(name).cloned()
     }
 
     /// The source of partials a render uses unless its options name another.
     pub fn partials(&self) -> Option<Arc<dyn Partials>> {
-        self.inner.partials.clone()
+        self.partials.clone()
+    }
+
+    /// The same tags and filters without the source of partials. A render hands this out, so
+    /// that a template parsed inside it does not own the partials it may be cached in.
+    pub(crate) fn without_partials(&self) -> Environment {
+        Environment { registry: self.registry.clone(), partials: None }
     }
 }
 
@@ -97,8 +104,8 @@ impl fmt::Debug for Environment {
         write!(
             f,
             "Environment({} tags, {} filters)",
-            self.inner.tags.len(),
-            self.inner.filters.len()
+            self.registry.tags.len(),
+            self.registry.filters.len()
         )
     }
 }
@@ -108,6 +115,7 @@ impl fmt::Debug for Environment {
 #[derive(Default)]
 pub struct EnvironmentBuilder {
     registry: Registry,
+    partials: Option<Arc<dyn Partials>>,
 }
 
 impl EnvironmentBuilder {
@@ -141,18 +149,18 @@ impl EnvironmentBuilder {
 
     /// Sets where `include` and `render` find their templates. A render may name another.
     pub fn partials(mut self, partials: impl Partials + 'static) -> EnvironmentBuilder {
-        self.registry.partials = Some(Arc::new(partials));
+        self.partials = Some(Arc::new(partials));
         self
     }
 
     pub fn build(self) -> Environment {
-        Environment { inner: Arc::new(self.registry) }
+        Environment { registry: Arc::new(self.registry), partials: self.partials }
     }
 }
 
 /// How a template is parsed. A template keeps its options, and its partials are parsed with
 /// them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ParseOptions {
     pub mode: ParseMode,
     /// Whether errors carry the line they happened on.
@@ -226,6 +234,13 @@ impl Template {
     ///
     /// In raise mode the first error comes back as `Err`. In inline mode the result holds the
     /// output, with each error's text where it happened, and every recorded error.
+    ///
+    /// The render runs on a thread of its own, started for this call and joined before it
+    /// returns. Objects, filters, tags and partials are therefore called on that thread: what
+    /// the caller keeps in a thread-local, such as an async runtime's handle or a tracing span,
+    /// is not there, and belongs in a register or in the object itself. A panic in one of them
+    /// ends the render with an `internal` error whose cause holds the panic's message, in
+    /// either render mode, and the output written so far is dropped.
     pub fn render(&self, globals: &Value, options: RenderOptions) -> Result<Rendered, Error> {
         let render = move || {
             let mut cx = Context::new(
@@ -234,13 +249,6 @@ impl Template {
                 globals.clone(),
                 options,
             );
-    ///
-    /// The render runs on a thread of its own, started for this call and joined before it
-    /// returns. Objects, filters, tags and partials are therefore called on that thread: what
-    /// the caller keeps in a thread-local, such as an async runtime's handle or a tracing span,
-    /// is not there, and belongs in a register or in the object itself. A panic in one of them
-    /// ends the render with an `internal` error whose cause holds the panic's message, in
-    /// either render mode, and the output written so far is dropped.
             self.render_root(&mut cx)
         };
         // The walk recurses once per nested body, so it runs on a stack sized for the cap.
@@ -291,14 +299,6 @@ impl Template {
     }
 }
 
-impl fmt::Debug for Template {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Template")
-            .field("name", &self.inner.name)
-            .field("root", &self.inner.root)
-            .finish()
-    }
-}
 /// The cause every panic in a render is reported under, followed by the panic's message.
 pub const RENDER_PANICKED: &str = "the render panicked";
 
@@ -313,3 +313,11 @@ fn render_panicked(panic: &(dyn Any + Send)) -> Error {
     })
 }
 
+impl fmt::Debug for Template {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Template")
+            .field("name", &self.inner.name)
+            .field("root", &self.inner.root)
+            .finish()
+    }
+}

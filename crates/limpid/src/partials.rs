@@ -11,8 +11,12 @@ pub enum Partial {
     /// The source, which the engine parses with the options of the including template.
     /// `name` is what errors print, as in `Liquid error (snippets/card line 3)`.
     Source { name: String, source: String },
-    /// A template the host parsed with the options it was given, and may keep across renders.
-    /// Errors print the name it was parsed under.
+    /// A template the host parsed itself, with `cx.environment()` and the options `load` was
+    /// given, and may keep across renders. Errors print the name it was parsed under.
+    ///
+    /// Parse it with the environment of the context and not with one the host holds: the
+    /// context's has no source of partials, so a cache of such templates may live in the very
+    /// `Partials` an environment owns without the two keeping each other alive.
     Template(Template),
 }
 
@@ -26,6 +30,10 @@ impl Partial {
 pub trait Partials: Send + Sync {
     /// Loads the partial `name`. The engine asks once per name and parse mode in a render and
     /// caches the result for the rest of it.
+    ///
+    /// `options` are those of the template being rendered, with `name` set to the partial's
+    /// name. A host that parses the source itself parses with them, after replacing `name`
+    /// when errors should print another, and may key its cache of templates by them.
     ///
     /// When there is no such partial, the error says so: Liquid has no wording of its own.
     fn load(&self, name: &str, options: &ParseOptions, cx: &Context) -> Result<Partial, Error>;

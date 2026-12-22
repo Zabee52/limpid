@@ -108,7 +108,7 @@ impl Context {
     ) -> Context {
         Context {
             partials: options.partials.or_else(|| env.partials()),
-            env,
+            env: env.without_partials(),
             parse_options,
             globals,
             current: Frame::default(),
@@ -304,8 +304,9 @@ impl Context {
     // Partials.
 
     /// The partial `name`, loaded through [`Partials`], parsed with the options of the
-    /// template being rendered and cached for the rest of the render. A parse failure is not
-    /// cached and comes back as an error under the partial's name.
+    /// template being rendered under the partial's own name, and cached for the rest of the
+    /// render. A parse failure is not cached and comes back as an error under the partial's
+    /// name.
     pub fn partial(&mut self, name: &str) -> Result<Template, Error> {
         let key = (name.to_string(), self.parse_options.mode);
         if let Some(cached) = self.partial_cache.get(&key) {
@@ -317,12 +318,11 @@ impl Context {
                 "This liquid context does not allow includes.",
             ));
         };
-        let partial = partials.load(name, &self.parse_options, self)?;
-        let template = match partial {
+        let options = ParseOptions { name: Some(name.to_string()), ..self.parse_options.clone() };
+        let template = match partials.load(name, &options, self)? {
             Partial::Template(template) => template,
             Partial::Source { name, source } => {
-                let options =
-                    ParseOptions { name: Some(name.clone()), ..self.parse_options.clone() };
+                let options = ParseOptions { name: Some(name.clone()), ..options };
                 self.env.parse(&source, &options).map_err(|error| error.named(&name))?
             }
         };
@@ -412,6 +412,10 @@ impl Context {
 
     // Options.
 
+    /// The tags and filters of the render. It carries no default source of partials, which the
+    /// render reaches through [`Context::partial`]: a template parsed with it, as a
+    /// [`Partials`] does to hand back [`Partial::Template`], does not keep that source alive
+    /// and may be cached inside it.
     pub fn environment(&self) -> &Environment {
         &self.env
     }
@@ -503,19 +507,19 @@ pub(crate) struct SelfDrop {
     depth: usize,
 }
 
-impl Object for SelfDrop {
-    fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
-        match cx.resolve(self.depth, key)? {
-            None if cx.strict_variables() => {
 fn self_drop(depth: usize) -> Value {
     Value::Object(Arc::new(SelfDrop { depth }))
 }
 
-                let key = value::to_s(key, cx)?;
+impl Object for SelfDrop {
     /// One lookup answers both of the reference's questions, whether the key is defined and
     /// what it holds. The reference turns an undefined-variable error from the second into nil,
     /// which only its first-environment rule for strict variables can raise, and limpid does
     /// not have that rule.
+    fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
+        match cx.resolve(self.depth, key)? {
+            None if cx.strict_variables() => {
+                let key = value::to_s(key, cx)?;
                 Err(undefined_variable(&key.to_string_lossy()))
             }
             found => Ok(found),
