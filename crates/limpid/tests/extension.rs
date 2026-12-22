@@ -17,8 +17,9 @@ use limpid::syntax::{TokenKind, closing_tag, trims_after};
 use limpid::value::{self, to_integer, to_s, truthy};
 use limpid::{
     Arity, Body, Condition, Construct, Context, Ended, Environment, Error, ErrorKind, Expr, Filter,
-    Grammar, Interrupt, Node, Object, Output, ParseMode, ParseOptions, Partial, Partials,
-    Registers, RenderMode, RenderOptions, Rendered, Str, Tag, TagParser, Template, Value, Variable,
+    Grammar, Int, Interrupt, Node, Object, Output, ParseMode, ParseOptions, Partial, Partials,
+    Registers, RenderMode, RenderOptions, Rendered, Str, Tag, TagParser, Template, Timestamp,
+    Value, Variable,
 };
 
 // A lazy host object: it resolves one key at a time and records each key it was asked for.
@@ -853,8 +854,47 @@ impl Node for Section {
     }
 }
 
+/// `{% here %}`: what a tag can ask about where it stands, in the template while it is parsed
+/// and in the render while it runs: the clock, the render mode, the template's name and
+/// whether `include` is allowed. It counts its renders in the counter `seen`, which a template
+/// reads as a variable.
+#[derive(Debug)]
+struct Here {
+    parsed: String,
+}
+
+fn parse_here(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
+    let parsed = format!(
+        "{} {:?} {}:{} liquid={}",
+        parser.name(),
+        parser.mode(),
+        parser.options().name.as_deref().unwrap_or("-"),
+        parser.line().unwrap_or(0),
+        parser.in_liquid_tag(),
+    );
+    Ok(Box::new(Here { parsed }))
+}
+
+impl Node for Here {
+    fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        let seen = cx.counter("seen");
+        *seen = seen.add(&Int::ONE)?;
+        let now = cx.now().map_or(0, |now| now.seconds);
+        out.push_str(&format!(
+            "<{} | {:?} {} now={now}{:+} include={}>",
+            self.parsed,
+            cx.mode(),
+            cx.template_name().unwrap_or("-"),
+            cx.utc_offset(),
+            !cx.tag_disabled("include"),
+        ));
+        Ok(())
+    }
+}
+
 fn tag_environment() -> limpid::EnvironmentBuilder {
     Environment::builder()
+        .tag("here", parse_here)
         .tag("tabs", parse_tabs)
         .tag("check", parse_check)
         .tag("say", parse_say)
@@ -961,6 +1001,41 @@ fn a_tag_renders_a_partial_in_a_frame_of_its_own() {
     );
     assert_eq!(show("{% section 'again' %}"), "Liquid error (again line 1): Nesting too deep");
     assert_eq!(show("{% section 'none' %}"), "Liquid error (line 1): No such template 'none'");
+}
+
+#[test]
+fn a_tag_knows_where_it_stands_in_the_template_and_in_the_render() {
+    let env = tag_environment().build();
+    let options = ParseOptions {
+        mode: ParseMode::Strict,
+        line_numbers: true,
+        name: Some("page".to_string()),
+    };
+    let template = env.parse("\n{% here %}\n{% liquid\n  here\n%} {{ seen }}", &options).unwrap();
+    let rendered = template
+        .render(
+            &Value::Nil,
+            RenderOptions {
+                mode: RenderMode::Raise,
+                now: Some(Timestamp { seconds: 1_700_000_000, nanos: 0 }),
+                utc_offset: 3600,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&rendered.output),
+        "\n<here Strict page:2 liquid=false | Raise page now=1700000000+3600 include=true>\n\
+         <here Strict page:4 liquid=true | Raise page now=1700000000+3600 include=true> 2"
+    );
+
+    // Inside `section`, which disables `include` as `render` does, a tag can tell.
+    let partials = sources(&[("part", "{% here %}")]);
+    let options = RenderOptions { partials: Some(Arc::new(partials)), ..RenderOptions::default() };
+    assert_eq!(
+        render(&env, "{% section 'part' %}", &Value::Nil, options),
+        "<here Strict2 part:1 liquid=false | Inline part now=0+0 include=false>"
+    );
 }
 
 // Partials the host parses itself and keeps across renders, registered on the environment.
