@@ -171,7 +171,7 @@ fn sorted(
     if by_property && !items.iter().all(value::has_subscript) {
         return Ok(Value::Nil);
     }
-    let sorted = merge_sort(items, &mut |a, b| {
+    let sorted = value::sort_by(items, &mut |a, b| {
         let ordering = if by_property {
             // The property is read when two items are compared, as the reference's block
             // does, so a single item is never asked for it.
@@ -184,37 +184,6 @@ fn sorted(
         ordering.ok_or_else(|| value::cannot_compare(a, b))
     })?;
     Ok(Value::from(sorted))
-}
-
-/// A stable merge sort whose comparison may fail: the first error ends the sort. The standard
-/// library's sort takes no fallible comparison, and it may panic on an order that is not
-/// total, which a NaN or a host object can give.
-///
-/// Ruby's `sort` is the C library's `qsort_r`, so where it leaves items that compare equal
-/// depends on the platform. glibc's is this merge sort: halve, sort both halves, and merge
-/// taking the left item unless it is greater. Apple's is not stable for longer lists. This
-/// follows glibc, the library of the Linux servers Liquid runs on: equal items keep their
-/// places, and the comparisons happen in the same order. The recursion is as deep as the
-/// logarithm of the length.
-fn merge_sort<F>(mut items: Vec<Value>, compare: &mut F) -> Result<Vec<Value>, Error>
-where
-    F: FnMut(&Value, &Value) -> Result<Ordering, Error>,
-{
-    if items.len() <= 1 {
-        return Ok(items);
-    }
-    let right = items.split_off(items.len() / 2);
-    let left = merge_sort(items, compare)?;
-    let right = merge_sort(right, compare)?;
-    let mut merged = Vec::with_capacity(left.len().saturating_add(right.len()));
-    let (mut left, mut right) = (left.into_iter().peekable(), right.into_iter().peekable());
-    while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
-        let next = if compare(a, b)? == Ordering::Greater { right.next() } else { left.next() };
-        merged.extend(next);
-    }
-    merged.extend(left);
-    merged.extend(right);
-    Ok(merged)
 }
 
 /// `sort`'s order: Ruby's `<=>`, with nil after everything else. Two values `<=>` has no
@@ -497,33 +466,6 @@ mod tests {
         for filter in ["compact: 'a'", "where: 'a'", "sum: 'a'", "map: 'a'"] {
             assert_eq!(render(&format!("{{{{ one | {filter} }}}}"), &globals), error, "{filter}");
         }
-    }
-
-    #[test]
-    fn the_sort_is_stable_and_stops_at_the_first_error() {
-        let items: Vec<Value> = [3, 1, 2, 1, 3, 2, 1].into_iter().map(Value::from).collect();
-        // Odd and even numbers compare equal, so each kind keeps its order.
-        let parity = |value: &Value| value.as_int().and_then(Int::as_i64).unwrap() % 2;
-        let sorted = merge_sort(items.clone(), &mut |a, b| Ok(parity(a).cmp(&parity(b)))).unwrap();
-        let sorted: Vec<i64> =
-            sorted.iter().map(|v| v.as_int().unwrap().as_i64().unwrap()).collect();
-        assert_eq!(sorted, [2, 2, 3, 1, 1, 3, 1]);
-
-        let mut asked = 0;
-        let failed = merge_sort(items.clone(), &mut |_, _| {
-            asked += 1;
-            if asked == 3 { Err(Error::argument("stop")) } else { Ok(Ordering::Less) }
-        });
-        assert_eq!(failed.unwrap_err().message(), "stop");
-        assert_eq!(asked, 3);
-
-        // An order that contradicts itself still ends, with every item kept.
-        let mut flip = false;
-        let shuffled = merge_sort(items, &mut |_, _| {
-            flip = !flip;
-            Ok(if flip { Ordering::Greater } else { Ordering::Less })
-        });
-        assert_eq!(shuffled.unwrap().len(), 7);
     }
 
     #[test]

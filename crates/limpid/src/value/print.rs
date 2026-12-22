@@ -55,13 +55,17 @@ fn write_at(value: &Value, cx: &mut Context, out: &mut Output, depth: usize) -> 
 /// `{"a" => 1, key: 2}`, wherever it is nested. `cycle` writes its values with this one.
 pub fn ruby_to_s(value: &Value, cx: &mut Context) -> Result<Str, Error> {
     match value {
-        Value::Array(_) | Value::Hash(_) => {
-            let mut bytes = Vec::new();
-            ruby_inspect(value, cx, &mut bytes, 0)?;
-            Ok(Str::from_bytes(bytes, Encoding::Utf8))
-        }
+        Value::Array(_) | Value::Hash(_) => ruby_inspect(value, cx),
         other => to_s(other, cx),
     }
+}
+
+/// Ruby's own `inspect`, where [`inspect`] is Liquid's: an array or a hash as Ruby 3.4 and
+/// later print it, and everything else as Liquid does.
+pub fn ruby_inspect(value: &Value, cx: &mut Context) -> Result<Str, Error> {
+    let mut bytes = Vec::new();
+    ruby_inspect_into(value, cx, &mut bytes, 0)?;
+    Ok(Str::from_bytes(bytes, Encoding::Utf8))
 }
 
 /// Ruby's `Array#join` without a separator: a nested array is joined in turn, and every other
@@ -91,9 +95,7 @@ fn join_into(
     Ok(())
 }
 
-/// Ruby's own `inspect` of an array or a hash, as Ruby 3.4 and later print it. Everything else
-/// is inspected as Liquid does.
-fn ruby_inspect(
+fn ruby_inspect_into(
     value: &Value,
     cx: &mut Context,
     out: &mut Vec<u8>,
@@ -109,7 +111,7 @@ fn ruby_inspect(
                 if at > 0 {
                     out.extend_from_slice(b", ");
                 }
-                ruby_inspect(item, cx, out, deeper)?;
+                ruby_inspect_into(item, cx, out, deeper)?;
             }
             out.push(b']');
         }
@@ -125,11 +127,11 @@ fn ruby_inspect(
                         out.extend_from_slice(b": ");
                     }
                     key => {
-                        ruby_inspect(key, cx, out, deeper)?;
+                        ruby_inspect_into(key, cx, out, deeper)?;
                         out.extend_from_slice(b" => ");
                     }
                 }
-                ruby_inspect(item, cx, out, deeper)?;
+                ruby_inspect_into(item, cx, out, deeper)?;
             }
             out.push(b'}');
         }
@@ -139,12 +141,12 @@ fn ruby_inspect(
 }
 
 /// A symbol that is a hash key, as Ruby writes it before the colon: bare when it reads as a
-/// label, such as `key` or `empty?`, and in quotes otherwise.
+/// label, such as `key` or `empty?`, and in quotes otherwise. A label is a name Ruby writes
+/// bare as a symbol, less the ones that start a variable or end as an operator does.
 fn symbol_key(name: &str) -> String {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
-    let body = name.strip_suffix(['?', '!']).unwrap_or(name);
-    let label = body.chars().next().is_some_and(|c| word(c) && !c.is_ascii_digit())
-        && body.chars().all(word);
+    let operator = |c: char| "+-*/`%^&|]<=>~@".contains(c);
+    let label =
+        is_symbol_name(name) && !name.starts_with(['@', '$', '!']) && !name.ends_with(operator);
     if label { name.to_string() } else { inspect_str(&Str::new(name)) }
 }
 
@@ -272,7 +274,7 @@ pub fn inspect_str(s: &Str) -> String {
                     .is_some_and(|next| matches!(next.first(), Some(b'{' | b'$' | b'@')));
                 out.push_str(if interpolates { "\\#" } else { "#" });
             }
-            Some(c) if unicode && !c.is_control() => out.push(c),
+            Some(c) if unicode && !c.is_control() && !is_unprintable(c) => out.push(c),
             Some(c) if c.is_ascii() && !c.is_control() => out.push(c),
             Some(c) if unicode && (c as u32) <= 0xffff => {
                 out.push_str(&format!("\\u{:04X}", c as u32))
@@ -285,15 +287,68 @@ pub fn inspect_str(s: &Str) -> String {
     out
 }
 
-fn inspect_symbol(name: &str) -> String {
-    let mut chars = name.chars();
-    let plain = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name
-            .trim_end_matches(['?', '!', '='])
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && name.chars().filter(|c| matches!(c, '?' | '!' | '=')).count() <= 1;
-    if plain { format!(":{name}") } else { format!(":{}", inspect_str(&Str::new(name))) }
+/// A character that is no control character and that Ruby still escapes, because Unicode
+/// gives it nothing to print: the line and paragraph separators, and the code points that
+/// are set aside as no character at all. Ruby escapes every unassigned code point, which
+/// takes a table of Unicode that this does not carry.
+fn is_unprintable(c: char) -> bool {
+    let point = u32::from(c);
+    matches!(c, '\u{2028}' | '\u{2029}')
+        || (0xfdd0..=0xfdef).contains(&point)
+        || point & 0xfffe == 0xfffe
+}
+
+/// Ruby's `Symbol#inspect`: the name after a colon, in quotes unless Ruby's parser reads it
+/// as a symbol without them.
+pub(super) fn inspect_symbol(name: &str) -> String {
+    if is_symbol_name(name) {
+        format!(":{name}")
+    } else {
+        format!(":{}", inspect_str(&Str::new(name)))
+    }
+}
+
+/// Whether Ruby writes a symbol of this name without quotes, which is `rb_enc_symname_type`
+/// of its `symbol.c`: an operator a class may define, an identifier that may end in one of
+/// `?`, `!` and `=`, or a global, instance or class variable. A character outside ASCII is a
+/// letter to Ruby, whatever it is.
+fn is_symbol_name(name: &str) -> bool {
+    const OPERATORS: &[&str] = &[
+        "|", "^", "&", "<=>", "==", "===", "=~", ">", ">=", "<", "<=", "<<", ">>", "+", "-", "*",
+        "/", "%", "**", "~", "+@", "-@", "[]", "[]=", "`", "!", "!=", "!~",
+    ];
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
+    // An identifier, and after it nothing or one of `endings`.
+    let identifier = |text: &str, endings: &[&str]| {
+        let body = text.trim_end_matches(|c: char| !word(c));
+        let ending = text.strip_prefix(body).unwrap_or_default();
+        body.starts_with(|c: char| word(c) && !c.is_ascii_digit())
+            && body.chars().all(word)
+            && (ending.is_empty() || endings.contains(&ending))
+    };
+    // `$~` and its kin, `$-w`, and `$1`.
+    let special = |text: &str| {
+        let mut rest = text.chars();
+        match rest.next() {
+            Some(c) if "~*$?!@/\\;,.=:<>\"&`'+0".contains(c) => rest.next().is_none(),
+            Some('-') => rest.next().is_some_and(word) && rest.next().is_none(),
+            Some(c) => c.is_ascii_digit() && rest.all(|c| c.is_ascii_digit()),
+            None => false,
+        }
+    };
+    if name.chars().any(char::is_control) {
+        return false;
+    }
+    if OPERATORS.contains(&name) {
+        return true;
+    }
+    if let Some(global) = name.strip_prefix('$') {
+        return special(global) || identifier(global, &[]);
+    }
+    if let Some(variable) = name.strip_prefix("@@").or_else(|| name.strip_prefix('@')) {
+        return identifier(variable, &[]);
+    }
+    identifier(name, &["?", "!", "="])
 }
 
 #[cfg(test)]
@@ -336,8 +391,28 @@ mod tests {
         assert_eq!(inspect_str(&Str::new("#{x} # é")), r##""\#{x} # é""##);
         assert_eq!(inspect_str(&Str::new("\u{1}")), r#""\u0001""#);
         assert_eq!(inspect_str(&Str::from_bytes(vec![0xff, b'a'], Encoding::Binary)), r#""\xFFa""#);
-        assert_eq!(inspect_symbol("foo"), ":foo");
-        assert_eq!(inspect_symbol("foo bar"), ":\"foo bar\"");
+        // The separators and the code points that are no character are escaped. A space of
+        // another width and a character of no width are not.
+        let odd = Str::new("a\u{2028}\u{2029}\u{ffff}\u{fdd0}\u{1fffe}\u{200b}\u{a0}");
+        assert_eq!(inspect_str(&odd), "\"a\\u2028\\u2029\\uFFFF\\uFDD0\\u{1FFFE}\u{200b}\u{a0}\"");
+    }
+
+    #[test]
+    fn symbols_inspect_like_ruby() {
+        let bare = [
+            "foo", "A", "a?", "a!", "a=", "_", "é", "→", "+", "[]", "[]=", "<=>", "===", "!", "+@",
+            "<<", "`", "$a", "$1", "$~", "$-w", "@a", "@@a",
+        ];
+        for name in bare {
+            assert_eq!(inspect_symbol(name), format!(":{name}"));
+        }
+        let quoted = [
+            "foo bar", "a?=", "&&", "=", "", "9", "$-", "$01", "@", "@1", "@a=", "a\tb", "!a",
+            "a.b", "[a",
+        ];
+        for name in quoted {
+            assert_eq!(inspect_symbol(name), format!(":{}", inspect_str(&Str::new(name))));
+        }
     }
 
     #[test]
@@ -355,6 +430,9 @@ mod tests {
             ("a-b", "\"a-b\""),
             ("@a", "\"@a\""),
             ("+", "\"+\""),
+            ("$a", "\"$a\""),
+            ("!", "\"!\""),
+            ("🚀", "🚀"),
             ("", "\"\""),
         ];
         for (name, text) in cases {

@@ -28,6 +28,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 
 use limpid::error::invalid_template_encoding;
+use limpid::value::Date;
 use limpid::{
     Environment, Limits, ParseMode, ParseOptions, Partials, RenderMode, RenderOptions, Template,
     Timestamp, Value,
@@ -208,7 +209,7 @@ fn limits(limits: &Json) -> Limits {
 /// Reads `2024-01-01T00:01:58Z` or `2024-01-01T09:01:58.5+09:00`: the instant, and the zone in
 /// seconds east of UTC.
 fn iso8601(text: &str) -> Option<(Timestamp, i32)> {
-    let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let number = |from: usize, to: usize| text.get(from..to)?.parse::<u32>().ok();
     let literal = |at: usize, expected: &str| text.get(at..at.saturating_add(1)) == Some(expected);
     let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
     let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
@@ -217,13 +218,7 @@ fn iso8601(text: &str) -> Option<(Timestamp, i32)> {
         && literal(10, "T")
         && literal(13, ":")
         && literal(16, ":");
-    let in_range = (0..=9999).contains(&year)
-        && (1..=12).contains(&month)
-        && (1..=31).contains(&day)
-        && (0..24).contains(&hour)
-        && (0..60).contains(&minute)
-        && (0..=60).contains(&second);
-    if !shaped || !in_range {
+    if !shaped {
         return None;
     }
     let rest = text.get(19..)?;
@@ -239,7 +234,7 @@ fn iso8601(text: &str) -> Option<(Timestamp, i32)> {
     let offset = match zone {
         "Z" => 0,
         _ => {
-            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            let east = if zone.starts_with('-') { -1i32 } else { 1 };
             let hours =
                 zone.get(1..3)?.parse::<i32>().ok().filter(|hours| (0..24).contains(hours))?;
             let minutes =
@@ -247,33 +242,13 @@ fn iso8601(text: &str) -> Option<(Timestamp, i32)> {
             if zone.get(3..4) != Some(":") || zone.len() != 6 {
                 return None;
             }
-            seconds_east(sign, hours, minutes)
+            hours.checked_mul(3600)?.checked_add(minutes.checked_mul(60)?)?.checked_mul(east)?
         }
     };
-    let seconds =
-        unix_seconds(year, month, day, hour, minute, second).checked_sub(i64::from(offset))?;
-    Some((Timestamp { seconds, nanos }, offset))
-}
-
-// The caller checked every field's range, so nothing here can overflow.
-#[allow(clippy::arithmetic_side_effects)]
-fn seconds_east(sign: i32, hours: i32, minutes: i32) -> i32 {
-    sign * (hours * 3600 + minutes * 60)
-}
-
-/// Seconds since the Unix epoch of a UTC date and time.
-// The caller checked every field's range, so nothing here can overflow.
-#[allow(clippy::arithmetic_side_effects)]
-fn unix_seconds(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
-    // Days since 1970-01-01 in the proleptic Gregorian calendar, counted in 400-year eras
-    // that start in March.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    days * 86_400 + hour * 3600 + minute * 60 + second
+    // The calendar is the engine's: the day, then the time of day in that zone.
+    let day = Date::new(i64::from(year), month, day)?;
+    let moment = day.at(hour, minute, second, nanos, offset)?;
+    Some((Timestamp { seconds: moment.unix_seconds()?, nanos }, offset))
 }
 
 /// Answers one line. `None` when the line needs no answer.
@@ -426,5 +401,12 @@ mod tests {
             Some((Timestamp { seconds: -1, nanos: 0 }, 0))
         );
         assert_eq!(iso8601("yesterday"), None);
+        // A day or a time of day the calendar does not have is no clock.
+        assert_eq!(iso8601("2023-02-29T00:00:00Z"), None);
+        assert_eq!(iso8601("2024-02-29T24:00:00Z"), None);
+        assert_eq!(
+            iso8601("2024-02-29T23:59:59.25-05:30"),
+            Some((Timestamp { seconds: 1_709_270_999, nanos: 250_000_000 }, -19_800))
+        );
     }
 }

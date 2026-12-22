@@ -215,11 +215,8 @@ fn float(f: f64, out: &mut String) -> Result<(), Error> {
         out.push_str("0.0");
         return Ok(());
     }
-    // Rust's `{:e}` writes the shortest digits that read back as the same float: `1.2345e-5`.
-    let scientific = format!("{:e}", f.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    // The digits are the ones Ruby's `Float#to_s` prints. Only the layout is the gem's.
+    let (digits, exponent) = value::float_digits(f);
     let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
     // The value is DIGITS times ten to this power.
     let scale = exponent.saturating_sub(count.saturating_sub(1));

@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::hash::{Hash as _, Hasher};
 use std::sync::Arc;
 
+use super::print::inspect_symbol;
 use super::{
     Int, Value, compare_int_float, find_bytes, float_to_s, is_temporal, temporal_key_eq,
     temporal_key_hash, to_s,
@@ -293,19 +294,54 @@ pub fn order(left: &Value, right: &Value, op: OrderOp, cx: &mut Context) -> Resu
 
 /// The error Ruby raises when it is asked to order two values that have no order: by `<` and
 /// its relatives in a condition, and by a sort whose block has no answer for two items.
-pub(crate) fn cannot_compare(left: &Value, right: &Value) -> Error {
+pub fn cannot_compare(left: &Value, right: &Value) -> Error {
     comparison_failed(left.class_name(), &comparison_operand(right))
+}
+
+/// Ruby's `sort` with a block: a stable merge sort whose comparison may fail: the first error ends the sort. The standard
+/// library's sort takes no fallible comparison, and it may panic on an order that is not
+/// total, which a NaN or a host object can give.
+///
+/// Ruby's `sort` is the C library's `qsort_r`, so where it leaves items that compare equal
+/// depends on the platform. glibc's is this merge sort: halve, sort both halves, and merge
+/// taking the left item unless it is greater. Apple's is not stable for longer lists. This
+/// follows glibc, the library of the Linux servers Liquid runs on: equal items keep their
+/// places, and the comparisons happen in the same order. The recursion is as deep as the
+/// logarithm of the length.
+pub fn sort_by<F>(mut items: Vec<Value>, compare: &mut F) -> Result<Vec<Value>, Error>
+where
+    F: FnMut(&Value, &Value) -> Result<Ordering, Error>,
+{
+    if items.len() <= 1 {
+        return Ok(items);
+    }
+    let right = items.split_off(items.len() / 2);
+    let left = sort_by(items, compare)?;
+    let right = sort_by(right, compare)?;
+    let mut merged = Vec::with_capacity(left.len().saturating_add(right.len()));
+    let (mut left, mut right) = (left.into_iter().peekable(), right.into_iter().peekable());
+    while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
+        let next = if compare(a, b)? == Ordering::Greater { right.next() } else { left.next() };
+        merged.extend(next);
+    }
+    merged.extend(left);
+    merged.extend(right);
+    Ok(merged)
 }
 
 fn is_number(value: &Value) -> bool {
     matches!(value, Value::Int(_) | Value::Float(_))
 }
 
-/// How Ruby names the right operand of a failed comparison: a number that fits a machine word
-/// by its text, anything else by its class.
+/// How Ruby names the right operand of a failed comparison: by its `inspect` when Ruby keeps
+/// the value in the reference itself, which is nil, a boolean, a symbol, a float and an
+/// integer that fits a machine word less two bits, and by its class otherwise.
 fn comparison_operand(value: &Value) -> String {
     const FIXNUM_MAX: i64 = (1 << 62) - 1;
     match value {
+        Value::Nil => "nil".to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Symbol(name) => inspect_symbol(name),
         Value::Int(n)
             if n.as_i64().is_some_and(|n| (-FIXNUM_MAX - 1..=FIXNUM_MAX).contains(&n)) =>
         {
@@ -419,6 +455,33 @@ pub fn is_blank(value: &Value, cx: &mut Context) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sort_is_stable_and_stops_at_the_first_error() {
+        let items: Vec<Value> = [3, 1, 2, 1, 3, 2, 1].into_iter().map(Value::from).collect();
+        // Odd and even numbers compare equal, so each kind keeps its order.
+        let parity = |value: &Value| value.as_int().and_then(Int::as_i64).unwrap() % 2;
+        let sorted = sort_by(items.clone(), &mut |a, b| Ok(parity(a).cmp(&parity(b)))).unwrap();
+        let sorted: Vec<i64> =
+            sorted.iter().map(|v| v.as_int().unwrap().as_i64().unwrap()).collect();
+        assert_eq!(sorted, [2, 2, 3, 1, 1, 3, 1]);
+
+        let mut asked = 0;
+        let failed = sort_by(items.clone(), &mut |_, _| {
+            asked += 1;
+            if asked == 3 { Err(Error::argument("stop")) } else { Ok(Ordering::Less) }
+        });
+        assert_eq!(failed.unwrap_err().message(), "stop");
+        assert_eq!(asked, 3);
+
+        // An order that contradicts itself still ends, with every item kept.
+        let mut flip = false;
+        let shuffled = sort_by(items, &mut |_, _| {
+            flip = !flip;
+            Ok(if flip { Ordering::Greater } else { Ordering::Less })
+        });
+        assert_eq!(shuffled.unwrap().len(), 7);
+    }
     use crate::{Environment, ParseOptions, RenderOptions};
 
     /// `leaf` wrapped in `levels` arrays, each a new allocation.

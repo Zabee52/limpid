@@ -65,16 +65,18 @@ name it in your report instead.
   template or from data. No unbounded recursion. No `unsafe`. Clippy denies these outside tests
   (`[workspace.lints]` in `Cargo.toml`), so use `get`, `first`, `split_at_checked`,
   `saturating_add` and `checked_*`, and do not answer a lint with `#[allow]`. The tree has
-  three `#[allow(clippy::arithmetic_side_effects)]`, each on arithmetic whose bounds its
-  comment proves: the limbs of `value/num.rs`, and `seconds_east` and `unix_seconds` of the
-  spec server. They are the whole list, not a precedent.
+  one `#[allow(clippy::arithmetic_side_effects)]`, on arithmetic whose bounds its comment
+  proves: the limbs of `value/num.rs`. It is the whole list, not a precedent.
 - **Never hang.** Anything that reads a template reads it once. A scanner that fails at one
   place and starts again one byte later, scanning the same run each time, takes time that
   grows with the square of the template's length. Resume after the run you just scanned
   (`syntax/legacy.rs` says how at its top), and remember that a search found nothing instead
   of repeating it.
   `tests/never_panics.rs` parses 200 KB of each repeated shape within a time limit: add the
-  shape that is worst for a scanner you write to `long_templates` there.
+  shape that is worst for a scanner you write to `long_templates` there. The same holds for
+  what a filter reads: a filter that searches or rewrites text goes into
+  `the_string_filters_read_long_text_once`, and every filter into `FILTER_NAMES`, which the
+  generated templates call with arguments it was not written for.
 - **Liquid's output is the default.** Behaviour Ruby Liquid does not have is opt-in, through a
   field of `RenderOptions` or `ParseOptions` that defaults to off.
 - **A new dependency needs a reason** in the commit message. Prefer the standard library.

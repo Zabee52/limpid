@@ -17,21 +17,18 @@
 //!   drop and has none fails with Ruby's `NoMethodError`.
 //!
 //! [`HashSubclass`] is an object of a subclass of Hash. The functions at the end are Ruby's own
-//! where Liquid's differ or the engine has none: `to_s` and `inspect` as Ruby 3.4 and later
-//! write them, `[]`, a block's `|key, value|`, and `NoMethodError`.
+//! where the engine has none: `[]`, a block's `|key, value|`, and `NoMethodError`. Ruby's own
+//! `to_s`, `inspect`, order and sort are the engine's.
 
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use limpid::error::undefined_variable;
-use limpid::value::{self, float_to_s, inspect_str};
+use limpid::value;
 use limpid::{Context, Error, Hash, Object, Str, Value};
 
 use crate::markers::BigDecimal;
-
-/// How deep [`ruby_inspect`] follows nested arrays and hashes, as deep as the engine's own.
-const MAX_DEPTH: usize = 256;
 
 /// A Ruby method that takes no argument and gives a `T`.
 pub type Getter<T> = fn(&Instance, &mut Context) -> Result<T, Error>;
@@ -322,27 +319,19 @@ fn enumerable(name: &str, items: Vec<Value>, cx: &mut Context) -> Result<Option<
         "count" => Value::from(items.len()),
         "min" => extreme(items, Ordering::Less, cx)?,
         "max" => extreme(items, Ordering::Greater, cx)?,
-        "sort" => Value::from(sort(items, cx)?),
+        "sort" => Value::from(value::sort_by(items, &mut |a, b| order(a, b, cx))?),
         _ => return Ok(None),
     }))
 }
 
-/// Ruby's `<=>` between two items a method of `Enumerable` orders, or its `ArgumentError`.
+/// Ruby's `<=>` between two items a method of `Enumerable` orders, or its `ArgumentError`,
+/// worded as the engine words it. Raised from a method of a drop and not from a filter, it
+/// reaches the template as Ruby's error and not as Liquid's.
 fn order(left: &Value, right: &Value, cx: &mut Context) -> Result<Ordering, Error> {
-    match value::compare(left, right, cx)? {
-        Some(ordering) => Ok(ordering),
-        None => {
-            let operand = match right {
-                Value::Nil => "nil".to_string(),
-                Value::Bool(flag) => flag.to_string(),
-                Value::Int(n) => n.to_string(),
-                Value::Float(f) => float_to_s(*f),
-                other => other.class_name().to_string(),
-            };
-            let cause = format!("comparison of {} with {operand} failed", left.class_name());
-            Err(Error::internal_with_class("ArgumentError", cause))
-        }
-    }
+    value::compare(left, right, cx)?.ok_or_else(|| {
+        let cause = value::cannot_compare(left, right).message().to_string();
+        Error::internal_with_class("ArgumentError", cause)
+    })
 }
 
 /// `min` when `wanted` is `Less` and `max` when it is `Greater`. Nil for no items.
@@ -355,24 +344,6 @@ fn extreme(items: Vec<Value>, wanted: Ordering, cx: &mut Context) -> Result<Valu
         }
     }
     Ok(best)
-}
-
-/// A merge sort, because the order may fail and the standard sort may not.
-fn sort(mut items: Vec<Value>, cx: &mut Context) -> Result<Vec<Value>, Error> {
-    if items.len() < 2 {
-        return Ok(items);
-    }
-    let right = sort(items.split_off(items.len() / 2), cx)?;
-    let left = sort(items, cx)?;
-    let mut merged = Vec::with_capacity(left.len().saturating_add(right.len()));
-    let (mut left, mut right) = (left.into_iter().peekable(), right.into_iter().peekable());
-    while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
-        let next = if order(b, a, cx)? == Ordering::Less { right.next() } else { left.next() };
-        merged.extend(next);
-    }
-    merged.extend(left);
-    merged.extend(right);
-    Ok(merged)
 }
 
 /// An object of a subclass of Hash that defines `to_s`. Liquid prints it with that `to_s`, and
@@ -462,67 +433,20 @@ pub fn no_method_for(name: &str, receiver: &str) -> Error {
     Error::internal_with_class("NoMethodError", format!("undefined method '{name}' for {receiver}"))
 }
 
-/// Ruby's own `to_s`, which string interpolation calls. Liquid's differs for an array, which it
-/// writes item after item, for a hash, which it writes in the older form, and for a
-/// `BigDecimal`, which it writes in plain notation.
+/// Ruby's own `to_s`, which string interpolation calls: the engine's, and for a `BigDecimal`
+/// the scientific notation that Liquid's `to_s` replaces with the plain one.
 pub fn ruby_to_s(value: &Value, cx: &mut Context) -> Result<Str, Error> {
-    match value {
-        Value::Array(_) | Value::Hash(_) => ruby_inspect(value, cx).map(Str::from),
-        Value::Object(_) if value.downcast::<BigDecimal>().is_some() => value::inspect(value, cx),
-        other => value::to_s(other, cx),
+    match value.downcast::<BigDecimal>() {
+        Some(_) => value::inspect(value, cx),
+        None => value::ruby_to_s(value, cx),
     }
 }
 
-/// Ruby's own `inspect`. Since Ruby 3.4 it writes a hash as `{"a" => 1, b: 2}`. Liquid prints
-/// a hash it finds in the older form, `{"a"=>1, :b=>2}`, and that one is the engine's.
+/// Ruby's own `inspect`: the engine's. An object of a subclass of Hash is inspected as the
+/// hash underneath, since the subclass defines `to_s` alone.
 pub fn ruby_inspect(value: &Value, cx: &mut Context) -> Result<String, Error> {
-    let mut out = String::new();
-    write_inspect(value, cx, &mut out, 0)?;
-    Ok(out)
-}
-
-fn write_inspect(
-    value: &Value,
-    cx: &mut Context,
-    out: &mut String,
-    depth: usize,
-) -> Result<(), Error> {
-    let inner = depth.saturating_add(1);
-    match (value, as_hash(value)) {
-        (_, Some(hash)) if depth < MAX_DEPTH => {
-            out.push('{');
-            for (index, (key, item)) in hash.iter().enumerate() {
-                out.push_str(if index == 0 { "" } else { ", " });
-                match key {
-                    Value::Symbol(name) if is_plain_symbol(name) => out.push_str(name),
-                    Value::Symbol(name) => out.push_str(&inspect_str(&Str::new(name))),
-                    other => write_inspect(other, cx, out, inner)?,
-                }
-                out.push_str(if matches!(key, Value::Symbol(_)) { ": " } else { " => " });
-                write_inspect(item, cx, out, inner)?;
-            }
-            out.push('}');
-        }
-        (Value::Array(items), _) if depth < MAX_DEPTH => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                out.push_str(if index == 0 { "" } else { ", " });
-                write_inspect(item, cx, out, inner)?;
-            }
-            out.push(']');
-        }
-        _ => out.push_str(&value::inspect(value, cx)?.to_string_lossy()),
-    }
-    Ok(())
-}
-
-/// Whether Ruby writes a symbol key of a hash bare, as in `{name: 1}`: a name a method could
-/// have, without the `=` of a setter.
-fn is_plain_symbol(name: &str) -> bool {
-    let word = name.strip_suffix(['?', '!']).unwrap_or(name);
-    !word.starts_with(|first: char| first.is_ascii_digit())
-        && !word.is_empty()
-        && word.chars().all(|c| c.is_alphanumeric() || c == '_')
+    let value = value.downcast::<HashSubclass>().map_or(value, |sub| &sub.hash);
+    Ok(value::ruby_inspect(value, cx)?.to_string_lossy().into_owned())
 }
 
 /// Ruby's `receiver[key]` with a string for the key, which each class answers in its own way:

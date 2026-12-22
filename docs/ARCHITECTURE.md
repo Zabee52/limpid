@@ -24,11 +24,11 @@ other and uses the public API alone:
 |---|---|
 | `main.rs` | The JSON-RPC loop: `compile` and `render` of liquid-spec's protocol. A malformed request is a protocol error, and a Liquid error is a result |
 | `wire.rs` | The wire format, documented at its top: values in with `_ruby_type` markers, output out as text or base64 with its encoding, errors out with the class Ruby Liquid raises |
-| `ruby.rs` | Ruby, as far as the test classes and filters lean on it: a class as a table of the methods its Ruby source defines, the `Object` that answers the engine's hooks for an instance the way Ruby Liquid treats a drop or a plain object, and Ruby's own `to_s`, `inspect`, `[]` and `NoMethodError` |
+| `ruby.rs` | Ruby, as far as the test classes and filters lean on it: a class as a table of the methods its Ruby source defines, the `Object` that answers the engine's hooks for an instance the way Ruby Liquid treats a drop or a plain object, and Ruby's own `[]` and `NoMethodError`. Ruby's own `to_s`, `inspect`, order and sort are the engine's, called from here |
 | `drops.rs` | liquid-spec's test drops, each described as such a class, behind one registry function keyed by Ruby class name |
 | `markers.rs` | The values of the wire markers the engine has no value for: a Ruby class, a `BigDecimal`, and a reference from inside a value to one that encloses it |
 | `filters.rs` | liquid-spec's test filters, registered through `EnvironmentBuilder` and kept out of the standard set |
-| `json.rs` | The `json` test filter, with the output of the json gem |
+| `json.rs` | The `json` test filter, with the output of the json gem: the gem's layout of a float over the digits `value::float_digits` gives |
 | `files.rs` | A spec's partials, as a `Partials` |
 
 A class `drops.rs` does not know, a marker `wire.rs` cannot rebuild and a filter `filters.rs` does
@@ -135,14 +135,23 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
 - **Numbers.** An integer has any size: operations promote and never wrap, and a result that fits
   is small again. A float is an `f64`, printed the way Ruby's `Float#to_s` prints it. Math
   filters compute exactly, integers as integers and anything with a float or a decimal string as
-  an arbitrary-precision decimal whose result becomes a float again. An integer and a float
+  an arbitrary-precision decimal whose result becomes a float again. The one float Liquid
+  makes no decimal of is the one an object's `to_number` answers with, and that one computes
+  as Ruby's Float does. An integer and a float
   compare exactly, not through a cast. The three conversions are separate functions: `to_number`
   (lenient, for math), `to_integer` (strict, `invalid integer`) and `to_i` (Ruby's, for ranges
   and `tablerow`). Big integers and decimals are written in `value/` on the standard library,
-  since the operations are few, and no other module sees how they are stored.
+  since the operations are few, and no other module sees how they are stored. An integer has
+  at most 10,800 digits, which Ruby does not stop at: a result past that is the error
+  `Memory limits exceeded`, as is a digit string of that length that any of the three
+  conversions reads. Within the cap, multiplying and dividing two integers
+  costs the product of their lengths, and reading one from text in any radix its length times
+  its limbs.
 - **Symbols, hashes and ranges.** A symbol is only a hash key or a nested element, and becomes a
   string at `to_liquid`. A hash keeps insertion order, and a key is any value, matched by key
-  equality. A range is an integer begin, an optional end and an exclusive flag, never expanded.
+  equality. A range is an integer begin, an optional end and an exclusive flag, never expanded
+  but by a filter that works on its items. Such a filter spreads at most 1,048,576 of them,
+  and a longer range is the error `Memory limits exceeded`, where Ruby has no bound.
 - **Times.** `Time` and `Date` are Ruby's: what a host hands a template as `created_at`, and
   what the `date` filter computes with. They are built-in implementations of `Object`
   (`value/time.rs`), so `Value` has no variant for them and a filter finds one with
@@ -157,7 +166,10 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `Time::at(seconds, nanos, utc_offset)` and `.with_zone("KST")` for the name `%Z` prints,
   `Date::new(year, month, day)`, and `date.at(..)` or `date.at_utc(..)` for a time of day.
   Inside, seconds and years are integers of any size, as in Ruby, and the calendar is the
-  proleptic Gregorian one, computed here without a dependency. `value::to_date` is Liquid's
+  proleptic Gregorian one, computed here without a dependency. Ruby's `Date` is not: by
+  default it follows the Julian calendar before 15 October 1582, so a host's date before that
+  day is another day here, and the calendar's start that `Date#inspect` ends with is always
+  printed as the proleptic one. `value::to_date` is Liquid's
   `Utils.to_date`: the `Temporal`, a `Time` or a `Date`, that the `date` filter formats, for a
   host's own filter to take the same values.
   `strftime` is a port of Ruby's `strftime.c`, and for a `Date` of the date gem's, which
@@ -169,7 +181,10 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
 - **Relations.** One function each, never one `PartialEq`: truth; loose equality (`==`, for
   conditions, `where` and `contains`); key equality and its hash (`eql?`, for hash keys and
   `uniq`), under which `1`, `1.0` and `"1"` differ; and ordering (`<=>`, for `sort`, `<` and `>`).
-  An object equals only itself and has no order unless its hooks say otherwise. A value is
+  An object equals only itself and has no order unless its hooks say otherwise.
+  `value::cannot_compare` is Ruby's error for two values without an order, and
+  `value::sort_by` Ruby's `sort` with a block that may fail: glibc's merge sort, since Ruby
+  sorts with the C library's and where equal items land depends on it. A value is
   equal to itself in one step, as in Ruby, which asks whether two collections are one object
   before it reads them. Key equality and a filter's flattening follow nesting of any depth
   without recursion. `==` and `<=>` follow 256 levels, and two collections that are not one
@@ -185,6 +200,13 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   is left to the filter.
 - **Printing.** `to_s` is the one conversion to a string, for output and filters alike. `inspect`
   is the form of a value nested in an array or hash. `{{ }}` alone prints an array item by item.
+  These are Liquid's forms, which write a hash as `{"a"=>1}`. `ruby_to_s` and `ruby_inspect`
+  are Ruby's own, which write it as `{"a" => 1, b: 2}`: `cycle` prints its values with them,
+  and so does a test drop of the spec server. Printing follows 256 levels of nesting and
+  writes `[...]` or `{...}` below, as Ruby does for a collection that holds itself. A string
+  is escaped as `String#inspect` escapes it, except that of the code points Unicode has not
+  assigned only the ones set aside as no character are escaped: the rest take a table of
+  Unicode the engine does not carry.
   What `to_s` gives carries the encoding Ruby gives it: US-ASCII for nil, a boolean, a number,
   a range and a symbol with an ASCII name, and UTF-8 for an array or a hash. It shows where a
   filter reads the tag: `{{ 4462 | base64_decode | size }}` is 3, and 1 for the string `'4462'`.
