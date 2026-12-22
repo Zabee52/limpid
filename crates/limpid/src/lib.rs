@@ -233,7 +233,10 @@ impl Template {
     /// first use.
     ///
     /// In raise mode the first error comes back as `Err`. In inline mode the result holds the
-    /// output, with each error's text where it happened, and every recorded error.
+    /// output, with each error's text where it happened, and every recorded error. One error
+    /// comes back as `Err` in inline mode too, as the reference raises it: text of the template
+    /// outside every tag that cannot join the output, because a value turned the output into
+    /// another encoding and the text holds a byte beyond ASCII.
     ///
     /// The render runs on a thread of its own, started for this call and joined before it
     /// returns. Objects, filters, tags and partials are therefore called on that thread: what

@@ -155,6 +155,9 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   is left to the filter.
 - **Printing.** `to_s` is the one conversion to a string, for output and filters alike. `inspect`
   is the form of a value nested in an array or hash. `{{ }}` alone prints an array item by item.
+  What `to_s` gives carries the encoding Ruby gives it: US-ASCII for nil, a boolean, a number,
+  a range and a symbol with an ASCII name, and UTF-8 for an array or a hash. It shows where a
+  filter reads the tag: `{{ 4462 | base64_decode | size }}` is 3, and 1 for the string `'4462'`.
 - **Conversion points.** `to_liquid` applies when a variable is found, at each lookup step, to
   each filter result and to each item a filter iterates, and nowhere else. `to_liquid_value`
   applies in conditions, in `case`, to a lookup key, and in `default` and `uniq`. A filter gets
@@ -228,6 +231,11 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   and may name the exception class the host raised, which raise mode hands back unchanged.
   `error::outcome` is the one function that decides. Wording that more than one file raises is
   a function of `error.rs`, and no text is written twice (decision 5).
+  Text of the template and an error's message join the output by the rule a value's text
+  follows (`Output::write_text`). When a value has turned the output into another encoding and
+  the text holds a byte beyond ASCII, the reference raises outside the place where it catches a
+  node's error, so the `Body` fails as a whole: the tag that holds it gets the error as its
+  own, and at the root `render` returns it in either mode.
 - **Limits and output.** One meter, shared and configured per render, keeps per-template and
   cumulative scores. `Output` is an in-memory buffer, not a streaming sink: the root may discard
   it, `cx.capture(..)` renders into its own, and its byte length is what the limits measure. It

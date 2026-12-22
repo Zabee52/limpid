@@ -11,14 +11,17 @@ const MAX_DEPTH: usize = 256;
 /// The one conversion to a string, for output and filters alike.
 pub fn to_s(value: &Value, cx: &mut Context) -> Result<Str, Error> {
     Ok(match value {
-        Value::Nil => Str::empty(),
+        Value::Nil => Str::ascii_or_utf8(""),
         Value::Str(s) => s.clone(),
         Value::Object(object) => object.to_s(cx)?,
-        Value::Symbol(name) => Str::new(name),
+        Value::Symbol(name) => Str::ascii_or_utf8(name),
         other => {
             let mut bytes = Vec::new();
             print(other, cx, &mut bytes, false, 0)?;
-            Str::from_bytes(bytes, Encoding::Utf8)
+            // Liquid builds the text of an array or a hash itself, as UTF-8. Ruby prints a
+            // boolean, a number and a range of integers as US-ASCII.
+            let nested = matches!(other, Value::Array(_) | Value::Hash(_));
+            Str::from_bytes(bytes, if nested { Encoding::Utf8 } else { Encoding::UsAscii })
         }
     })
 }

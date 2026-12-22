@@ -477,10 +477,9 @@ impl Context {
             self.record(error.at_line(line).in_template(self.current.template_name.as_ref()));
         match decided {
             Outcome::Raise | Outcome::Abort => Err(error),
-            Outcome::Write => {
-                out.push_str(&error.to_string());
-                Ok(())
-            }
+            // The message joins the output as any text does. When its encoding cannot, that
+            // failure goes to the body's caller, as an error raised while handling one does.
+            Outcome::Write => out.write_text(&error.to_string()),
             Outcome::Silent => Ok(()),
         }
     }

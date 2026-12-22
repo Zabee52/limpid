@@ -101,7 +101,9 @@ impl Body {
         cx.charge_render(self.entries.len())?;
         for entry in &self.entries {
             match entry {
-                Entry::Text(text) => out.push_str(text),
+                // Text that cannot join the output fails the body, not a node of it: the
+                // reference appends it outside the place where it catches a node's error.
+                Entry::Text(text) => out.write_text(text)?,
                 Entry::Node { node, line, tag } => {
                     let rendered = match tag {
                         Some(name) if cx.tag_disabled(name) => Err(disabled_tag(name)),

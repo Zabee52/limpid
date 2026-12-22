@@ -46,6 +46,15 @@ impl Str {
         Str::new("")
     }
 
+    /// Text as Ruby tags what `to_s` gives for a value that is not a string, such as a
+    /// number, `nil`, a boolean, a range or a symbol: US-ASCII while every byte is ASCII, and
+    /// UTF-8 otherwise. The tag shows where a filter reads it, as `base64_decode` does.
+    pub fn ascii_or_utf8(text: impl AsRef<str>) -> Str {
+        let text = text.as_ref();
+        let encoding = if text.is_ascii() { Encoding::UsAscii } else { Encoding::Utf8 };
+        Str { bytes: Arc::from(text.as_bytes()), encoding }
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -121,13 +130,11 @@ impl Str {
     }
 
     /// The encoding of this string joined with `other`, or `None` when Ruby refuses to join
-    /// them: both hold bytes beyond ASCII and their encodings differ.
+    /// them: both hold bytes beyond ASCII and their encodings differ. The left side's encoding
+    /// stays while the right side is ASCII, and an empty string counts as ASCII on either
+    /// side.
     pub fn compatible(&self, other: &Str) -> Option<Encoding> {
-        if self.encoding == other.encoding || other.is_empty() {
-            Some(self.encoding)
-        } else if self.is_empty() {
-            Some(other.encoding)
-        } else if other.is_ascii() {
+        if self.encoding == other.encoding || other.is_ascii() {
             Some(self.encoding)
         } else if self.is_ascii() {
             Some(other.encoding)
@@ -234,5 +241,18 @@ mod tests {
         assert!(utf8.concat(&binary).is_none());
         let joined = Str::new("a").concat(&binary).unwrap();
         assert_eq!(joined.encoding(), Encoding::Binary);
+        // The left side's encoding stays while the right side is ASCII, even when the left
+        // side is empty.
+        let ascii = Str::from_bytes(*b"abc", Encoding::UsAscii);
+        assert_eq!(Str::empty().concat(&ascii).unwrap().encoding(), Encoding::Utf8);
+        assert_eq!(ascii.concat(&Str::new("d")).unwrap().encoding(), Encoding::UsAscii);
+        assert_eq!(Str::empty().concat(&binary).unwrap().encoding(), Encoding::Binary);
+    }
+
+    #[test]
+    fn what_is_not_a_string_prints_as_us_ascii() {
+        assert_eq!(Str::ascii_or_utf8("12").encoding(), Encoding::UsAscii);
+        assert_eq!(Str::ascii_or_utf8("").encoding(), Encoding::UsAscii);
+        assert_eq!(Str::ascii_or_utf8("né").encoding(), Encoding::Utf8);
     }
 }
