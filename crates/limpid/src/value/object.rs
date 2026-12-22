@@ -43,9 +43,9 @@ pub trait Object: Any + Send + Sync + fmt::Debug {
         Ok(None)
     }
 
-    /// The number that math filters compute with. `None` counts as 0. A float given here
-    /// computes as Ruby's Float does, where a float a template holds computes as the decimal
-    /// Liquid makes of it.
+    /// The number that math filters compute with: an integer or a float. `None` counts as 0,
+    /// and so does any other value. A float given here computes as Ruby's Float does, where a
+    /// float a template holds computes as the decimal Liquid makes of it.
     fn to_number(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
         Ok(None)
     }

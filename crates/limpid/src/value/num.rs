@@ -14,8 +14,10 @@ const MAX_LIMBS: usize = 1200;
 /// Digits a quotient keeps beyond what the operands had.
 const DIVISION_DIGITS: u32 = 40;
 
-/// Why an operation has no result.
+/// Why an operation has no result. A host matches it with a wildcard arm: a reason may be
+/// added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MathError {
     DividedByZero,
     TooLarge,
@@ -978,7 +980,10 @@ impl NonFinite {
 /// Liquid makes a BigDecimal of every float it is handed, so a `Float` is here only when an
 /// object's `to_number` answered with one. Two integers compute as integers. A Float computes
 /// as a Float with an integer or with another Float. Anything else computes as BigDecimals.
+///
+/// A host matches it with a wildcard arm: a kind of number may be added.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Number {
     Int(Int),
     Decimal(Decimal),
