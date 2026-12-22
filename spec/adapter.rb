@@ -68,7 +68,7 @@ module LimpidWire
       end
     when Range
       { MARK => "Range", "begin" => wrap(obj.begin, seen), "end" => wrap(obj.end, seen), "exclude_end" => obj.exclude_end? }
-    when Time then { MARK => "Time", "iso8601" => obj.iso8601(9), "utc_offset" => obj.utc_offset }
+    when Time then { MARK => "Time", "iso8601" => obj.iso8601(9), "utc_offset" => obj.utc_offset, "zone" => obj.zone }
     when Date then { MARK => "Date", "iso8601" => obj.iso8601 }
     when Module then { MARK => "Class", "name" => obj.name.to_s }
     else

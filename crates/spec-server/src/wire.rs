@@ -108,7 +108,7 @@ fn marked(kind: &str, fields: &Map<String, Json>, open: &mut Open) -> Value {
         "String" => string(field("base64"), field("encoding")),
         "Hash" => Some(enclosing(open, |open| hash(field("pairs"), open))),
         "Range" => range(field("begin"), field("end"), field("exclude_end")),
-        "Time" => time(field("iso8601"), field("utc_offset")),
+        "Time" => time(field("iso8601"), field("utc_offset"), field("zone")),
         "Date" => date(field("iso8601")),
         "Object" => {
             let class = field("class").as_str().unwrap_or("Object");
@@ -208,12 +208,12 @@ fn range(begin: &Json, end: &Json, exclude_end: &Json) -> Option<Value> {
 }
 
 /// A time as Ruby's `iso8601(9)` writes it, `2006-07-05T10:00:00.000000000-04:00`, with its
-/// zone's offset to the second beside it.
+/// zone's offset to the second and its zone's name beside it.
 ///
-/// Ruby writes `Z` for a time in UTC and an offset for every other. An offset says nothing of
-/// whether the zone has a name, so one of zero is read as the zone the specs run in, UTC, which
-/// `%Z` prints, and any other as an offset alone, for which `%Z` prints nothing.
-fn time(iso8601: &Json, utc_offset: &Json) -> Option<Value> {
+/// Ruby writes `Z` for a time in UTC and an offset for every other. The name is Ruby's
+/// `Time#zone`, which `%Z` prints: the local zone's for a local time, and nil for a time made
+/// with an offset alone, for which `%Z` prints nothing.
+fn time(iso8601: &Json, utc_offset: &Json, zone_name: &Json) -> Option<Value> {
     let (day, clock) = iso8601.as_str()?.split_once('T')?;
     let day = calendar_day(day)?;
     let (clock, zone) = clock.split_at(clock.find(['Z', '+', '-'])?);
@@ -226,7 +226,10 @@ fn time(iso8601: &Json, utc_offset: &Json) -> Option<Value> {
     }
     let offset = i32::try_from(utc_offset.as_i64()?).ok()?;
     let time = day.at(hour, minute, second, nanos, offset)?;
-    Some(Value::object(if offset == 0 { time.with_zone("UTC") } else { time }))
+    Some(Value::object(match zone_name.as_str() {
+        Some(name) => time.with_zone(name),
+        None => time,
+    }))
 }
 
 /// A date as Ruby's `iso8601` writes it: `2001-02-03`, and `-0044-03-15` for a year before 0.
@@ -353,8 +356,13 @@ mod tests {
 
     /// What `{{ value }}` prints.
     fn printed(value: Value) -> String {
+        shown("{{ value }}", value)
+    }
+
+    /// What `source` prints with `value` under that name.
+    fn shown(source: &str, value: Value) -> String {
         let env = limpid::Environment::builder().build();
-        let template = env.parse("{{ value }}", &Default::default()).expect("a template");
+        let template = env.parse(source, &Default::default()).expect("a template");
         let globals = Value::hash([("value", value)]);
         let rendered = template.render(&globals, Default::default()).expect("a render");
         String::from_utf8(rendered.output).expect("text")
@@ -375,6 +383,16 @@ mod tests {
         assert_eq!(time("2024-01-01T00:01:58.000000000+00:00", 0), "2024-01-01 00:01:58 +0000");
         // Ruby writes an offset to the minute, and the seconds are in the other field.
         assert_eq!(time("2024-01-01T09:30:15.000000000+09:30", 34215), "2024-01-01 09:30:15 +0930");
+
+        // The zone has the name Ruby gives it, and a time made with an offset alone has none.
+        let zone = |zone: Json, utc_offset: i64| {
+            let iso8601 = "2024-01-01T00:00:00.000000000+00:00";
+            let time = json!({ "_ruby_type": "Time", "iso8601": iso8601, "utc_offset": utc_offset, "zone": zone });
+            shown("{{ value | date: '[%Z]' }}", value(&time))
+        };
+        assert_eq!(zone(Json::Null, 0), "[]");
+        assert_eq!(zone(json!("UTC"), 0), "[UTC]");
+        assert_eq!(zone(json!("KST"), 32400), "[KST]");
 
         let date =
             |iso8601: &str| printed(value(&json!({ "_ruby_type": "Date", "iso8601": iso8601 })));
