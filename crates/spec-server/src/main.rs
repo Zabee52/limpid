@@ -1,92 +1,369 @@
 //! Lets liquid-spec drive the engine: JSON-RPC 2.0, one object per line, on stdin and stdout.
+//!
+//! The protocol is liquid-spec's `docs/json-rpc-protocol.md`. The server is a host like any
+//! other: it uses the engine through its public API alone.
+//!
+//! | Module | Holds |
+//! |---|---|
+//! | [`wire`] | The typed wire format: values in, output and errors out |
+//! | [`drops`] | liquid-spec's test drops, rebuilt as host objects |
+//! | [`filters`] | liquid-spec's test filters |
+//! | [`files`] | A spec's partials |
 
-use std::collections::HashMap;
+mod drops;
+mod files;
+mod filters;
+mod wire;
+
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 
-use limpid::legacy::{Cx, Error, Host, Kind, Limits, Map, Scope, Template, Value};
+use limpid::error::invalid_template_encoding;
+use limpid::{
+    Environment, Limits, ParseMode, ParseOptions, Partials, RenderMode, RenderOptions, Template, Timestamp,
+    Value,
+};
 use serde_json::{Value as Json, json};
 
-const LIMITS: Limits = Limits { steps: 5_000_000, output: 16 << 20, value: 4 << 20, depth: 100 };
+use files::Files;
+
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+
+/// What a spec's template factory puts in front of a partial's name.
+const FACTORY_PREFIX: &str = "some/path/";
+
+/// A request that does not follow the protocol: a JSON-RPC error, not a Liquid one.
+struct Refusal {
+    code: i64,
+    message: String,
+}
+
+fn invalid_params(message: impl Into<String>) -> Refusal {
+    Refusal { code: INVALID_PARAMS, message: format!("Invalid params: {}", message.into()) }
+}
 
 struct Compiled {
     template: Template,
-    partials: Partials,
+    files: Option<Files>,
 }
 
-struct Partials(HashMap<String, Arc<Template>>);
+struct Server {
+    env: Environment,
+    templates: Vec<Compiled>,
+}
 
-impl Host for Partials {
-    fn snippet(&self, name: &str) -> Option<Arc<Template>> {
-        self.0.get(name).cloned()
+impl Server {
+    fn new() -> Server {
+        Server { env: filters::register(Environment::builder()).build(), templates: Vec::new() }
+    }
+
+    fn call(&mut self, method: &str, params: &Json) -> Result<Json, Refusal> {
+        match method {
+            "initialize" => Ok(json!({ "version": "1.0", "implementation": "limpid", "features": [] })),
+            "compile" => self.compile(params),
+            "render" => self.render(params),
+            _ => Err(Refusal { code: METHOD_NOT_FOUND, message: format!("Method not found: {method}") }),
+        }
+    }
+
+    fn compile(&mut self, params: &Json) -> Result<Json, Refusal> {
+        let source = wire::text(&params["template"]).ok_or_else(|| invalid_params("`template` must be a string"))?;
+        let options = &params["options"];
+        let mode = match options["error_mode"].as_str() {
+            None => ParseMode::default(),
+            Some("strict2") => ParseMode::Strict2,
+            Some("strict") => ParseMode::Strict,
+            Some(other) => return Err(invalid_params(format!("error_mode `{other}` is not supported"))),
+        };
+        let options =
+            ParseOptions { mode, line_numbers: options["line_numbers"].as_bool().unwrap_or(false), name: None };
+        let files = match &params["filesystem"] {
+            Json::Null => None,
+            filesystem => Some(files(filesystem)?),
+        };
+        let parsed = match source.as_str() {
+            Some(source) => self.env.parse(source, &options),
+            None => Err(invalid_template_encoding()),
+        };
+        Ok(match parsed {
+            Ok(template) => {
+                self.templates.push(Compiled { template, files });
+                json!({ "template_id": self.templates.len().saturating_sub(1).to_string() })
+            }
+            Err(error) => json!({ "template_id": null, "error": wire::error(&error) }),
+        })
+    }
+
+    fn render(&self, params: &Json) -> Result<Json, Refusal> {
+        let id = &params["template_id"];
+        let index = id.as_str().and_then(|id| id.parse::<usize>().ok());
+        let compiled = index
+            .and_then(|index| self.templates.get(index))
+            .ok_or_else(|| invalid_params(format!("unknown template_id {id}")))?;
+        let globals = match wire::value(&params["environment"]) {
+            Value::Nil => Value::hash::<&str>([]),
+            globals => globals,
+        };
+        let options = &params["options"];
+        let registers = &options["registers"];
+        let prefix = registers["template_factory"].as_bool().unwrap_or(false).then_some(FACTORY_PREFIX);
+        let partials =
+            compiled.files.as_ref().map(|files| Arc::new(files.named_with_prefix(prefix)) as Arc<dyn Partials>);
+        let (now, utc_offset) = match registers["current_time"].as_str() {
+            Some(text) => {
+                let (now, offset) = iso8601(text)
+                    .ok_or_else(|| invalid_params(format!("registers.current_time `{text}` is not ISO 8601")))?;
+                (Some(now), offset)
+            }
+            None => (None, 0),
+        };
+        let options = RenderOptions {
+            mode: if options["strict_errors"].as_bool().unwrap_or(false) {
+                RenderMode::Raise
+            } else {
+                RenderMode::Inline
+            },
+            limits: limits(&options["resource_limits"]),
+            partials,
+            now,
+            utc_offset,
+            ..RenderOptions::default()
+        };
+        Ok(match compiled.template.render(&globals, options) {
+            Ok(rendered) => {
+                let mut result = wire::output(&rendered.output, rendered.encoding);
+                result["errors"] = rendered.errors.iter().map(wire::error).collect();
+                result
+            }
+            Err(error) => json!({ "output": null, "error": wire::error(&error) }),
+        })
     }
 }
 
-fn value(json: &Json) -> Value {
-    match json {
-        Json::Null => Value::Nil,
-        Json::Bool(b) => Value::Bool(*b),
-        Json::Number(n) => n.as_i64().map_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0)), Value::Int),
-        Json::String(s) => Value::str(s),
-        Json::Array(items) => Value::array(items.iter().map(value).collect()),
-        Json::Object(o) => Value::object(o.iter().map(|(k, v)| (k.as_str(), value(v)))),
-    }
-}
-
-fn error(e: &Error) -> Json {
-    let kind = if e.kind == Kind::Syntax { "parse_error" } else { "render_error" };
-    json!({ "type": kind, "message": e.message, "line": e.line })
-}
-
-fn compile(params: &Json) -> Result<Compiled, Error> {
-    let template = Template::parse("template", params["template"].as_str().unwrap_or(""))?;
-    let mut partials = HashMap::new();
-    for (name, src) in params["filesystem"].as_object().into_iter().flatten() {
-        let short = name.strip_suffix(".liquid").unwrap_or(name);
-        let parsed = Template::parse(short, src.as_str().unwrap_or(""))?;
-        partials.insert(short.to_string(), Arc::new(parsed));
-    }
-    Ok(Compiled { template, partials: Partials(partials) })
-}
-
-fn render(compiled: &Compiled, params: &Json) -> Result<String, Error> {
-    let globals: Map = match value(&params["environment"]) {
-        Value::Object(o) => (*o).clone(),
-        _ => Map::new(),
+/// A spec's partials. `_error-message`, as in the specs' own files, is the wording for a
+/// template that is not there.
+fn files(filesystem: &Json) -> Result<Files, Refusal> {
+    let Value::Hash(entries) = wire::value(filesystem) else {
+        return Err(invalid_params("`filesystem` must map names to templates"));
     };
-    let mut cx = Cx::new(&compiled.partials, &globals, LIMITS);
-    cx.render(&compiled.template, &mut Scope::default())?;
-    Ok(cx.out)
+    let mut templates = Vec::new();
+    let mut missing = None;
+    for (name, source) in entries.iter() {
+        let (Some(name), Some(source)) = (name.as_str().and_then(|name| name.as_str()), source.as_str()) else {
+            return Err(invalid_params("`filesystem` must map names to templates"));
+        };
+        if name == "_error-message" {
+            missing = Some(source.to_string_lossy().into_owned());
+        } else {
+            templates.push((name.to_string(), source.clone()));
+        }
+    }
+    Ok(Files::new(templates, missing))
+}
+
+/// Ruby Liquid's resource limits, under the names of its `ResourceLimits`.
+fn limits(limits: &Json) -> Limits {
+    let limit = |name: &str| limits[name].as_u64();
+    Limits {
+        render_score: limit("render_score_limit"),
+        cumulative_render_score: limit("cumulative_render_score_limit"),
+        render_length: limit("render_length_limit"),
+        assign_score: limit("assign_score_limit"),
+        cumulative_assign_score: limit("cumulative_assign_score_limit"),
+    }
+}
+
+/// Reads `2024-01-01T00:01:58Z` or `2024-01-01T09:01:58.5+09:00`: the instant, and the zone in
+/// seconds east of UTC.
+fn iso8601(text: &str) -> Option<(Timestamp, i32)> {
+    let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let literal = |at: usize, expected: &str| text.get(at..at.saturating_add(1)) == Some(expected);
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    let shaped = literal(4, "-") && literal(7, "-") && literal(10, "T") && literal(13, ":") && literal(16, ":");
+    let in_range = (0..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && (0..24).contains(&hour)
+        && (0..60).contains(&minute)
+        && (0..=60).contains(&second);
+    if !shaped || !in_range {
+        return None;
+    }
+    let rest = text.get(19..)?;
+    let (fraction, zone) = rest.split_at(rest.find(['Z', '+', '-'])?);
+    let nanos = match fraction.strip_prefix('.') {
+        Some(digits) if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) => {
+            format!("{digits:0<9}").get(..9)?.parse::<u32>().ok()?
+        }
+        Some(_) => return None,
+        None if fraction.is_empty() => 0,
+        None => return None,
+    };
+    let offset = match zone {
+        "Z" => 0,
+        _ => {
+            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            let hours = zone.get(1..3)?.parse::<i32>().ok().filter(|hours| (0..24).contains(hours))?;
+            let minutes = zone.get(4..6)?.parse::<i32>().ok().filter(|minutes| (0..60).contains(minutes))?;
+            if zone.get(3..4) != Some(":") || zone.len() != 6 {
+                return None;
+            }
+            seconds_east(sign, hours, minutes)
+        }
+    };
+    let seconds = unix_seconds(year, month, day, hour, minute, second).checked_sub(i64::from(offset))?;
+    Some((Timestamp { seconds, nanos }, offset))
+}
+
+// The caller checked every field's range, so nothing here can overflow.
+#[allow(clippy::arithmetic_side_effects)]
+fn seconds_east(sign: i32, hours: i32, minutes: i32) -> i32 {
+    sign * (hours * 3600 + minutes * 60)
+}
+
+/// Seconds since the Unix epoch of a UTC date and time.
+// The caller checked every field's range, so nothing here can overflow.
+#[allow(clippy::arithmetic_side_effects)]
+fn unix_seconds(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
+    // Days since 1970-01-01 in the proleptic Gregorian calendar, counted in 400-year eras
+    // that start in March.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    days * 86_400 + hour * 3600 + minute * 60 + second
+}
+
+/// Answers one line. `None` when the line needs no answer.
+fn answer(server: &mut Server, line: &[u8]) -> Option<Json> {
+    let refuse = |id: &Json, refusal: Refusal| {
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": refusal.code, "message": refusal.message } })
+    };
+    let Ok(request) = serde_json::from_slice::<Json>(line) else {
+        return Some(refuse(&Json::Null, Refusal { code: PARSE_ERROR, message: "Parse error".to_string() }));
+    };
+    let id = request.get("id");
+    let Some(method) = request.get("method").and_then(Json::as_str) else {
+        let refusal = Refusal { code: INVALID_REQUEST, message: "Invalid Request: no method".to_string() };
+        return Some(refuse(id.unwrap_or(&Json::Null), refusal));
+    };
+    let result = server.call(method, request.get("params").unwrap_or(&Json::Null));
+    // A notification has no id and gets no answer.
+    let id = id?;
+    Some(match result {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(refusal) => refuse(id, refusal),
+    })
+}
+
+fn is_quit(line: &[u8]) -> bool {
+    serde_json::from_slice::<Json>(line).is_ok_and(|request| request["method"] == "quit")
 }
 
 fn main() -> io::Result<()> {
-    let mut templates: Vec<Compiled> = Vec::new();
+    let mut server = Server::new();
+    let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
-        let Ok(request) = serde_json::from_str::<Json>(&line?) else { continue };
-        let params = &request["params"];
-        let result = match request["method"].as_str() {
-            Some("initialize") => json!({ "version": "1.0", "implementation": "limpid", "features": [] }),
-            Some("compile") => match compile(params) {
-                Ok(c) => {
-                    templates.push(c);
-                    json!({ "template_id": (templates.len() - 1).to_string() })
-                }
-                Err(e) => json!({ "template_id": null, "error": error(&e) }),
-            },
-            Some("render") => {
-                let id = params["template_id"].as_str().and_then(|s| s.parse::<usize>().ok());
-                match id.and_then(|i| templates.get(i)).map(|c| render(c, params)) {
-                    Some(Ok(output)) => json!({ "output": output, "errors": [] }),
-                    Some(Err(e)) => json!({ "output": null, "error": error(&e) }),
-                    None => json!({ "output": null, "error": { "type": "render_error", "message": "unknown template" } }),
-                }
-            }
-            Some("quit") => break,
-            _ => continue,
-        };
-        writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": request["id"], "result": result }))?;
-        out.flush()?;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input.read_until(b'\n', &mut line)? == 0 || is_quit(&line) {
+            return Ok(());
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        if let Some(reply) = answer(&mut server, &line) {
+            writeln!(out, "{reply}")?;
+            out.flush()?;
+        }
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(server: &mut Server, request: Json) -> Json {
+        answer(server, request.to_string().as_bytes()).expect("an answer")
+    }
+
+    fn request(method: &str, params: Json) -> Json {
+        json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params })
+    }
+
+    #[test]
+    fn compiles_and_renders() {
+        let mut server = Server::new();
+        let compiled = ask(
+            &mut server,
+            request(
+                "compile",
+                json!({
+                    "template": "{{ greeting | upcase }} {% include 'who' %}",
+                    "options": { "error_mode": "strict", "line_numbers": true },
+                    "filesystem": { "Who": "{{ name }}" },
+                }),
+            ),
+        );
+        let id = compiled["result"]["template_id"].clone();
+        let rendered = ask(
+            &mut server,
+            request(
+                "render",
+                json!({
+                    "template_id": id,
+                    "environment": { "greeting": "hello", "name": "world" },
+                    "options": { "strict_errors": true, "registers": { "current_time": "2024-01-01T00:01:58Z" } },
+                }),
+            ),
+        );
+        assert_eq!(rendered["result"], json!({ "output": "HELLO world", "errors": [] }));
+    }
+
+    #[test]
+    fn a_syntax_error_is_a_result_and_a_bad_request_is_a_protocol_error() {
+        let mut server = Server::new();
+        let compile = json!({ "template": "{% nope %}", "options": { "line_numbers": true } });
+        let compiled = ask(&mut server, request("compile", compile));
+        assert_eq!(compiled["result"]["error"]["class"], "Liquid::SyntaxError");
+        assert_eq!(compiled["result"]["error"]["message"], "Liquid syntax error (line 1): Unknown tag 'nope'");
+
+        assert_eq!(ask(&mut server, request("compile", json!({})))["error"]["code"], INVALID_PARAMS);
+        assert_eq!(ask(&mut server, request("render", json!({ "template_id": "99" })))["error"]["code"], INVALID_PARAMS);
+        assert_eq!(ask(&mut server, request("dance", json!({})))["error"]["code"], METHOD_NOT_FOUND);
+        assert_eq!(answer(&mut server, b"{ not json").expect("an answer")["error"]["code"], PARSE_ERROR);
+        assert!(answer(&mut server, br#"{"jsonrpc":"2.0","method":"dance"}"#).is_none());
+    }
+
+    #[test]
+    fn a_value_the_server_cannot_rebuild_fails_only_when_used() {
+        let mut server = Server::new();
+        let environment = json!({ "ok": 1, "odd": { "_ruby_type": "Object", "class": "Mystery", "ivars": [] } });
+        let mut render = |template: &str| {
+            let compiled = ask(&mut server, request("compile", json!({ "template": template })));
+            let id = compiled["result"]["template_id"].clone();
+            let params = json!({ "template_id": id, "environment": environment });
+            ask(&mut server, request("render", params))["result"]["output"].clone()
+        };
+        assert_eq!(render("{{ ok }}"), "1");
+        assert_eq!(render("{{ odd }}"), "Liquid error: internal");
+    }
+
+    #[test]
+    fn reads_iso8601() {
+        assert_eq!(iso8601("2024-01-01T00:01:58Z"), Some((Timestamp { seconds: 1_704_067_318, nanos: 0 }, 0)));
+        assert_eq!(
+            iso8601("2024-01-01T09:01:58.5+09:00"),
+            Some((Timestamp { seconds: 1_704_067_318, nanos: 500_000_000 }, 32_400))
+        );
+        assert_eq!(iso8601("1969-12-31T23:59:59-00:00"), Some((Timestamp { seconds: -1, nanos: 0 }, 0)));
+        assert_eq!(iso8601("yesterday"), None);
+    }
 }
