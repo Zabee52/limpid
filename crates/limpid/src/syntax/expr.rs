@@ -120,7 +120,7 @@ impl Expr {
 fn range_bound(value: &Value, cx: &mut Context) -> Result<Int, Error> {
     match value {
         Value::Int(n) => Ok(n.clone()),
-        Value::Nil | Value::Str(_) => value::to_i(value).ok_or_else(invalid_integer),
+        Value::Nil | Value::Str(_) => value::to_i(value)?.ok_or_else(invalid_integer),
         other => value::to_integer(other, cx),
     }
 }
@@ -187,7 +187,7 @@ fn parse_range(start_markup: &str, end_markup: &str, depth: usize) -> Result<Exp
     match (start.as_literal(), end.as_literal()) {
         (Some(start_value), Some(end_value)) => {
             let bound = |value: &Value, markup: &str| {
-                value::to_i(value).ok_or_else(|| {
+                value::to_i(value)?.ok_or_else(|| {
                     Error::syntax(format!("Invalid expression type '{markup}' in range expression"))
                 })
             };

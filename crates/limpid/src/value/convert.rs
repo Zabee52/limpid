@@ -74,26 +74,32 @@ pub fn to_number(value: &Value, cx: &mut Context) -> Result<Number, Error> {
 }
 
 /// The strict conversion: an integer, or text Ruby's `Integer()` accepts. Everything else is
-/// the error `invalid integer`.
+/// the error `invalid integer`, and text that writes an integer of more digits than one may
+/// have here is the error of that limit.
 pub fn to_integer(value: &Value, cx: &mut Context) -> Result<Int, Error> {
     if let Value::Int(n) = value {
         return Ok(n.clone());
     }
     let text = to_s(value, cx)?;
-    parse_integer(text.as_bytes()).ok_or_else(invalid_integer)
+    match scan_integer(text.as_bytes(), true) {
+        Some(Ok(integer)) => Ok(integer),
+        Some(Err(error)) => Err(Error::from(error)),
+        None => Err(invalid_integer()),
+    }
 }
 
 /// Ruby's `to_i`, which ranges and `tablerow` use. `None` for a value Ruby gives no `to_i`,
-/// such as a boolean, an array or a date, and for a float that is not finite.
-pub fn to_i(value: &Value) -> Option<Int> {
-    match value {
+/// such as a boolean, an array or a date, and for a float that is not finite. The error is
+/// text that writes an integer of more digits than one may have here.
+pub fn to_i(value: &Value) -> Result<Option<Int>, Error> {
+    Ok(match value {
         Value::Nil => Some(Int::ZERO),
         Value::Int(n) => Some(n.clone()),
         Value::Float(f) => Int::from_f64(*f),
-        Value::Str(s) => Some(string_to_i(s.as_bytes())),
+        Value::Str(s) => Some(string_to_i(s.as_bytes())?),
         Value::Object(_) => time_to_i(value),
         _ => None,
-    }
+    })
 }
 
 /// Ruby's `NUM2LONG` of an integer: the integer, when a C `long` holds it.
@@ -173,9 +179,10 @@ fn skip_spaces(bytes: &[u8]) -> &[u8] {
 }
 
 /// Ruby's `String#to_i`: the leading integer, or 0 when there is none. Whitespace and a sign
-/// may come first, `0d` may follow them, and one `_` may stand between two digits.
-pub fn string_to_i(bytes: &[u8]) -> Int {
-    scan_integer(bytes, false).and_then(Result::ok).unwrap_or(Int::ZERO)
+/// may come first, `0d` may follow them, and one `_` may stand between two digits. The error
+/// is an integer of more digits than one may have here.
+pub fn string_to_i(bytes: &[u8]) -> Result<Int, MathError> {
+    scan_integer(bytes, false).unwrap_or(Ok(Int::ZERO))
 }
 
 /// Ruby's `Integer(text)`: whitespace, a sign, a radix prefix (`0x`, `0b`, `0o`, `0d`, or a
@@ -373,10 +380,12 @@ mod tests {
 
     #[test]
     fn ruby_to_i_reads_a_prefix() {
-        assert_eq!(string_to_i(b"  42abc"), Int::from(42));
-        assert_eq!(string_to_i(b"-1_000"), Int::from(-1000));
-        assert_eq!(string_to_i(b"abc"), Int::ZERO);
-        assert_eq!(string_to_i(b"1__0"), Int::ONE);
+        assert_eq!(string_to_i(b"  42abc"), Ok(Int::from(42)));
+        assert_eq!(string_to_i(b"-1_000"), Ok(Int::from(-1000)));
+        assert_eq!(string_to_i(b"abc"), Ok(Int::ZERO));
+        assert_eq!(string_to_i(b"1__0"), Ok(Int::ONE));
+        // Past the digits an integer may have, the text is no zero: it is refused.
+        assert_eq!(string_to_i("7".repeat(20_000).as_bytes()), Err(MathError::TooLarge));
         // What Ruby 4.0 answers for `text.to_i`.
         let cases: [(&[u8], &str); 22] = [
             (b"0d12", "12"),
@@ -404,7 +413,7 @@ mod tests {
         ];
         for (text, expected) in cases {
             assert_eq!(
-                string_to_i(text).to_string(),
+                string_to_i(text).unwrap().to_string(),
                 expected,
                 "{:?}",
                 Str::new(String::from_utf8_lossy(text))

@@ -110,17 +110,17 @@ fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
 
 /// What `cols`, `limit` and `offset` become: Ruby's `to_i`, so nil and text without a number
 /// are zero and a float loses its fraction. A value with no `to_i` is `invalid integer`.
-fn to_integer(value: &Value) -> Result<Int, Error> {
+fn attribute_to_i(value: &Value) -> Result<Int, Error> {
     match value {
         Value::Float(f) if !f.is_finite() => Err(error::float_domain(&value::float_to_s(*f))),
-        other => value::to_i(other).ok_or_else(error::invalid_integer),
+        other => value::to_i(other)?.ok_or_else(error::invalid_integer),
     }
 }
 
 impl TableRow {
     fn attribute(attribute: Option<&Expr>, cx: &mut Context) -> Result<Option<Int>, Error> {
         match attribute {
-            Some(expr) => to_integer(&cx.evaluate(expr)?).map(Some),
+            Some(expr) => attribute_to_i(&cx.evaluate(expr)?).map(Some),
             None => Ok(None),
         }
     }
