@@ -25,8 +25,9 @@ fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
 
 fn parse_markup(parser: &TagParser) -> Result<Assign, Error> {
     // Both grammars split the markup with the same pattern.
-    let (target, source) = legacy::assignment(parser.markup())
-        .ok_or_else(|| Error::syntax("Syntax Error in 'assign' - Valid syntax: assign [var] = [source]"))?;
+    let (target, source) = legacy::assignment(parser.markup()).ok_or_else(|| {
+        Error::syntax("Syntax Error in 'assign' - Valid syntax: assign [var] = [source]")
+    })?;
     let to = match parser.grammar(Construct::Tag) {
         Grammar::Token => {
             let mut tokens = parser.tokens(strip_text(target))?;

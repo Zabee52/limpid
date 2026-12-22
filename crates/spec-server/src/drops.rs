@@ -18,11 +18,21 @@ use limpid::{Context, Error, Hash, Object, Str, Value};
 pub fn build(class: &str, ivars: &Hash, base: Option<Value>) -> Value {
     let ivar = |name: &str| ivars.get_str(name).cloned().unwrap_or(Value::Nil);
     match class {
-        "BooleanDrop" => Value::object(Wrapper::new(class, ivar("value"), ["Yay", "Nay"]).equal_to_its_value()),
-        "StandardBooleanDrop" => Value::object(Wrapper::new(class, ivar("value"), ["true", "false"])),
-        "IntegerDrop" => Value::object(Wrapper::printing_value(class, ivar("value")).equal_to_its_value()),
-        "StandardNumberDrop" => Value::object(Wrapper::printing_value(class, ivar("value")).as_number()),
-        "StringDrop" | "StandardStringDrop" => Value::object(Wrapper::printing_value(class, ivar("value")).ordered()),
+        "BooleanDrop" => {
+            Value::object(Wrapper::new(class, ivar("value"), ["Yay", "Nay"]).equal_to_its_value())
+        }
+        "StandardBooleanDrop" => {
+            Value::object(Wrapper::new(class, ivar("value"), ["true", "false"]))
+        }
+        "IntegerDrop" => {
+            Value::object(Wrapper::printing_value(class, ivar("value")).equal_to_its_value())
+        }
+        "StandardNumberDrop" => {
+            Value::object(Wrapper::printing_value(class, ivar("value")).as_number())
+        }
+        "StringDrop" | "StandardStringDrop" => {
+            Value::object(Wrapper::printing_value(class, ivar("value")).ordered())
+        }
         _ => {
             let _ = base;
             unbuildable(class)
@@ -76,7 +86,12 @@ impl Object for Unbuildable {
         self.fail()
     }
 
-    fn slice(&self, _from: usize, _to: Option<usize>, _cx: &mut Context) -> Result<Option<Vec<Value>>, Error> {
+    fn slice(
+        &self,
+        _from: usize,
+        _to: Option<usize>,
+        _cx: &mut Context,
+    ) -> Result<Option<Vec<Value>>, Error> {
         self.fail()
     }
 }

@@ -122,7 +122,9 @@ pub fn last(value: &Value, cx: &mut Context) -> Result<Value, Error> {
 fn flatten(items: &[Value], out: &mut Vec<Value>, depth: usize) {
     for item in items {
         match item {
-            Value::Array(inner) if depth < MAX_DEPTH => flatten(inner, out, depth.saturating_add(1)),
+            Value::Array(inner) if depth < MAX_DEPTH => {
+                flatten(inner, out, depth.saturating_add(1))
+            }
             other => out.push(other.clone()),
         }
     }

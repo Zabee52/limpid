@@ -37,7 +37,12 @@ impl Body {
         self.entries.push(Entry::Text(text.into()));
     }
 
-    pub(crate) fn push_node(&mut self, node: Box<dyn Node>, line: Option<u32>, tag: Option<Arc<str>>) {
+    pub(crate) fn push_node(
+        &mut self,
+        node: Box<dyn Node>,
+        line: Option<u32>,
+        tag: Option<Arc<str>>,
+    ) {
         // `{{ }}` is never blank, whatever it prints.
         self.blank &= tag.is_some() && node.blank();
         self.entries.push(Entry::Node { node, line, tag });

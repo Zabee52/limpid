@@ -94,7 +94,12 @@ impl Environment {
 
 impl fmt::Debug for Environment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Environment({} tags, {} filters)", self.inner.tags.len(), self.inner.filters.len())
+        write!(
+            f,
+            "Environment({} tags, {} filters)",
+            self.inner.tags.len(),
+            self.inner.filters.len()
+        )
     }
 }
 
@@ -125,7 +130,12 @@ impl EnvironmentBuilder {
     }
 
     /// Registers a function as a filter that takes `arity` arguments after its input.
-    pub fn filter_fn(self, name: &str, arity: Arity, call: filters::FilterFn) -> EnvironmentBuilder {
+    pub fn filter_fn(
+        self,
+        name: &str,
+        arity: Arity,
+        call: filters::FilterFn,
+    ) -> EnvironmentBuilder {
         self.filter(name, filters::FnFilter::new(arity, call))
     }
 
@@ -218,16 +228,25 @@ impl Template {
     /// output, with each error's text where it happened, and every recorded error.
     pub fn render(&self, globals: &Value, options: RenderOptions) -> Result<Rendered, Error> {
         let render = move || {
-            let mut cx = Context::new(self.inner.env.clone(), self.inner.options.clone(), globals.clone(), options);
+            let mut cx = Context::new(
+                self.inner.env.clone(),
+                self.inner.options.clone(),
+                globals.clone(),
+                options,
+            );
             self.render_root(&mut cx)
         };
         // The walk recurses once per nested body, so it runs on a stack sized for the cap.
         std::thread::scope(|scope| {
-            let thread = std::thread::Builder::new().stack_size(RENDER_STACK_BYTES).spawn_scoped(scope, render);
+            let thread = std::thread::Builder::new()
+                .stack_size(RENDER_STACK_BYTES)
+                .spawn_scoped(scope, render);
             match thread.map(|handle| handle.join()) {
                 Ok(Ok(result)) => result,
                 Ok(Err(_)) => Err(Error::internal("the render panicked")),
-                Err(error) => Err(Error::internal(format!("the render thread did not start: {error}"))),
+                Err(error) => {
+                    Err(Error::internal(format!("the render thread did not start: {error}")))
+                }
             }
         })
     }
@@ -267,6 +286,9 @@ impl Template {
 
 impl fmt::Debug for Template {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Template").field("name", &self.inner.name).field("root", &self.inner.root).finish()
+        f.debug_struct("Template")
+            .field("name", &self.inner.name)
+            .field("root", &self.inner.root)
+            .finish()
     }
 }

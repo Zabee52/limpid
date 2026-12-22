@@ -23,9 +23,9 @@ fn join(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> 
     for (index, item) in value::items(&input, cx)?.iter().enumerate() {
         let text = value::to_s(item, cx)?;
         for part in [(index > 0).then_some(&separator), Some(&text)].into_iter().flatten() {
-            joined = joined
-                .concat(part)
-                .ok_or_else(|| incompatible_encodings(joined.encoding().name(), part.encoding().name()))?;
+            joined = joined.concat(part).ok_or_else(|| {
+                incompatible_encodings(joined.encoding().name(), part.encoding().name())
+            })?;
         }
     }
     Ok(Value::Str(joined))

@@ -48,7 +48,10 @@ pub(super) fn token_args(tokens: &mut Tokens) -> Result<PartialArgs, Error> {
 }
 
 /// Reads the arguments under the legacy grammar from what its pattern matched.
-pub(super) fn legacy_args(matched: &legacy::PartialMarkup, markup: &str) -> Result<PartialArgs, Error> {
+pub(super) fn legacy_args(
+    matched: &legacy::PartialMarkup,
+    markup: &str,
+) -> Result<PartialArgs, Error> {
     let variable = matched.with.map(|(_, text)| Expr::parse(text)).transpose()?;
     let mut attributes = Vec::new();
     for (key, value) in legacy::attributes(markup) {

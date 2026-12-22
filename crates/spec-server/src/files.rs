@@ -24,8 +24,12 @@ fn file_name(name: &str) -> String {
 }
 
 impl Files {
-    pub fn new(templates: impl IntoIterator<Item = (String, Str)>, missing: Option<String>) -> Files {
-        let templates = templates.into_iter().map(|(name, source)| (file_name(&name), source)).collect();
+    pub fn new(
+        templates: impl IntoIterator<Item = (String, Str)>,
+        missing: Option<String>,
+    ) -> Files {
+        let templates =
+            templates.into_iter().map(|(name, source)| (file_name(&name), source)).collect();
         Files { templates: Arc::new(templates), missing, prefix: None }
     }
 
@@ -39,7 +43,8 @@ impl Partials for Files {
     fn load(&self, name: &str, _options: &ParseOptions, _cx: &Context) -> Result<Partial, Error> {
         let wanted = file_name(name);
         let Some((_, source)) = self.templates.iter().find(|(file, _)| *file == wanted) else {
-            let message = self.missing.clone().unwrap_or_else(|| format!("Could not find asset {name}"));
+            let message =
+                self.missing.clone().unwrap_or_else(|| format!("Could not find asset {name}"));
             return Err(Error::new(ErrorKind::FileSystem, message));
         };
         let source = source.as_str().ok_or_else(invalid_template_encoding)?;

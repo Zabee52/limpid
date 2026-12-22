@@ -10,8 +10,9 @@ use limpid::filters::{arg, keyword};
 use limpid::syntax::{closing_tag, trims_after};
 use limpid::value::{to_integer, to_s, truthy};
 use limpid::{
-    Arity, Body, Context, Environment, Error, ErrorKind, Expr, Filter, Node, Object, Output, ParseOptions,
-    Partial, Partials, Registers, RenderMode, RenderOptions, Str, Tag, TagParser, Value,
+    Arity, Body, Context, Environment, Error, ErrorKind, Expr, Filter, Node, Object, Output,
+    ParseOptions, Partial, Partials, Registers, RenderMode, RenderOptions, Str, Tag, TagParser,
+    Value,
 };
 
 // A lazy host object: it resolves one key at a time and records each key it was asked for.
@@ -82,7 +83,9 @@ impl Filter for Money {
     }
 
     fn call(&self, input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
-        let cents = to_integer(&input, cx)?.as_i64().ok_or_else(|| Error::argument("price out of range"))?;
+        let cents = to_integer(&input, cx)?
+            .as_i64()
+            .ok_or_else(|| Error::argument("price out of range"))?;
         if cents < 0 {
             return Err(Error::argument("a price cannot be negative"));
         }
@@ -219,7 +222,8 @@ fn environment() -> Environment {
 }
 
 fn render(env: &Environment, source: &str, globals: &Value, options: RenderOptions) -> String {
-    let template = env.parse(source, &ParseOptions { line_numbers: true, ..ParseOptions::default() }).unwrap();
+    let template =
+        env.parse(source, &ParseOptions { line_numbers: true, ..ParseOptions::default() }).unwrap();
     String::from_utf8(template.render(globals, options).unwrap().output).unwrap()
 }
 
@@ -259,7 +263,10 @@ fn a_host_filter_fails_like_a_standard_one() {
     let template = env.parse("{{ -1 | money }}", &ParseOptions::default()).unwrap();
     let options = RenderOptions { mode: RenderMode::Raise, ..RenderOptions::default() };
     let error = template.render(&Value::Nil, options).unwrap_err();
-    assert_eq!((error.kind(), error.message()), (ErrorKind::Argument, "a price cannot be negative"));
+    assert_eq!(
+        (error.kind(), error.message()),
+        (ErrorKind::Argument, "a price cannot be negative")
+    );
 
     let inline = template.render(&Value::Nil, RenderOptions::default()).unwrap();
     assert_eq!(inline.errors.len(), 1);
@@ -275,13 +282,27 @@ fn a_register_reaches_the_filter_and_not_the_template() {
     let env = environment();
     let globals = Value::hash::<&str>([]);
     assert_eq!(render(&env, "{{ 500 | money }}", &globals, options()), "5.00 CHF");
-    assert_eq!(render(&env, "[{{ Locale }}{{ locale }}{{ currency }}{{ registers }}]", &globals, options()), "[]");
+    assert_eq!(
+        render(
+            &env,
+            "[{{ Locale }}{{ locale }}{{ currency }}{{ registers }}]",
+            &globals,
+            options()
+        ),
+        "[]"
+    );
 }
 
 #[test]
 fn a_host_block_tag_parses_its_own_body() {
-    assert_eq!(plain("{% repeat 3 %}{{ turn }}{% if turn < 3 %},{% endif %}{% endrepeat %}"), "1,2,3");
-    assert_eq!(plain("{% assign n = 2 %}{% repeat n %}{% ticket %}{% endrepeat %}{{ turn }}"), "#1#2");
+    assert_eq!(
+        plain("{% repeat 3 %}{{ turn }}{% if turn < 3 %},{% endif %}{% endrepeat %}"),
+        "1,2,3"
+    );
+    assert_eq!(
+        plain("{% assign n = 2 %}{% repeat n %}{% ticket %}{% endrepeat %}{{ turn }}"),
+        "#1#2"
+    );
     assert_eq!(plain("{% liquid\n repeat 2\n echo turn\n endrepeat %}"), "12");
 
     let env = environment();
@@ -299,18 +320,32 @@ fn a_host_block_tag_parses_its_own_body() {
 fn a_host_tag_reads_its_body_unparsed_and_leaves_it_for_the_host() {
     let env = environment();
     let template = env
-        .parse("a {% schema %}{ \"name\": \"{{ not liquid }}\" }{% endschema -%} b", &ParseOptions::default())
+        .parse(
+            "a {% schema %}{ \"name\": \"{{ not liquid }}\" }{% endschema -%} b",
+            &ParseOptions::default(),
+        )
         .unwrap();
-    assert_eq!(template.slot::<Schema>().map(|schema| schema.0.as_str()), Some("{ \"name\": \"{{ not liquid }}\" }"));
+    assert_eq!(
+        template.slot::<Schema>().map(|schema| schema.0.as_str()),
+        Some("{ \"name\": \"{{ not liquid }}\" }")
+    );
     assert_eq!(template.render(&Value::Nil, RenderOptions::default()).unwrap().output, b"a b");
 }
 
 #[test]
 fn a_host_tag_keeps_state_for_one_render() {
     let env = environment();
-    let template = env.parse("{% ticket %}{% ticket %}{% for i in (1..2) %}{% ticket %}{% endfor %}", &ParseOptions::default()).unwrap();
+    let template = env
+        .parse(
+            "{% ticket %}{% ticket %}{% for i in (1..2) %}{% ticket %}{% endfor %}",
+            &ParseOptions::default(),
+        )
+        .unwrap();
     for _ in 0..2 {
-        assert_eq!(template.render(&Value::Nil, RenderOptions::default()).unwrap().output, b"#1#2#3#4");
+        assert_eq!(
+            template.render(&Value::Nil, RenderOptions::default()).unwrap().output,
+            b"#1#2#3#4"
+        );
     }
 }
 
@@ -344,8 +379,13 @@ fn partials_come_from_the_host() {
 
 #[test]
 fn an_environment_can_start_empty() {
-    let env = limpid::EnvironmentBuilder::empty().tag("ticket", |_: &mut TagParser| Ok(Box::new(Ticket) as Box<dyn Node>)).build();
+    let env = limpid::EnvironmentBuilder::empty()
+        .tag("ticket", |_: &mut TagParser| Ok(Box::new(Ticket) as Box<dyn Node>))
+        .build();
     assert!(env.tag("if").is_none() && env.filter("upcase").is_none());
-    assert_eq!(render(&env, "{% ticket %}{{ 'a' | upcase }}", &Value::Nil, RenderOptions::default()), "#1a");
+    assert_eq!(
+        render(&env, "{% ticket %}{{ 'a' | upcase }}", &Value::Nil, RenderOptions::default()),
+        "#1a"
+    );
     assert!(env.parse("{% if true %}{% endif %}", &ParseOptions::default()).is_err());
 }

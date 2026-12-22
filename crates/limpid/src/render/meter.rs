@@ -50,7 +50,8 @@ impl Meter {
 
     pub(crate) fn render_score(&mut self, amount: usize) -> Result<(), Error> {
         self.render_score = self.render_score.saturating_add(as_score(amount));
-        self.cumulative_render_score = self.cumulative_render_score.saturating_add(as_score(amount));
+        self.cumulative_render_score =
+            self.cumulative_render_score.saturating_add(as_score(amount));
         if over(self.render_score, self.limits.render_score)
             || over(self.cumulative_render_score, self.limits.cumulative_render_score)
         {
@@ -113,7 +114,8 @@ mod tests {
 
     #[test]
     fn scores_are_per_template_and_cumulative() {
-        let limits = Limits { render_score: Some(3), cumulative_render_score: Some(5), ..Limits::default() };
+        let limits =
+            Limits { render_score: Some(3), cumulative_render_score: Some(5), ..Limits::default() };
         let mut meter = Meter::new(limits);
         assert!(meter.render_score(3).is_ok());
         assert!(meter.render_score(1).is_err());

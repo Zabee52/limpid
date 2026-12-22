@@ -75,13 +75,14 @@ pub fn first_fragment(text: &str) -> Option<&str> {
 fn signature(text: &str, at: usize) -> Option<usize> {
     let is_signature = |b: u8| is_word(b) || matches!(b, b'-' | b'.' | b'[' | b']');
     let after_paren = at.saturating_add(1);
-    let mut end = if byte(text, at) == Some(b'(') && byte(text, after_paren).is_some_and(is_signature) {
-        after_paren.saturating_add(1)
-    } else if byte(text, at).is_some_and(is_signature) {
-        after_paren
-    } else {
-        return None;
-    };
+    let mut end =
+        if byte(text, at) == Some(b'(') && byte(text, after_paren).is_some_and(is_signature) {
+            after_paren.saturating_add(1)
+        } else if byte(text, at).is_some_and(is_signature) {
+            after_paren
+        } else {
+            return None;
+        };
     if byte(text, end) == Some(b')') {
         end = end.saturating_add(1);
     }
@@ -167,8 +168,8 @@ fn when_rest(text: &str, at: usize) -> Option<&str> {
         .then(|| spaces_end.saturating_add(2))
         .filter(|&end| byte(text, end).is_some_and(is_space_byte))
         .map(|end| skip_spaces(text, end));
-    let after_comma =
-        (byte(text, spaces_end) == Some(b',')).then(|| skip_spaces(text, spaces_end.saturating_add(1)));
+    let after_comma = (byte(text, spaces_end) == Some(b','))
+        .then(|| skip_spaces(text, spaces_end.saturating_add(1)));
     let next = after_or.or(after_comma)?;
     quoted_fragment(text, next).map(|_| slice(text, next, text.len()))
 }
@@ -268,7 +269,10 @@ pub fn tablerow_markup(text: &str) -> Option<(&str, &str)> {
             name_end = name_end.saturating_add(1);
         }
         let in_start = skip_spaces(text, name_end);
-        if name_end == at || in_start == name_end || !slice(text, in_start, text.len()).starts_with("in") {
+        if name_end == at
+            || in_start == name_end
+            || !slice(text, in_start, text.len()).starts_with("in")
+        {
             return None;
         }
         let after_in = in_start.saturating_add(2);
@@ -303,7 +307,10 @@ mod tests {
 
     #[test]
     fn attribute_pairs() {
-        assert_eq!(attributes("a: 1, b-c : 'x y', d:e.f"), [("a", "1"), ("b-c", "'x y'"), ("d", "e.f")]);
+        assert_eq!(
+            attributes("a: 1, b-c : 'x y', d:e.f"),
+            [("a", "1"), ("b-c", "'x y'"), ("d", "e.f")]
+        );
         assert_eq!(just_attribute("key: 'v'"), Some(("key", "'v'")));
         assert_eq!(just_attribute("key: 'v' x"), None);
     }

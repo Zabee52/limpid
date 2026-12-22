@@ -3,7 +3,8 @@
 use crate::error::Error;
 use crate::syntax::{Operand, TokenKind, legacy};
 use crate::{
-    Body, Condition, Construct, Context, Ended, EnvironmentBuilder, Expr, Grammar, Node, Output, TagParser,
+    Body, Condition, Construct, Context, Ended, EnvironmentBuilder, Expr, Grammar, Node, Output,
+    TagParser,
 };
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -83,7 +84,10 @@ fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
         match &ended {
             Ended::Tag { name, markup } if name == "when" => {
                 for value in parse_when(parser, markup)? {
-                    branches.push(Branch { test: Some(Condition::equality(subject.clone(), value)), body });
+                    branches.push(Branch {
+                        test: Some(Condition::equality(subject.clone(), value)),
+                        body,
+                    });
                 }
             }
             Ended::Tag { name, markup } if name == "else" => {

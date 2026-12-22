@@ -79,7 +79,9 @@ pub(crate) fn parse_document(
     let mut body = Body::new();
     let parsed = match parse_into(&mut body, &mut state) {
         Ok(Ended::EndOfInput) => Ok(()),
-        Ok(Ended::Tag { name, .. }) if name == "else" || name == "end" => Err(unexpected_outer_tag(&name)),
+        Ok(Ended::Tag { name, .. }) if name == "else" || name == "end" => {
+            Err(unexpected_outer_tag(&name))
+        }
         Ok(Ended::Tag { name, .. }) => Err(unknown_tag(&name)),
         Err(error) => Err(error),
     };
@@ -111,7 +113,11 @@ fn parse_into(body: &mut Body, state: &mut ParseState) -> Result<Ended, Error> {
         return Ok(Ended::EndOfInput);
     };
     state.line = tokenizer.line();
-    if tokenizer.for_liquid_tag() { parse_liquid_lines(body, state) } else { parse_document_tokens(body, state) }
+    if tokenizer.for_liquid_tag() {
+        parse_liquid_lines(body, state)
+    } else {
+        parse_document_tokens(body, state)
+    }
 }
 
 fn parse_document_tokens(body: &mut Body, state: &mut ParseState) -> Result<Ended, Error> {
@@ -136,7 +142,10 @@ fn parse_document_tokens(body: &mut Body, state: &mut ParseState) -> Result<Ende
                 continue;
             }
             let Some(tag) = state.env.tag(parts.name) else {
-                return Ok(Ended::Tag { name: parts.name.to_string(), markup: parts.markup.to_string() });
+                return Ok(Ended::Tag {
+                    name: parts.name.to_string(),
+                    markup: parts.markup.to_string(),
+                });
             };
             let line = state.line;
             let node = parse_tag(state, tag.as_ref(), parts.name, parts.markup)?;
@@ -233,7 +242,13 @@ fn is_word(byte: u8) -> bool {
 }
 
 fn span(text: &str, from: usize, accept: impl Fn(u8) -> bool) -> usize {
-    let run = text.as_bytes().get(from..).unwrap_or_default().iter().take_while(|&&byte| accept(byte)).count();
+    let run = text
+        .as_bytes()
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|&&byte| accept(byte))
+        .count();
     from.saturating_add(run)
 }
 
@@ -280,7 +295,8 @@ pub fn closing_tag(token: &str) -> Option<(&str, &str)> {
     // The pattern is greedy, so the last `{%` that a name follows wins.
     body.rmatch_indices("{%").find_map(|(at, opener)| {
         let after = at.saturating_add(opener.len());
-        let after = if body.as_bytes().get(after) == Some(&b'-') { after.saturating_add(1) } else { after };
+        let after =
+            if body.as_bytes().get(after) == Some(&b'-') { after.saturating_add(1) } else { after };
         let name_start = span(body, after, is_space_byte);
         let name_end = span(body, name_start, is_word);
         (name_end > name_start).then_some((body.get(..at)?, body.get(name_start..name_end)?))
@@ -326,7 +342,12 @@ fn parse_liquid_tag(body: &mut Body, state: &mut ParseState, markup: &str) -> Re
     }
 }
 
-fn parse_tag(state: &mut ParseState, tag: &dyn Tag, name: &str, markup: &str) -> Result<Box<dyn Node>, Error> {
+fn parse_tag(
+    state: &mut ParseState,
+    tag: &dyn Tag,
+    name: &str,
+    markup: &str,
+) -> Result<Box<dyn Node>, Error> {
     let line = state.line;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     tag.parse(&mut TagParser { state, name, markup, line, id })
@@ -495,7 +516,10 @@ mod tests {
         let comment = tag_token("{%#note%}").unwrap();
         assert_eq!((comment.name, comment.markup), ("#", "note"));
         let spread = tag_token("{%\n assign\n x = 1 %}").unwrap();
-        assert_eq!((spread.before_name, spread.before_markup, spread.markup), ("\n ", "\n ", "x = 1 "));
+        assert_eq!(
+            (spread.before_name, spread.before_markup, spread.markup),
+            ("\n ", "\n ", "x = 1 ")
+        );
         assert_eq!(tag_token("{% %}"), None);
         assert_eq!(tag_token("{%-%}"), None);
         assert_eq!(tag_token("{%}"), None);

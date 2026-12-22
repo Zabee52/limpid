@@ -87,7 +87,10 @@ fn leading_digits(bytes: &[u8], is_digit: impl Fn(u8) -> bool) -> (String, usize
     while let Some(byte) = iter.next() {
         if is_digit(byte) {
             digits.push(byte as char);
-        } else if byte == b'_' && !digits.is_empty() && iter.peek().is_some_and(|&next| is_digit(next)) {
+        } else if byte == b'_'
+            && !digits.is_empty()
+            && iter.peek().is_some_and(|&next| is_digit(next))
+        {
             // A separator between two digits.
         } else {
             break;

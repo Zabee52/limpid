@@ -179,7 +179,11 @@ impl Error {
 impl fmt::Display for Error {
     /// `Liquid error (NAME line N): message in "markup"`, with unset parts left out.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.kind == ErrorKind::Syntax { "Liquid syntax error" } else { "Liquid error" })?;
+        f.write_str(if self.kind == ErrorKind::Syntax {
+            "Liquid syntax error"
+        } else {
+            "Liquid error"
+        })?;
         if let Some(line) = self.line {
             f.write_str(" (")?;
             if let Some(name) = &self.template_name {
@@ -236,7 +240,9 @@ pub fn outcome(mode: RenderMode, kind: ErrorKind, blank: bool) -> Outcome {
         (ErrorKind::Memory, _) => Outcome::Abort,
         (_, RenderMode::Raise) => Outcome::Raise,
         (
-            ErrorKind::UndefinedVariable | ErrorKind::UndefinedDropMethod | ErrorKind::UndefinedFilter,
+            ErrorKind::UndefinedVariable
+            | ErrorKind::UndefinedDropMethod
+            | ErrorKind::UndefinedFilter,
             RenderMode::Inline,
         ) => Outcome::Silent,
         (_, RenderMode::Inline) if blank => Outcome::Silent,
@@ -279,9 +285,7 @@ pub fn tag_termination(token: &str) -> Error {
 }
 
 pub fn variable_termination(token: &str) -> Error {
-    Error::syntax(format!(
-        "Variable '{token}' was not properly terminated with regexp: /\\}}\\}}/"
-    ))
+    Error::syntax(format!("Variable '{token}' was not properly terminated with regexp: /\\}}\\}}/"))
 }
 
 pub fn tag_unexpected_args(tag: &str) -> Error {
@@ -289,9 +293,7 @@ pub fn tag_unexpected_args(tag: &str) -> Error {
 }
 
 pub fn block_tag_unexpected_args(tag: &str) -> Error {
-    Error::syntax(format!(
-        "Syntax Error in '{tag}' - Valid syntax: {{% {tag} %}}{{% end{tag} %}}"
-    ))
+    Error::syntax(format!("Syntax Error in '{tag}' - Valid syntax: {{% {tag} %}}{{% end{tag} %}}"))
 }
 
 pub fn invalid_integer() -> Error {
@@ -339,7 +341,8 @@ mod tests {
         assert_eq!(error.to_string(), "Liquid error (line 3): invalid integer");
         let named = error.in_template(Some(&Arc::from("snippets/card")));
         assert_eq!(named.to_string(), "Liquid error (snippets/card line 3): invalid integer");
-        let syntax = Error::syntax("Expected id but found pipe").in_markup("{{ | }}").at_line(Some(1));
+        let syntax =
+            Error::syntax("Expected id but found pipe").in_markup("{{ | }}").at_line(Some(1));
         assert_eq!(
             syntax.to_string(),
             "Liquid syntax error (line 1): Expected id but found pipe in \"{{ | }}\""

@@ -36,7 +36,9 @@ pub(super) fn parse(parser: &mut TagParser, negate_first: bool) -> Result<Box<dy
         let (body, ended) = parser.body()?;
         branches.push((condition, body));
         condition = match &ended {
-            Ended::Tag { name, markup } if name == "elsif" => Some(parse_condition(parser, markup)?),
+            Ended::Tag { name, markup } if name == "elsif" => {
+                Some(parse_condition(parser, markup)?)
+            }
             Ended::Tag { name, .. } if name == "else" => None,
             ended if ended.is_tag(&parser.end_name()) => break,
             other => return Err(parser.unexpected(other)),

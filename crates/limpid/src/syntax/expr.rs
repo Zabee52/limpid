@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use super::legacy;
 use super::tokens::{TokenKind, Tokens};
-use crate::error::{Error, invalid_integer, nesting_too_deep, undefined_drop_method, undefined_variable};
+use crate::error::{
+    Error, invalid_integer, nesting_too_deep, undefined_drop_method, undefined_variable,
+};
 use crate::render::Context;
 use crate::value::{
     self, Hash, Int, OrderOp, Range, Str, Value, is_space_byte, string_to_f64, to_liquid,
@@ -156,9 +158,11 @@ fn range_parts(markup: &str) -> Option<(&str, &str)> {
     let (start, rest) = if !run.is_empty() && after_run.starts_with("..") {
         (run, after_run.get(2..)?)
     } else {
-        let split = run.char_indices().rev().map(|(at, _)| at).find(|&at| {
-            at > 0 && run.get(at..).is_some_and(|rest| rest.starts_with(".."))
-        })?;
+        let split = run
+            .char_indices()
+            .rev()
+            .map(|(at, _)| at)
+            .find(|&at| at > 0 && run.get(at..).is_some_and(|rest| rest.starts_with("..")))?;
         (run.get(..split)?, inner.get(split.saturating_add(2)..)?)
     };
     let end = rest.trim_matches(is_space);
@@ -191,7 +195,9 @@ fn parse_number(markup: &str) -> Option<Value> {
     let digits = markup.strip_prefix('-').unwrap_or(markup);
     let all_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     if all_digits(digits) {
-        return Some(Int::parse(markup).map_or_else(|| Value::Float(string_to_f64(bytes)), Value::Int));
+        return Some(
+            Int::parse(markup).map_or_else(|| Value::Float(string_to_f64(bytes)), Value::Int),
+        );
     }
     if let Some((whole, fraction)) = digits.split_once('.') {
         if all_digits(whole) && all_digits(fraction) {
@@ -327,8 +333,9 @@ impl Variable {
             let mut call = FilterCall { name, positional: Vec::new(), keywords: Vec::new() };
             if tokens.accept(TokenKind::Colon).is_some() {
                 if strict2 {
-                    let at_end =
-                        |tokens: &Tokens| tokens.look(TokenKind::Pipe) || tokens.look(TokenKind::EndOfString);
+                    let at_end = |tokens: &Tokens| {
+                        tokens.look(TokenKind::Pipe) || tokens.look(TokenKind::EndOfString)
+                    };
                     if !at_end(&tokens) {
                         strict2_argument(&mut tokens, &mut call)?;
                     }
@@ -516,12 +523,10 @@ fn materialize(operand: Evaluated, cx: &mut Context) -> Result<Evaluated, Error>
 fn equal(left: &Evaluated, right: &Evaluated, cx: &mut Context) -> Result<bool, Error> {
     Ok(match (left, right) {
         (Evaluated::Value(a), Evaluated::Value(b)) => value::loose_eq(a, b, cx)?,
-        (Evaluated::Blank, Evaluated::Value(value)) | (Evaluated::Value(value), Evaluated::Blank) => {
-            value::is_blank(value)
-        }
-        (Evaluated::Empty, Evaluated::Value(value)) | (Evaluated::Value(value), Evaluated::Empty) => {
-            value::is_empty(value)
-        }
+        (Evaluated::Blank, Evaluated::Value(value))
+        | (Evaluated::Value(value), Evaluated::Blank) => value::is_blank(value),
+        (Evaluated::Empty, Evaluated::Value(value))
+        | (Evaluated::Value(value), Evaluated::Empty) => value::is_empty(value),
         _ => false,
     })
 }
@@ -561,7 +566,8 @@ impl Condition {
 
     /// `left == right`, the test of one `when` value.
     pub fn equality(left: Expr, right: Operand) -> Condition {
-        let comparison = Comparison { left: Operand::Expr(left), right: Some((Operator::Equal, right)) };
+        let comparison =
+            Comparison { left: Operand::Expr(left), right: Some((Operator::Equal, right)) };
         Condition { first: comparison, rest: Vec::new() }
     }
 
@@ -634,12 +640,20 @@ mod tests {
         assert_eq!(range_parts("(1 .. 2 3)"), None);
         assert!(matches!(literal_of("(1..3)"), Some(Value::Range(r)) if r.len() == Some(3)));
         assert!(literal_of("(1..n)").is_none());
-        assert!(Expr::parse("(true..3)").unwrap_err().message().contains("Invalid expression type 'true'"));
+        assert!(
+            Expr::parse("(true..3)")
+                .unwrap_err()
+                .message()
+                .contains("Invalid expression type 'true'")
+        );
     }
 
     #[test]
     fn lookups_are_scanned() {
-        assert_eq!(lookup_pieces("a.b['c d'][e[0]].size?"), ["a", "b", "['c d']", "[e[0]]", "size?"]);
+        assert_eq!(
+            lookup_pieces("a.b['c d'][e[0]].size?"),
+            ["a", "b", "['c d']", "[e[0]]", "size?"]
+        );
         assert_eq!(lookup_pieces("a[b"), ["a", "b"]);
         assert_eq!(lookup_pieces("%"), Vec::<&str>::new());
     }

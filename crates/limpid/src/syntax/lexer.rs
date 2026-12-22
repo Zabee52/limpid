@@ -118,7 +118,8 @@ fn variable_end(bytes: &[u8], start: usize) -> (usize, usize) {
     let mut at = start.saturating_add(2);
     loop {
         // The next brace decides.
-        let Some(offset) = bytes.get(at..).and_then(|rest| rest.iter().position(|b| matches!(b, b'{' | b'}')))
+        let Some(offset) =
+            bytes.get(at..).and_then(|rest| rest.iter().position(|b| matches!(b, b'{' | b'}')))
         else {
             return unclosed;
         };

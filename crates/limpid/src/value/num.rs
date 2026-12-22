@@ -433,10 +433,18 @@ impl Ord for Int {
         match (&self.0, &other.0) {
             (Repr::Small(a), Repr::Small(b)) => a.cmp(b),
             (Repr::Small(_), Repr::Big(b)) => {
-                if b.negative { Ordering::Greater } else { Ordering::Less }
+                if b.negative {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }
             }
             (Repr::Big(a), Repr::Small(_)) => {
-                if a.negative { Ordering::Less } else { Ordering::Greater }
+                if a.negative {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                }
             }
             (Repr::Big(a), Repr::Big(b)) => match (a.negative, b.negative) {
                 (false, true) => Ordering::Greater,
@@ -621,7 +629,10 @@ impl Decimal {
         if places >= 0 {
             Ok(Decimal { mantissa: rounded, scale: places as u32 })
         } else {
-            Ok(Decimal { mantissa: rounded.mul(&Int::pow10(places.unsigned_abs() as u32)?)?, scale: 0 })
+            Ok(Decimal {
+                mantissa: rounded.mul(&Int::pow10(places.unsigned_abs() as u32)?)?,
+                scale: 0,
+            })
         }
     }
 }
@@ -710,7 +721,9 @@ impl Number {
     pub fn abs(&self) -> Number {
         match self {
             Number::Int(n) => Number::Int(n.abs()),
-            Number::Decimal(d) => Number::Decimal(if d.is_negative() { d.neg() } else { d.clone() }),
+            Number::Decimal(d) => {
+                Number::Decimal(if d.is_negative() { d.neg() } else { d.clone() })
+            }
             Number::NonFinite(f) => Number::NonFinite(f.abs()),
         }
     }
@@ -793,7 +806,8 @@ mod tests {
         assert_eq!(big.to_string(), "9223372036854775808");
         assert_eq!(big.as_i64(), None);
         assert_eq!(big.sub(&Int::ONE).unwrap().as_i64(), Some(i64::MAX));
-        let square = int("123456789012345678901234567890").mul(&int("-987654321098765432109876543210"));
+        let square =
+            int("123456789012345678901234567890").mul(&int("-987654321098765432109876543210"));
         assert_eq!(
             square.unwrap().to_string(),
             "-121932631137021795226185032733622923332237463801111263526900"
@@ -802,12 +816,14 @@ mod tests {
 
     #[test]
     fn division_floors() {
-        let pairs = [(7, 2, 3, 1), (-7, 2, -4, 1), (7, -2, -4, -1), (-7, -2, 3, -1), (6, -3, -2, 0)];
+        let pairs =
+            [(7, 2, 3, 1), (-7, 2, -4, 1), (7, -2, -4, -1), (-7, -2, 3, -1), (6, -3, -2, 0)];
         for (a, b, q, r) in pairs {
             let (quotient, remainder) = Int::from(a).div_mod_floor(&Int::from(b)).unwrap();
             assert_eq!((quotient, remainder), (Int::from(q), Int::from(r)), "{a} / {b}");
         }
-        let (q, r) = int("-100000000000000000000000000000").div_mod_floor(&int("30000000000")).unwrap();
+        let (q, r) =
+            int("-100000000000000000000000000000").div_mod_floor(&int("30000000000")).unwrap();
         assert_eq!(q.to_string(), "-3333333333333333334");
         assert_eq!(r.to_string(), "20000000000");
         assert_eq!(Int::ONE.div_mod_floor(&Int::ZERO), Err(MathError::DividedByZero));

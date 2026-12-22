@@ -87,7 +87,10 @@ mod tests {
         out.write(&Str::from_bytes(vec![0xff], Encoding::Binary)).unwrap();
         assert_eq!(out.encoding(), Encoding::Binary);
         let error = out.write(&Str::new("é")).unwrap_err();
-        assert_eq!(error.cause(), Some("incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"));
+        assert_eq!(
+            error.cause(),
+            Some("incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8")
+        );
         assert_eq!(out.as_bytes(), b"abc\xff");
     }
 }

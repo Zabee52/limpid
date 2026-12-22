@@ -33,7 +33,11 @@ fn raisy(_input: Value, _args: &[Value], _cx: &mut Context) -> Result<Value, Err
     Err(Error::internal_with_class("RuntimeError", "Error"))
 }
 
-fn fake_ruby_error_filter(_input: Value, _args: &[Value], _cx: &mut Context) -> Result<Value, Error> {
+fn fake_ruby_error_filter(
+    _input: Value,
+    _args: &[Value],
+    _cx: &mut Context,
+) -> Result<Value, Error> {
     Err(Error::internal_with_class("StandardError", "fake ruby error"))
 }
 

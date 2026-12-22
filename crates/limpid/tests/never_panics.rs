@@ -7,7 +7,12 @@
 //! failure names a template that fails again.
 
 // Tests assert with unwrap and index what they just built.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use limpid::{
-    Context, Encoding, Environment, Error, Limits, Object, ParseMode, ParseOptions, RenderMode, RenderOptions,
-    Str, Value,
+    Context, Encoding, Environment, Error, Limits, Object, ParseMode, ParseOptions, RenderMode,
+    RenderOptions, Str, Value,
 };
 
 /// Templates that use every standard tag and the edges of the value model.
@@ -47,14 +52,112 @@ const CORPUS: &[&str] = &[
 
 /// Pieces a random template is made of.
 const ALPHABET: &[&str] = &[
-    "{{", "}}", "{%", "%}", "{%-", "-%}", "{{-", "-}}", "{", "}", "%", "-", " ", "\n", "\t", "|", ":", ",", ".",
-    "[", "]", "(", ")", "..", "=", "==", "!=", "<>", "<", ">", "<=", ">=", "'", "\"", "#", "\\", "\0", "é", "日本",
-    "\u{2028}", "a", "name", "items", "product", "self", "forloop", "nil", "true", "false", "empty", "blank",
-    "0", "1", "-1", "1.5", "99999999999999999999", "1e5", "and", "or", "contains", "not", "if", "elsif", "else",
-    "endif", "unless", "endunless", "case", "when", "endcase", "for", "in", "endfor", "break", "continue",
-    "reversed", "limit", "offset", "assign", "echo", "capture", "endcapture", "increment", "decrement", "raw",
-    "endraw", "comment", "endcomment", "liquid", "include", "render", "with", "as", "cycle", "tablerow",
-    "endtablerow", "upcase", "plus", "size", "first", "default", "join", "append", "divided_by", "'card'", "'a'",
+    "{{",
+    "}}",
+    "{%",
+    "%}",
+    "{%-",
+    "-%}",
+    "{{-",
+    "-}}",
+    "{",
+    "}",
+    "%",
+    "-",
+    " ",
+    "\n",
+    "\t",
+    "|",
+    ":",
+    ",",
+    ".",
+    "[",
+    "]",
+    "(",
+    ")",
+    "..",
+    "=",
+    "==",
+    "!=",
+    "<>",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "'",
+    "\"",
+    "#",
+    "\\",
+    "\0",
+    "é",
+    "日本",
+    "\u{2028}",
+    "a",
+    "name",
+    "items",
+    "product",
+    "self",
+    "forloop",
+    "nil",
+    "true",
+    "false",
+    "empty",
+    "blank",
+    "0",
+    "1",
+    "-1",
+    "1.5",
+    "99999999999999999999",
+    "1e5",
+    "and",
+    "or",
+    "contains",
+    "not",
+    "if",
+    "elsif",
+    "else",
+    "endif",
+    "unless",
+    "endunless",
+    "case",
+    "when",
+    "endcase",
+    "for",
+    "in",
+    "endfor",
+    "break",
+    "continue",
+    "reversed",
+    "limit",
+    "offset",
+    "assign",
+    "echo",
+    "capture",
+    "endcapture",
+    "increment",
+    "decrement",
+    "raw",
+    "endraw",
+    "comment",
+    "endcomment",
+    "liquid",
+    "include",
+    "render",
+    "with",
+    "as",
+    "cycle",
+    "tablerow",
+    "endtablerow",
+    "upcase",
+    "plus",
+    "size",
+    "first",
+    "default",
+    "join",
+    "append",
+    "divided_by",
+    "'card'",
+    "'a'",
 ];
 
 /// A small seeded generator: xorshift64*.
@@ -112,17 +215,74 @@ fn mutate(random: &mut Random, source: &str) -> String {
 }
 
 const OPERANDS: &[&str] = &[
-    "name", "items", "product", "product.title", "product['price']", "a", "a.b.c", "a.broken", "a.missing.x",
-    "items[0]", "items[-1]", "items[x]", "items.size", "hash", "hash.first", "nested", "big", "nan", "inf",
-    "bytes", "broken_text", "c", "d", "x", "undefined", "self", "self['name']", "forloop", "forloop.index",
-    "forloop.parentloop.last", "(1..3)", "(x..items.size)", "(1..big)", "'x'", "\"\"", "1", "-7", "2.5", "nil",
-    "true", "false", "empty", "blank",
+    "name",
+    "items",
+    "product",
+    "product.title",
+    "product['price']",
+    "a",
+    "a.b.c",
+    "a.broken",
+    "a.missing.x",
+    "items[0]",
+    "items[-1]",
+    "items[x]",
+    "items.size",
+    "hash",
+    "hash.first",
+    "nested",
+    "big",
+    "nan",
+    "inf",
+    "bytes",
+    "broken_text",
+    "c",
+    "d",
+    "x",
+    "undefined",
+    "self",
+    "self['name']",
+    "forloop",
+    "forloop.index",
+    "forloop.parentloop.last",
+    "(1..3)",
+    "(x..items.size)",
+    "(1..big)",
+    "'x'",
+    "\"\"",
+    "1",
+    "-7",
+    "2.5",
+    "nil",
+    "true",
+    "false",
+    "empty",
+    "blank",
 ];
 
 const FILTERS: &[&str] = &[
-    "upcase", "downcase", "size", "first", "last", "escape", "join", "join: ', '", "append: name",
-    "append: bytes", "plus: 1", "minus: big", "times: 2.5", "times: big", "divided_by: 0", "divided_by: 0.0",
-    "divided_by: x", "default: 'none'", "default: d, allow_false: true", "nope", "nope: 1, k: 2", "plus",
+    "upcase",
+    "downcase",
+    "size",
+    "first",
+    "last",
+    "escape",
+    "join",
+    "join: ', '",
+    "append: name",
+    "append: bytes",
+    "plus: 1",
+    "minus: big",
+    "times: 2.5",
+    "times: big",
+    "divided_by: 0",
+    "divided_by: 0.0",
+    "divided_by: x",
+    "default: 'none'",
+    "default: d, allow_false: true",
+    "nope",
+    "nope: 1, k: 2",
+    "plus",
     "upcase: 1",
 ];
 
@@ -152,7 +312,9 @@ fn condition(random: &mut Random) -> String {
 fn sketch(random: &mut Random, depth: usize) -> String {
     let mut text = String::new();
     for _ in 0..=random.below(3) {
-        let inner = |random: &mut Random| if depth < 4 { sketch(random, depth + 1) } else { "x".to_string() };
+        let inner = |random: &mut Random| {
+            if depth < 4 { sketch(random, depth + 1) } else { "x".to_string() }
+        };
         let (open, close) = if random.below(5) == 0 { ("{%-", "-%}") } else { ("{%", "%}") };
         let piece = match random.below(17) {
             0 => " text\n ".to_string(),
@@ -165,7 +327,11 @@ fn sketch(random: &mut Random, depth: usize) -> String {
                 inner(random),
                 inner(random)
             ),
-            4 => format!("{open} unless {} {close}{}{open} endunless {close}", condition(random), inner(random)),
+            4 => format!(
+                "{open} unless {} {close}{}{open} endunless {close}",
+                condition(random),
+                inner(random)
+            ),
             5 => format!(
                 "{open} case {} {close}{open} when {}, {} {close}{}{open} else {close}{}{open} endcase {close}",
                 random.pick(OPERANDS),
@@ -177,11 +343,25 @@ fn sketch(random: &mut Random, depth: usize) -> String {
             6 => format!(
                 "{open} for item in {} {} {close}{}{{{{ item }}}}{open} else {close}none{open} endfor {close}",
                 random.pick(OPERANDS),
-                random.pick(&["", "reversed", "limit: 2", "offset: continue", "limit: x offset: 1", "limit: name"]),
+                random.pick(&[
+                    "",
+                    "reversed",
+                    "limit: 2",
+                    "offset: continue",
+                    "limit: x offset: 1",
+                    "limit: name"
+                ]),
                 inner(random)
             ),
-            7 => format!("{open} assign {} = {} {close}", random.pick(&["x", "name", "items", "v"]), operand(random)),
-            8 => format!("{open} capture v {close}{}{open} endcapture {close}{{{{ v }}}}", inner(random)),
+            7 => format!(
+                "{open} assign {} = {} {close}",
+                random.pick(&["x", "name", "items", "v"]),
+                operand(random)
+            ),
+            8 => format!(
+                "{open} capture v {close}{}{open} endcapture {close}{{{{ v }}}}",
+                inner(random)
+            ),
             9 => format!("{open} {} n {close}", random.pick(&["increment", "decrement"])),
             10 => format!("{open} echo {} {close}", operand(random)),
             11 => format!(
@@ -203,7 +383,10 @@ fn sketch(random: &mut Random, depth: usize) -> String {
                 ])
             ),
             12 => format!("{open} raw {close}{{{{ {} {open} endraw {close}", random.pick(OPERANDS)),
-            13 => format!("{open} comment {close}{}{open} endcomment {close}{open} # note {close}", inner(random)),
+            13 => format!(
+                "{open} comment {close}{}{open} endcomment {close}{open} # note {close}",
+                inner(random)
+            ),
             14 => format!(
                 "{open} liquid\n assign v = {}\n if {}\n echo v\n endif\n for i in {}\n echo i\n break\n endfor {close}",
                 operand(random),
@@ -243,10 +426,13 @@ fn stress() -> Vec<String> {
         "{%".repeat(deep),
         "{% assign a = a | append: a %}".repeat(64),
         "{% capture a %}{{ a }}{{ a }}x{% endcapture %}".repeat(64),
-        "{% for i in (1..1000000000) %}{% for j in (1..1000000000) %}x{% endfor %}{% endfor %}".to_string(),
+        "{% for i in (1..1000000000) %}{% for j in (1..1000000000) %}x{% endfor %}{% endfor %}"
+            .to_string(),
         "{{ (1..1000000000000000000000) | join: ',' }}{{ (1..100000000) | first }}".to_string(),
-        "{% include 'deep' %}{% render 'deep' %}{% include 'self' %}{% render 'self' %}".to_string(),
-        "{% assign nested = items %}".to_string() + &"{% assign nested = nested | default: nested %}".repeat(500),
+        "{% include 'deep' %}{% render 'deep' %}{% include 'self' %}{% render 'self' %}"
+            .to_string(),
+        "{% assign nested = items %}".to_string()
+            + &"{% assign nested = nested | default: nested %}".repeat(500),
     ]
 }
 
@@ -281,9 +467,21 @@ fn globals() -> Value {
         ("c", Value::Nil),
         ("d", Value::str("xyz")),
         ("x", Value::from(1)),
-        ("items", Value::array([Value::from(1), Value::str("two"), Value::Float(3.5), product.clone(), Value::Nil])),
+        (
+            "items",
+            Value::array([
+                Value::from(1),
+                Value::str("two"),
+                Value::Float(3.5),
+                product.clone(),
+                Value::Nil,
+            ]),
+        ),
         ("product", product),
-        ("hash", Value::hash([(Value::from(1), Value::symbol("one")), (Value::Nil, Value::range(1, 3))])),
+        (
+            "hash",
+            Value::hash([(Value::from(1), Value::symbol("one")), (Value::Nil, Value::range(1, 3))]),
+        ),
         ("big", Value::Int(limpid::Int::parse("123456789012345678901234567890").unwrap())),
         ("nan", Value::Float(f64::NAN)),
         ("inf", Value::Float(f64::NEG_INFINITY)),
@@ -308,7 +506,12 @@ fn partials() -> HashMap<String, String> {
 }
 
 /// Parses and renders one template every way a host can ask for.
-fn exercise(env: &Environment, source: &str, globals: &Value, partials: &Arc<HashMap<String, String>>) {
+fn exercise(
+    env: &Environment,
+    source: &str,
+    globals: &Value,
+    partials: &Arc<HashMap<String, String>>,
+) {
     for mode in [ParseMode::Strict2, ParseMode::Strict] {
         let options = ParseOptions { mode, line_numbers: mode == ParseMode::Strict2, name: None };
         let Ok(template) = env.parse(source, &options) else { continue };

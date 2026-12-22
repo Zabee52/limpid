@@ -5,7 +5,10 @@ use super::include::{PartialArgs, last_segment, legacy_args, token_args};
 use crate::error::Error;
 use crate::syntax::{TokenKind, legacy};
 use crate::value::{self, Items, Value};
-use crate::{Construct, Context, EnvironmentBuilder, Expr, ForLoop, Grammar, Node, Output, TagParser, Template};
+use crate::{
+    Construct, Context, EnvironmentBuilder, Expr, ForLoop, Grammar, Node, Output, TagParser,
+    Template,
+};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
     env.tag("render", parse)
@@ -27,7 +30,9 @@ fn parse_markup(parser: &TagParser) -> Result<Render, Error> {
         }
         Grammar::Legacy => {
             let matched = legacy::partial_markup(parser.markup(), true).ok_or_else(|| {
-                Error::syntax("Syntax error in tag 'render' - Template name must be a quoted string")
+                Error::syntax(
+                    "Syntax error in tag 'render' - Template name must be a quoted string",
+                )
             })?;
             let args = legacy_args(&matched, parser.markup())?;
             Ok(Render { template: parser.expr(matched.template)?, args })
@@ -88,7 +93,8 @@ impl Render {
             Value::Object(host) if self.args.for_loop => host.slice(0, None, cx)?.map(Items::List),
             _ => None,
         };
-        let named = |value: Value| variable_name.filter(|_| !value.is_nil()).map(|name| (name, value));
+        let named =
+            |value: Value| variable_name.filter(|_| !value.is_nil()).map(|name| (name, value));
         match items {
             Some(items) => {
                 let forloop = ForLoop::new(name.as_str(), items.len(), Value::Nil);

@@ -11,9 +11,15 @@ use crate::{Context, EnvironmentBuilder};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
     env.filter_fn("plus", Arity::exactly(1), |input, args, cx| binary(input, args, cx, Number::add))
-        .filter_fn("minus", Arity::exactly(1), |input, args, cx| binary(input, args, cx, Number::sub))
-        .filter_fn("times", Arity::exactly(1), |input, args, cx| binary(input, args, cx, Number::mul))
-        .filter_fn("divided_by", Arity::exactly(1), |input, args, cx| binary(input, args, cx, Number::div))
+        .filter_fn("minus", Arity::exactly(1), |input, args, cx| {
+            binary(input, args, cx, Number::sub)
+        })
+        .filter_fn("times", Arity::exactly(1), |input, args, cx| {
+            binary(input, args, cx, Number::mul)
+        })
+        .filter_fn("divided_by", Arity::exactly(1), |input, args, cx| {
+            binary(input, args, cx, Number::div)
+        })
 }
 
 /// A filter of two numbers. A `MathError` becomes Liquid's error through `Error::from`, which

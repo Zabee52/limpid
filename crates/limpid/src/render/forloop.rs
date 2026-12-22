@@ -34,7 +34,9 @@ impl ForLoop {
 
     fn property(&self, name: &[u8]) -> Option<Result<Value, Error>> {
         let length = Int::from(self.length);
-        let int = |result: Result<Int, crate::value::MathError>| result.map(Value::Int).map_err(Error::from);
+        let int = |result: Result<Int, crate::value::MathError>| {
+            result.map(Value::Int).map_err(Error::from)
+        };
         Some(match name {
             b"length" => Ok(Value::Int(length)),
             b"parentloop" => Ok(self.parent.clone()),
@@ -44,7 +46,8 @@ impl ForLoop {
             b"rindex" => int(length.sub(&self.index())),
             b"rindex0" => int(length.sub(&self.index()).and_then(|rest| rest.sub(&Int::ONE))),
             b"first" => Ok(Value::Bool(self.index().is_zero())),
-            b"last" => int(self.index().add(&Int::ONE)).map(|next| Value::Bool(matches!(next, Value::Int(n) if n == length))),
+            b"last" => int(self.index().add(&Int::ONE))
+                .map(|next| Value::Bool(matches!(next, Value::Int(n) if n == length))),
             _ => return None,
         })
     }

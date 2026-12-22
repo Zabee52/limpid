@@ -18,7 +18,8 @@ pub use output::Output;
 pub use registers::Registers;
 
 use crate::error::{
-    Error, ErrorKind, Outcome, RenderMode, nesting_too_deep, outcome, undefined_filter, undefined_variable,
+    Error, ErrorKind, Outcome, RenderMode, nesting_too_deep, outcome, undefined_filter,
+    undefined_variable,
 };
 use crate::partials::{Partial, Partials};
 use crate::syntax::{Expr, ParseMode};
@@ -180,8 +181,8 @@ impl Context {
     fn defined_in(&mut self, depth: usize, key: &Value) -> Result<bool, Error> {
         let name = key.as_str().and_then(Str::as_str);
         let frame = self.frame(depth);
-        let local =
-            name.is_some_and(|name| frame.lookup(name).is_some() || frame.counters.contains_key(name));
+        let local = name
+            .is_some_and(|name| frame.lookup(name).is_some() || frame.counters.contains_key(name));
         Ok(local || self.global(key)?.is_some())
     }
 
@@ -205,9 +206,13 @@ impl Context {
 
     /// Runs `body` with a new innermost scope, which `for`, `tablerow` and `include` do. It
     /// fails with `Nesting too deep` beyond Liquid's depth limit.
-    pub fn scoped<T>(&mut self, body: impl FnOnce(&mut Context) -> Result<T, Error>) -> Result<T, Error> {
+    pub fn scoped<T>(
+        &mut self,
+        body: impl FnOnce(&mut Context) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         self.current.pushed.push(Scope::new());
-        let result = if self.current.depth() > MAX_DEPTH { Err(nesting_too_deep()) } else { body(self) };
+        let result =
+            if self.current.depth() > MAX_DEPTH { Err(nesting_too_deep()) } else { body(self) };
         self.current.pushed.pop();
         result
     }
@@ -215,11 +220,15 @@ impl Context {
     /// Runs `body` in a new frame, which `render` does: no variables but the globals, its own
     /// counters, interrupts and tag state. Registers, partials, limits, recorded errors and
     /// disabled tags stay shared.
-    pub fn isolated<T>(&mut self, body: impl FnOnce(&mut Context) -> Result<T, Error>) -> Result<T, Error> {
+    pub fn isolated<T>(
+        &mut self,
+        body: impl FnOnce(&mut Context) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         if self.current.depth() > MAX_DEPTH {
             return Err(nesting_too_deep());
         }
-        let frame = Frame { base_depth: self.current.base_depth.saturating_add(1), ..Frame::default() };
+        let frame =
+            Frame { base_depth: self.current.base_depth.saturating_add(1), ..Frame::default() };
         self.parents.push(std::mem::replace(&mut self.current, frame));
         let result = body(self);
         if let Some(parent) = self.parents.pop() {
@@ -245,7 +254,8 @@ impl Context {
     /// A tag's own state for this render, created on first use. It is per frame: empty inside
     /// `render`, shared with `include`.
     pub fn state<T: Default + Send + 'static>(&mut self) -> &mut T {
-        let slot = self.current.state.entry(TypeId::of::<T>()).or_insert_with(|| Box::<T>::default());
+        let slot =
+            self.current.state.entry(TypeId::of::<T>()).or_insert_with(|| Box::<T>::default());
         // The key is the type, so the cast holds. The fallback only keeps this free of panics.
         slot.downcast_mut().unwrap_or_else(|| Box::leak(Box::default()))
     }
@@ -277,7 +287,11 @@ impl Context {
     /// is no filter gives the input back, or an error under strict filters.
     pub fn invoke(&mut self, name: &str, input: Value, args: &[Value]) -> Result<Value, Error> {
         let Some(filter) = self.env.filter(name) else {
-            return if self.strict_filters { Err(undefined_filter(name)) } else { to_liquid(input, self) };
+            return if self.strict_filters {
+                Err(undefined_filter(name))
+            } else {
+                to_liquid(input, self)
+            };
         };
         filter.arity().check(args.len())?;
         let result = filter.call(input, args, self)?;
@@ -295,13 +309,17 @@ impl Context {
             return Ok(cached.clone());
         }
         let Some(partials) = self.partials.clone() else {
-            return Err(Error::new(ErrorKind::FileSystem, "This liquid context does not allow includes."));
+            return Err(Error::new(
+                ErrorKind::FileSystem,
+                "This liquid context does not allow includes.",
+            ));
         };
         let partial = partials.load(name, &self.parse_options, self)?;
         let template = match partial {
             Partial::Template(template) => template,
             Partial::Source { name, source } => {
-                let options = ParseOptions { name: Some(name.clone()), ..self.parse_options.clone() };
+                let options =
+                    ParseOptions { name: Some(name.clone()), ..self.parse_options.clone() };
                 self.env.parse(&source, &options).map_err(|error| error.named(&name))?
             }
         };
@@ -367,7 +385,11 @@ impl Context {
 
     /// Runs `body` with the tags `names` disabled, as `render` does with `include`. A
     /// disabled tag renders as an error.
-    pub fn with_disabled_tags<T>(&mut self, names: &[&str], body: impl FnOnce(&mut Context) -> T) -> T {
+    pub fn with_disabled_tags<T>(
+        &mut self,
+        names: &[&str],
+        body: impl FnOnce(&mut Context) -> T,
+    ) -> T {
         for name in names {
             let count = self.disabled_tags.entry((*name).to_string()).or_insert(0);
             *count = count.saturating_add(1);
@@ -444,7 +466,8 @@ impl Context {
             // On its way to the template boundary, which records it.
             return Err(error);
         }
-        let error = self.record(error.at_line(line).in_template(self.current.template_name.as_ref()));
+        let error =
+            self.record(error.at_line(line).in_template(self.current.template_name.as_ref()));
         match decided {
             Outcome::Raise | Outcome::Abort => Err(error),
             Outcome::Write => {

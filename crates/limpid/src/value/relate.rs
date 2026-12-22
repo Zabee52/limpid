@@ -202,8 +202,9 @@ impl OrderOp {
 /// sides have it, which leaves out nil, booleans, arrays and (by Liquid's own rule) hashes:
 /// with one of those the answer is false. A number against a string is an error.
 pub fn order(left: &Value, right: &Value, op: OrderOp, cx: &mut Context) -> Result<bool, Error> {
-    let comparable =
-        |value: &Value| matches!(value, Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Object(_));
+    let comparable = |value: &Value| {
+        matches!(value, Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Object(_))
+    };
     if !comparable(left) || !comparable(right) {
         return Ok(false);
     }
@@ -229,7 +230,9 @@ fn is_number(value: &Value) -> bool {
 fn comparison_operand(value: &Value) -> String {
     const FIXNUM_MAX: i64 = (1 << 62) - 1;
     match value {
-        Value::Int(n) if n.as_i64().is_some_and(|n| (-FIXNUM_MAX - 1..=FIXNUM_MAX).contains(&n)) => {
+        Value::Int(n)
+            if n.as_i64().is_some_and(|n| (-FIXNUM_MAX - 1..=FIXNUM_MAX).contains(&n)) =>
+        {
             n.to_string()
         }
         Value::Float(f) => float_to_s(*f),
@@ -260,7 +263,10 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
         Value::Range(range) => {
             let within = |n: &Int| {
                 *n >= range.begin
-                    && range.end.as_ref().is_none_or(|end| if range.exclusive { n < end } else { n <= end })
+                    && range
+                        .end
+                        .as_ref()
+                        .is_none_or(|end| if range.exclusive { n < end } else { n <= end })
             };
             Ok(match right {
                 Value::Int(n) => within(n),
@@ -268,7 +274,11 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
                     let ceil = Int::from_f64(f.ceil()).unwrap_or_else(|| floor.clone());
                     floor >= range.begin
                         && range.end.as_ref().is_none_or(|end| {
-                            if range.exclusive { compare_int_float(end, *f) == Some(Ordering::Greater) } else { ceil <= *end }
+                            if range.exclusive {
+                                compare_int_float(end, *f) == Some(Ordering::Greater)
+                            } else {
+                                ceil <= *end
+                            }
                         })
                 }),
                 _ => false,

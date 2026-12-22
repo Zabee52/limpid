@@ -150,7 +150,8 @@ pub fn error(error: &Error) -> Json {
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn encode_base64(bytes: &[u8]) -> String {
-    let symbol = |index: u32| ALPHABET.get((index & 63) as usize).map_or('=', |byte| char::from(*byte));
+    let symbol =
+        |index: u32| ALPHABET.get((index & 63) as usize).map_or('=', |byte| char::from(*byte));
     let mut text = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
     for chunk in bytes.chunks(3) {
         let byte = |at: usize| chunk.get(at).copied().map_or(0, u32::from);
@@ -196,23 +197,33 @@ mod tests {
 
     #[test]
     fn marked_values_are_rebuilt() {
-        let hash = value(&json!({ "_ruby_type": "Hash", "pairs": [[1, "one"], [{ "_ruby_type": "Symbol", "value": "b" }, 2]] }));
+        let hash = value(
+            &json!({ "_ruby_type": "Hash", "pairs": [[1, "one"], [{ "_ruby_type": "Symbol", "value": "b" }, 2]] }),
+        );
         let hash = hash.as_hash().expect("a hash");
         assert_eq!(hash.len(), 2);
         assert!(hash.get(&Value::from(1)).is_some());
         assert!(hash.get(&Value::symbol("b")).is_some());
 
-        let binary = value(&json!({ "_ruby_type": "String", "base64": "/w==", "encoding": "ASCII-8BIT" }));
+        let binary =
+            value(&json!({ "_ruby_type": "String", "base64": "/w==", "encoding": "ASCII-8BIT" }));
         let binary = binary.as_str().expect("a string");
         assert_eq!((binary.as_bytes(), binary.encoding()), (&[0xff][..], Encoding::Binary));
 
-        let big = value(&json!({ "_ruby_type": "Integer", "value": "123456789012345678901234567890" }));
-        assert_eq!(big.as_int().map(ToString::to_string).as_deref(), Some("123456789012345678901234567890"));
+        let big =
+            value(&json!({ "_ruby_type": "Integer", "value": "123456789012345678901234567890" }));
+        assert_eq!(
+            big.as_int().map(ToString::to_string).as_deref(),
+            Some("123456789012345678901234567890")
+        );
     }
 
     #[test]
     fn output_that_is_not_text_travels_as_base64() {
         assert_eq!(output(b"hi", Encoding::Utf8), json!({ "output": "hi" }));
-        assert_eq!(output(&[0xff], Encoding::Binary), json!({ "output_base64": "/w==", "encoding": "ASCII-8BIT" }));
+        assert_eq!(
+            output(&[0xff], Encoding::Binary),
+            json!({ "output_base64": "/w==", "encoding": "ASCII-8BIT" })
+        );
     }
 }

@@ -120,7 +120,9 @@ fn lex(markup: &str) -> Result<Vec<Token>, Error> {
             b'-' => simple(TokenKind::Dash),
             b'=' | b'!' if next == Some(b'=') => (TokenKind::Comparison, at.saturating_add(2)),
             b'=' | b'!' => return Err(unexpected(at)),
-            b'<' if matches!(next, Some(b'=' | b'>')) => (TokenKind::Comparison, at.saturating_add(2)),
+            b'<' if matches!(next, Some(b'=' | b'>')) => {
+                (TokenKind::Comparison, at.saturating_add(2))
+            }
             b'>' if next == Some(b'=') => (TokenKind::Comparison, at.saturating_add(2)),
             b'<' | b'>' => simple(TokenKind::Comparison),
             b'0'..=b'9' => (TokenKind::Number, number_end(at)),
@@ -212,7 +214,8 @@ impl Tokens {
 
     /// Takes the next token only when it is the identifier `name`.
     pub fn accept_id(&mut self, name: &str) -> bool {
-        let matches = self.peek(0).is_some_and(|token| token.kind == TokenKind::Id && token.text == name);
+        let matches =
+            self.peek(0).is_some_and(|token| token.kind == TokenKind::Id && token.text == name);
         if matches {
             self.at = self.at.saturating_add(1);
         }
@@ -271,7 +274,9 @@ impl Tokens {
                 self.consume(TokenKind::CloseRound)?;
                 Ok(format!("({first}..{last})"))
             }
-            TokenKind::EndOfString => Err(Error::syntax("[:end_of_string] is not a valid expression")),
+            TokenKind::EndOfString => {
+                Err(Error::syntax("[:end_of_string] is not a valid expression"))
+            }
             kind => Err(Error::syntax(format!(
                 "[:{kind}, {}] is not a valid expression",
                 inspect_str(&Str::new(&token.text))
@@ -306,16 +311,40 @@ mod tests {
 
     #[test]
     fn lexes_like_the_reference() {
-        assert_eq!(kinds("a.b-c? | f: -1.5, 'x'"), [
-            "id", "dot", "id", "pipe", "id", "colon", "number", "comma", "string", "end_of_string"
-        ]);
-        assert_eq!(kinds("(1..n) contains x.contains"), [
-            "open_round", "number", "dotdot", "id", "close_round", "comparison", "id", "dot", "id",
-            "end_of_string"
-        ]);
-        assert_eq!(kinds("1. - <> <= !="), [
-            "number", "dot", "dash", "comparison", "comparison", "comparison", "end_of_string"
-        ]);
+        assert_eq!(
+            kinds("a.b-c? | f: -1.5, 'x'"),
+            [
+                "id",
+                "dot",
+                "id",
+                "pipe",
+                "id",
+                "colon",
+                "number",
+                "comma",
+                "string",
+                "end_of_string"
+            ]
+        );
+        assert_eq!(
+            kinds("(1..n) contains x.contains"),
+            [
+                "open_round",
+                "number",
+                "dotdot",
+                "id",
+                "close_round",
+                "comparison",
+                "id",
+                "dot",
+                "id",
+                "end_of_string"
+            ]
+        );
+        assert_eq!(
+            kinds("1. - <> <= !="),
+            ["number", "dot", "dash", "comparison", "comparison", "comparison", "end_of_string"]
+        );
         assert_eq!(lex("a = b").unwrap_err().message(), "Unexpected character =");
         assert_eq!(lex("'open").unwrap_err().message(), "Unexpected character '");
         assert_eq!(lex("é").unwrap_err().message(), "Unexpected character é");
@@ -329,7 +358,10 @@ mod tests {
         let mut range = Tokens::new("( 1 .. n.size )", false).unwrap();
         assert_eq!(range.expression().unwrap(), "(1..n.size)");
         let mut bad = Tokens::new("| x", false).unwrap();
-        assert_eq!(bad.expression().unwrap_err().message(), "[:pipe, \"|\"] is not a valid expression");
+        assert_eq!(
+            bad.expression().unwrap_err().message(),
+            "[:pipe, \"|\"] is not a valid expression"
+        );
         let mut bare = Tokens::new("['a']", true).unwrap();
         assert!(bare.expression().unwrap_err().message().starts_with("Bare bracket access"));
     }

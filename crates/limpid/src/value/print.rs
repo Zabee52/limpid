@@ -168,13 +168,16 @@ pub fn inspect_str(s: &Str) -> String {
             Some('\x07') => out.push_str("\\a"),
             Some('\x1b') => out.push_str("\\e"),
             Some('#') => {
-                let interpolates =
-                    iter.peek().is_some_and(|next| matches!(next.first(), Some(b'{' | b'$' | b'@')));
+                let interpolates = iter
+                    .peek()
+                    .is_some_and(|next| matches!(next.first(), Some(b'{' | b'$' | b'@')));
                 out.push_str(if interpolates { "\\#" } else { "#" });
             }
             Some(c) if unicode && !c.is_control() => out.push(c),
             Some(c) if c.is_ascii() && !c.is_control() => out.push(c),
-            Some(c) if unicode && (c as u32) <= 0xffff => out.push_str(&format!("\\u{:04X}", c as u32)),
+            Some(c) if unicode && (c as u32) <= 0xffff => {
+                out.push_str(&format!("\\u{:04X}", c as u32))
+            }
             Some(c) if unicode => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
             _ => bytes.iter().for_each(|byte| out.push_str(&format!("\\x{byte:02X}"))),
         }

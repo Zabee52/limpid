@@ -135,9 +135,18 @@ mod tests {
     #[test]
     fn arity_errors_count_the_input() {
         let message = |arity: Arity, given| arity.check(given).unwrap_err().message().to_string();
-        assert_eq!(message(Arity::exactly(1), 2), "wrong number of arguments (given 3, expected 2)");
-        assert_eq!(message(Arity::between(1, 2), 0), "wrong number of arguments (given 1, expected 2..3)");
-        assert_eq!(message(Arity::at_least(1), 0), "wrong number of arguments (given 1, expected 2+)");
+        assert_eq!(
+            message(Arity::exactly(1), 2),
+            "wrong number of arguments (given 3, expected 2)"
+        );
+        assert_eq!(
+            message(Arity::between(1, 2), 0),
+            "wrong number of arguments (given 1, expected 2..3)"
+        );
+        assert_eq!(
+            message(Arity::at_least(1), 0),
+            "wrong number of arguments (given 1, expected 2+)"
+        );
         assert!(Arity::between(0, 1).check(1).is_ok());
     }
 }

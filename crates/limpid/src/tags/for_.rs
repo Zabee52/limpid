@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use crate::error::Error;
 use crate::syntax::TokenKind;
 use crate::value::{self, Int, Items, Value};
-use crate::{Body, Context, Ended, EnvironmentBuilder, Expr, ForLoop, Interrupt, Node, Output, TagParser};
+use crate::{
+    Body, Context, Ended, EnvironmentBuilder, Expr, ForLoop, Interrupt, Node, Output, TagParser,
+};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
     env.tag("for", parse)
@@ -65,7 +67,9 @@ fn parse_markup(parser: &TagParser) -> Result<Markup, Error> {
         tokens.accept(TokenKind::Comma);
         let is_limit = tokens.accept_id("limit");
         if !is_limit && !tokens.accept_id("offset") {
-            return Err(Error::syntax("Invalid attribute in for loop. Valid attributes are limit and offset"));
+            return Err(Error::syntax(
+                "Invalid attribute in for loop. Valid attributes are limit and offset",
+            ));
         }
         tokens.consume(TokenKind::Colon)?;
         let text = tokens.expression()?;
@@ -127,7 +131,9 @@ impl For {
     /// The items the loop walks, after `offset`, `limit` and `reversed`.
     fn items(&self, cx: &mut Context) -> Result<Items, Error> {
         let from = match &self.offset {
-            Some(Offset::Continue) => cx.state::<Offsets>().0.get(&self.name).cloned().unwrap_or(Int::ZERO),
+            Some(Offset::Continue) => {
+                cx.state::<Offsets>().0.get(&self.name).cloned().unwrap_or(Int::ZERO)
+            }
             Some(Offset::Expr(expr)) => match cx.evaluate(expr)? {
                 Value::Nil => Int::ZERO,
                 offset => value::to_integer(&offset, cx)?,
@@ -152,7 +158,13 @@ impl For {
         Ok(items)
     }
 
-    fn walk(&self, items: &Items, forloop: &ForLoop, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+    fn walk(
+        &self,
+        items: &Items,
+        forloop: &ForLoop,
+        cx: &mut Context,
+        out: &mut Output,
+    ) -> Result<(), Error> {
         for index in 0..items.len() {
             let Some(item) = items.get(index) else { break };
             if items.is_span() {
