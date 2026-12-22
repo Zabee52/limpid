@@ -380,7 +380,7 @@ impl Variable {
         Ok(variable)
     }
 
-    /// The value of the expression after every filter.
+    /// The value of the expression after every filter, the render's `global_filter` last.
     pub fn evaluate(&self, cx: &mut Context) -> Result<Value, Error> {
         let mut value = self.name.evaluate(cx)?;
         for call in &self.filters {
@@ -397,7 +397,7 @@ impl Variable {
             }
             value = cx.invoke(&call.name, value, &args)?;
         }
-        Ok(value)
+        cx.apply_global_filter(value)
     }
 }
 

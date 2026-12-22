@@ -24,7 +24,7 @@ use crate::error::{
 use crate::partials::{Partial, Partials};
 use crate::syntax::{Expr, ParseMode};
 use crate::value::{self, Int, Object, Str, Value, to_liquid};
-use crate::{Environment, ParseOptions, RenderOptions, Template};
+use crate::{Environment, ErrorRenderer, GlobalFilter, ParseOptions, RenderOptions, Template};
 use meter::Meter;
 
 /// Liquid's depth limit: a frame's base plus its scopes.
@@ -100,6 +100,8 @@ pub struct Context {
     strict_filters: bool,
     now: Option<Timestamp>,
     utc_offset: i32,
+    global_filter: Option<GlobalFilter>,
+    exception_renderer: Option<ErrorRenderer>,
 }
 
 impl Context {
@@ -128,6 +130,8 @@ impl Context {
             strict_filters: options.strict_filters,
             now: options.now,
             utc_offset: options.utc_offset,
+            global_filter: options.global_filter,
+            exception_renderer: options.exception_renderer,
         }
     }
 
@@ -309,6 +313,15 @@ impl Context {
         filter.arity().check(args.len())?;
         let result = filter.call(input, args, self)?;
         to_liquid(result, self)
+    }
+
+    /// Passes a value that has been through its own filters through the render's
+    /// `global_filter`, as `{{ }}`, `echo` and `assign` do. Without one the value is itself.
+    pub(crate) fn apply_global_filter(&mut self, value: Value) -> Result<Value, Error> {
+        match self.global_filter.clone() {
+            Some(filter) => filter(value, self),
+            None => Ok(value),
+        }
     }
 
     // Partials.
@@ -500,8 +513,21 @@ impl Context {
             Outcome::Raise | Outcome::Abort => Err(error),
             // The message joins the output as any text does. When its encoding cannot, that
             // failure goes to the body's caller, as an error raised while handling one does.
-            Outcome::Write => out.write_text(&error.to_string()),
-            Outcome::Silent => Ok(()),
+            Outcome::Write => out.write_text(&self.error_text(&error)),
+            Outcome::Silent => {
+                // The reference asks its renderer for every error, and drops this one's text.
+                self.error_text(&error);
+                Ok(())
+            }
+        }
+    }
+
+    /// The text of a recorded error in inline mode: what the render's `exception_renderer`
+    /// makes of it, or the error as Liquid prints it.
+    pub(crate) fn error_text(&self, error: &Error) -> String {
+        match &self.exception_renderer {
+            Some(renderer) => renderer(error),
+            None => error.to_string(),
         }
     }
 

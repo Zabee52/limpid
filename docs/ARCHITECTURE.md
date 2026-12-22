@@ -76,12 +76,15 @@ error, and the filter is unknown to the engine.
    or renders them through `Context`. Nothing outside `syntax/` and `render/` knows what is behind
    a handle, so that it can change.
 8. **What Ruby Liquid does not do is opt-in.** With default options, output is Ruby Liquid's.
-   Nothing beyond it exists yet: HTML auto-escaping or a deterministic step budget would be a
-   field of `RenderOptions` that defaults to off. Strict variables and strict filters are Ruby
-   Liquid's own render options: a variable nobody set, a drop method that is not there or a
-   filter nobody registered is an error instead of nil. One difference is deliberate: Ruby
-   Liquid looks a strict variable up in its first environment only, and limpid looks in every
-   scope, the counters and the globals. liquid-spec does not exercise it.
+   Nothing beyond it exists yet: a deterministic step budget would be a field of
+   `RenderOptions` that defaults to off. Ruby Liquid's own render options are fields of
+   `RenderOptions` too. Strict variables and strict filters: a variable nobody set, a drop
+   method that is not there or a filter nobody registered is an error instead of nil. One
+   difference is deliberate: Ruby Liquid looks a strict variable up in its first environment
+   only, and limpid looks in every scope, the counters and the globals. liquid-spec does not
+   exercise it. `global_filter` is how a host escapes HTML: a function the value of every
+   `{{ }}`, `echo` and `assign` passes through after its own filters. `exception_renderer`
+   gives the text an error writes in inline mode.
 9. **No input can crash or hang the process.** No panics and no `unsafe`: the workspace lints in
    `Cargo.toml` forbid `unsafe` and deny `unwrap`, `expect`, `panic!`, indexing and unchecked
    integer arithmetic outside tests. Arithmetic never overflows: integers promote. Nesting is
@@ -293,7 +296,10 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   replaces the whole output. A host failure that is not a Liquid error has the kind `internal`
   and may name the exception class the host raised, which raise mode hands back unchanged.
   `error::outcome` is the one function that decides. Wording that more than one file raises is
-  a function of `error.rs`, and no text is written twice (decision 5).
+  a function of `error.rs`, and no text is written twice (decision 5). In inline mode the
+  render's `exception_renderer`, when the host gave one, is asked for the text of each error
+  recorded, a limit's message included, and the text of an error that writes nothing is
+  dropped: the reference calls its own at the same points.
   Text of the template and an error's message join the output by the rule a value's text
   follows (`Output::write_text`). When a value has turned the output into another encoding and
   the text holds a byte beyond ASCII, the reference raises outside the place where it catches a
@@ -452,7 +458,10 @@ let rendered = template.render(&globals, RenderOptions { registers, ..Default::d
 ```
 
 `EnvironmentBuilder::empty()` starts with nothing registered. A later registration under a name
-replaces the earlier one, the standard ones included. `ParseOptions` is the mode (`strict2` by
+replaces the earlier one, the standard ones included, and `without_tag(name)` and
+`without_filter(name)` take one out. `env.tag_names()` and `env.filter_names()` list what an
+environment holds, and `env.to_builder()` starts a new one from it. The parser keeps one name
+for itself, as Ruby Liquid's does: a tag registered as `liquid` is never called. `ParseOptions` is the mode (`strict2` by
 default), `line_numbers` and the template's `name`, which errors print: the errors of its
 render, and the error `parse` returns. It is `Eq` and `Hash`, so a host can key a cache of
 templates by it.
@@ -462,4 +471,6 @@ the render recorded. In raise mode the first error is the `Err` of `render` inst
 a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first use.
 `RenderOptions` carries `mode` (raise or inline, inline by default), `strict_variables`,
 `strict_filters`, `limits`, `registers`, `partials`, `now` and `utc_offset` in seconds, UTC by
-default.
+default, and Ruby Liquid's two hooks, both absent by default: `global_filter`, a function
+`Fn(Value, &mut Context) -> Result<Value, Error>`, and `exception_renderer`, a function
+`Fn(&Error) -> String`.

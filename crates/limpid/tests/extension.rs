@@ -1238,6 +1238,152 @@ fn a_parse_error_carries_the_name_the_options_give() {
     );
 }
 
+// Ruby Liquid's `global_filter` and `exception_renderer`. The expectations are what Ruby
+// Liquid rendered for the same templates with the same two functions.
+
+#[test]
+fn a_global_filter_sees_every_value_after_its_own_filters() {
+    let env = Environment::builder().build();
+    let globals = Value::hash([
+        ("a", Value::str("<b>")),
+        ("list", Value::array([Value::str("<"), Value::str(">")])),
+    ]);
+    // How a host escapes HTML: every output, `echo` and `assign` goes through the function,
+    // so what is assigned or captured and then written is escaped twice, as in Ruby. A
+    // condition and `cycle` read the value as it is.
+    let escape: limpid::GlobalFilter = Arc::new(|value, cx| cx.invoke("escape", value, &[]));
+    let options = || RenderOptions { global_filter: Some(escape.clone()), ..Default::default() };
+    let source = "{{ a }}|{{ a | upcase }}|{% echo a %}|{% assign x = a %}{{ x }}\
+        |{% capture c %}{{ a }}{% endcapture %}{{ c }}|{{ 1 | divided_by: 0 }}\
+        |{% for i in list %}{{ i }}{% endfor %}|{{ list }}|[{{ nothing }}]\
+        |{% if a == '<b>' %}same{% endif %}|{% cycle a, a %}";
+    assert_eq!(
+        render(&env, source, &globals, options()),
+        "&lt;b&gt;|&lt;B&gt;|&lt;b&gt;|&amp;lt;b&amp;gt;|&amp;lt;b&amp;gt;\
+         |Liquid error (line 1): divided by 0|&lt;&gt;|[&quot;&lt;&quot;, &quot;&gt;&quot;]|[]\
+         |same|<b>"
+    );
+    // Without one, output is Liquid's.
+    assert_eq!(render(&env, "{{ a }}", &globals, RenderOptions::default()), "<b>");
+
+    // Its error is the error of the tag it ran for: written by `{{ }}`, dropped by `assign`.
+    let refuse: limpid::GlobalFilter = Arc::new(|value, _cx| match value.as_int() {
+        Some(two) if *two == Int::from(2) => Err(Error::argument("no")),
+        _ => Ok(value),
+    });
+    let options = RenderOptions { global_filter: Some(refuse), ..Default::default() };
+    assert_eq!(
+        render(&env, "{{ 1 }}{{ 2 }}{% assign q = 2 %}[{{ q }}]{{ 3 }}", &globals, options),
+        "1Liquid error (line 1): no[]3"
+    );
+}
+
+#[test]
+fn an_error_renderer_decides_what_an_inline_error_writes() {
+    let env = Environment::builder().build();
+    let source = "a{{ 1 | divided_by: 0 }}b{% assign y = 1 | divided_by: 0 %}c\
+        {{ nope | nofilter }}d{% include 'x' %}e";
+    let seen: Arc<Mutex<Vec<ErrorKind>>> = Arc::default();
+    let renderer = |seen: &Arc<Mutex<Vec<ErrorKind>>>| -> limpid::ErrorRenderer {
+        let seen = seen.clone();
+        Arc::new(move |error: &Error| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(error.kind());
+            format!("<!-- {} -->", seen.len())
+        })
+    };
+    // It is asked about the error of the blank `assign` too, whose text is dropped.
+    let options = RenderOptions { exception_renderer: Some(renderer(&seen)), ..Default::default() };
+    assert_eq!(render(&env, source, &Value::Nil, options), "a<!-- 1 -->bcd<!-- 3 -->e");
+    let kinds = [ErrorKind::ZeroDivision, ErrorKind::ZeroDivision, ErrorKind::FileSystem];
+    assert_eq!(*seen.lock().unwrap(), kinds);
+
+    // An undefined variable is an error it sees and the page does not.
+    seen.lock().unwrap().clear();
+    let options = RenderOptions {
+        exception_renderer: Some(renderer(&seen)),
+        strict_variables: true,
+        strict_filters: true,
+        ..Default::default()
+    };
+    assert_eq!(render(&env, source, &Value::Nil, options), "a<!-- 1 -->bcd<!-- 4 -->e");
+    assert_eq!(seen.lock().unwrap().get(2), Some(&ErrorKind::UndefinedVariable));
+
+    // A limit's message, which replaces the whole output, is its text as well.
+    seen.lock().unwrap().clear();
+    let options = RenderOptions {
+        exception_renderer: Some(renderer(&seen)),
+        limits: Limits { render_score: Some(10), ..Limits::default() },
+        ..Default::default()
+    };
+    let source = "x{% for i in (1..100) %}{{ i }}{% endfor %}";
+    assert_eq!(render(&env, source, &Value::Nil, options), "<!-- 1 -->");
+    assert_eq!(*seen.lock().unwrap(), [ErrorKind::Memory]);
+
+    // Raise mode hands the error itself to the caller and does not ask.
+    seen.lock().unwrap().clear();
+    let options = RenderOptions {
+        exception_renderer: Some(renderer(&seen)),
+        mode: RenderMode::Raise,
+        ..Default::default()
+    };
+    let template = env.parse("{{ 1 | divided_by: 0 }}", &ParseOptions::default()).unwrap();
+    assert_eq!(template.render(&Value::Nil, options).unwrap_err().kind(), ErrorKind::ZeroDivision);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_environment_is_listed_and_made_from_another() {
+    let env = Environment::builder().build();
+    let mut tags: Vec<&str> = env.tag_names().collect();
+    tags.sort_unstable();
+    assert_eq!(
+        tags,
+        [
+            "#",
+            "assign",
+            "break",
+            "capture",
+            "case",
+            "comment",
+            "continue",
+            "cycle",
+            "decrement",
+            "doc",
+            "echo",
+            "for",
+            "if",
+            "ifchanged",
+            "include",
+            "increment",
+            "raw",
+            "render",
+            "tablerow",
+            "unless",
+        ]
+    );
+    assert!(env.filter_names().any(|name| name == "upcase"));
+
+    // A storefront without `include` and without `upcase`: the standard set less two.
+    let trimmed = Environment::builder().without_tag("include").without_filter("upcase").build();
+    assert_eq!(trimmed.tag_names().count(), tags.len() - 1);
+    let error = trimmed.parse("{% include 'x' %}", &ParseOptions::default()).unwrap_err();
+    assert_eq!(error.to_string(), "Liquid syntax error: Unknown tag 'include'");
+    assert_eq!(render(&trimmed, "{{ 'a' | upcase }}", &Value::Nil, RenderOptions::default()), "a");
+
+    // One environment made from another: what it holds, with a tag added and one replaced.
+    let shop = env.to_builder().tag("section", parse_here).without_tag("render").build();
+    assert!(shop.tag("section").is_some() && shop.tag("render").is_none());
+    assert!(env.tag("section").is_none() && env.tag("render").is_some());
+    assert_eq!(shop.filter_names().count(), env.filter_names().count());
+
+    // `liquid` belongs to the parser, as in Ruby Liquid: a tag registered under the name is
+    // kept and never called, and the tag works where nothing is registered.
+    let odd = limpid::EnvironmentBuilder::empty().tag("liquid", parse_here).build();
+    assert_eq!(odd.tag_names().collect::<Vec<_>>(), ["liquid"]);
+    assert_eq!(render(&odd, "{% liquid %}[{{ 1 }}]", &Value::Nil, RenderOptions::default()), "[1]");
+}
+
 #[test]
 fn a_standard_filter_can_be_replaced() {
     let env = Environment::builder()

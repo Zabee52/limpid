@@ -51,7 +51,7 @@ pub struct Environment {
     partials: Option<Arc<dyn Partials>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Registry {
     tags: HashMap<String, Arc<dyn Tag>>,
     filters: HashMap<String, Arc<dyn Filter>>,
@@ -103,9 +103,27 @@ impl Environment {
         self.registry.filters.get(name).cloned()
     }
 
+    /// The names tags are registered under, in no order. `liquid` is not among them: it
+    /// belongs to the parser ([`EnvironmentBuilder::tag`]).
+    pub fn tag_names(&self) -> impl Iterator<Item = &str> {
+        self.registry.tags.keys().map(String::as_str)
+    }
+
+    /// The names filters are registered under, in no order.
+    pub fn filter_names(&self) -> impl Iterator<Item = &str> {
+        self.registry.filters.keys().map(String::as_str)
+    }
+
     /// The source of partials a render uses unless its options name another.
     pub fn partials(&self) -> Option<Arc<dyn Partials>> {
         self.partials.clone()
+    }
+
+    /// A builder that starts with everything this environment holds: its tags, its filters
+    /// and its source of partials. It is how one environment is made from another, with a tag
+    /// added, replaced or taken out.
+    pub fn to_builder(&self) -> EnvironmentBuilder {
+        EnvironmentBuilder { registry: (*self.registry).clone(), partials: self.partials.clone() }
     }
 
     /// The same tags and filters without the source of partials. A render hands this out, so
@@ -142,8 +160,28 @@ impl EnvironmentBuilder {
 
     /// Registers a tag, replacing an earlier one of that name. A function
     /// `fn(&mut TagParser) -> Result<Box<dyn Node>, Error>` is a tag.
+    ///
+    /// The parser keeps one name for itself, as Ruby Liquid's does: the lines of `liquid` are
+    /// statements of the body the tag stands in, so a tag registered as `liquid` is never
+    /// called. Every other name, `raw`, `comment` and `#` included, is a registered tag that
+    /// can be replaced or taken out. `{{ }}` is no tag, and it and `{% liquid %}` work in an
+    /// environment with nothing registered.
     pub fn tag(mut self, name: &str, tag: impl Tag + 'static) -> EnvironmentBuilder {
         self.registry.tags.insert(name.to_string(), Arc::new(tag));
+        self
+    }
+
+    /// Takes out the tag registered as `name`, a standard one included: a template that uses
+    /// it then fails to parse with `Unknown tag`, as for any name nobody registered.
+    pub fn without_tag(mut self, name: &str) -> EnvironmentBuilder {
+        self.registry.tags.remove(name);
+        self
+    }
+
+    /// Takes out the filter registered as `name`: a template that uses it gets its input
+    /// back, or an error under strict filters, as for any name nobody registered.
+    pub fn without_filter(mut self, name: &str) -> EnvironmentBuilder {
+        self.registry.filters.remove(name);
         self
     }
 
@@ -169,6 +207,7 @@ impl EnvironmentBuilder {
         self
     }
 
+    /// The environment, which is immutable from here on.
     pub fn build(self) -> Environment {
         Environment { registry: Arc::new(self.registry), partials: self.partials }
     }
@@ -184,6 +223,12 @@ pub struct ParseOptions {
     /// The name errors print, as in `Liquid error (snippets/card line 3)`.
     pub name: Option<String>,
 }
+
+/// Ruby Liquid's `global_filter`: a function a value passes through after its own filters.
+pub type GlobalFilter = Arc<dyn Fn(Value, &mut Context) -> Result<Value, Error> + Send + Sync>;
+
+/// Ruby Liquid's `exception_renderer`: the text an error becomes where it happened.
+pub type ErrorRenderer = Arc<dyn Fn(&Error) -> String + Send + Sync>;
 
 /// How a template is rendered.
 #[derive(Default)]
@@ -203,6 +248,17 @@ pub struct RenderOptions {
     pub now: Option<Timestamp>,
     /// The time zone, in seconds east of UTC.
     pub utc_offset: i32,
+    /// Ruby Liquid's `global_filter`, which is how a host escapes HTML: the value of every
+    /// `{{ }}`, `echo` and `assign` passes through it after its own filters, before it is
+    /// written or stored. So a value that is assigned and then written passes twice, as in
+    /// Ruby. An error it returns is the error of the tag it ran for.
+    pub global_filter: Option<GlobalFilter>,
+    /// Ruby Liquid's `exception_renderer`, for inline mode: called with each error the render
+    /// records, it gives the text that is written where the error happened, in place of
+    /// `Liquid error (line 1): ...`. It is called for the errors that write nothing too, those
+    /// of a blank tag and of an undefined variable, and its text is then dropped. Raise mode
+    /// does not call it.
+    pub exception_renderer: Option<ErrorRenderer>,
 }
 
 /// What a render produced.
@@ -298,7 +354,7 @@ impl Template {
             Err(error) if error.kind() == ErrorKind::Memory => {
                 let error = cx.abort(error)?;
                 out = Output::new();
-                out.push_str(&error.to_string());
+                out.push_str(&cx.error_text(&error));
             }
             Err(error) => return Err(error),
         }
