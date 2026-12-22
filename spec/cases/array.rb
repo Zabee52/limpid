@@ -24,6 +24,9 @@ counted = -> { { "arr" => [{ "x" => 1 }, ToSDrop.new("foo" => 0)] } }
   { t: "{{ l | sort | join: ',' }}", env: { "l" => [noon, 5] } },
   { t: "{{ l | where: 'on', 2460369.5 | size }}", env: { "l" => [{ "on" => day }, { "on" => 1 }] } },
 
+  # An item's property that is a string is Ruby's `String#[]`: the key when the string holds it.
+  { t: "{{ l | map: 'aab' | join: ',' }}|{{ l | map: '' | join: ',' }}|{{ l | map: bad | join: ',' }}", env: { "l" => ["aaab", "ab", ""], "bad" => "\xff" } },
+
   # `find`, `has` and `find_index` convert an item when they reach it, and none after a match.
   { t: "{{ arr | find: 'x', 1 | size }}|{{ arr | last }}", env: counted.call },
   { t: "{{ arr | has: 'x', 1 }}|{{ arr | last }}", env: counted.call },

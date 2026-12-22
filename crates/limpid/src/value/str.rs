@@ -1,6 +1,7 @@
 //! Liquid's string: bytes with Ruby's encoding tag.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
@@ -22,6 +23,15 @@ impl Encoding {
             Encoding::Utf8 => "UTF-8",
             Encoding::UsAscii => "US-ASCII",
             Encoding::Binary => "BINARY (ASCII-8BIT)",
+        }
+    }
+
+    /// The encoding's place in Ruby's table, which orders two strings nothing else does.
+    fn index(self) -> u8 {
+        match self {
+            Encoding::Binary => 0,
+            Encoding::Utf8 => 1,
+            Encoding::UsAscii => 2,
         }
     }
 }
@@ -158,6 +168,39 @@ impl Str {
         Str { bytes: bytes.into(), encoding: self.encoding }
     }
 
+    /// The bytes, for what reads every character as Ruby does: a regular expression, and
+    /// `split`. Ruby refuses a string that is not valid in its encoding there, whether or not
+    /// anything would match.
+    pub fn text(&self) -> Result<&[u8], Error> {
+        if self.is_valid() {
+            Ok(&self.bytes)
+        } else {
+            Err(invalid_byte_sequence(self.encoding.name()))
+        }
+    }
+
+    /// Ruby's `String#index`: where `needle` first occurs, in bytes. Ruby looks for no needle
+    /// that is not text in its encoding, and refuses two strings whose encodings cannot be
+    /// joined, which is the error.
+    pub fn find(&self, needle: &Str) -> Result<Option<usize>, Error> {
+        if self.compatible(needle).is_none() {
+            return Err(incompatible_encodings(self.encoding.name(), needle.encoding.name()));
+        }
+        if !needle.is_valid() {
+            return Ok(None);
+        }
+        Ok(find_bytes(&self.bytes, &needle.bytes))
+    }
+
+    /// Ruby's `<=>` on strings: by their bytes. Two strings of the same bytes that are not
+    /// equal, because their encodings cannot be compared, are ordered by their encodings.
+    pub fn compare(&self, other: &Str) -> Ordering {
+        self.bytes.cmp(&other.bytes).then_with(|| match self.equals(other) {
+            true => Ordering::Equal,
+            false => self.encoding.index().cmp(&other.encoding.index()),
+        })
+    }
+
     /// Ruby's `==` on strings: the same bytes, in encodings that can be compared.
     pub fn equals(&self, other: &Str) -> bool {
         self.bytes == other.bytes
@@ -180,6 +223,78 @@ impl From<String> for Str {
 impl fmt::Debug for Str {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&self.to_string_lossy(), f)
+    }
+}
+
+/// Every place `needle` occurs in `haystack`, overlapping ones included, from the left. The
+/// search reads the haystack once whatever the two hold (Knuth, Morris and Pratt): after a
+/// mismatch it goes on from the longest start of the needle that the bytes just read end with.
+pub(crate) struct Occurrences<'a> {
+    haystack: &'a [u8],
+    needle: &'a [u8],
+    /// For each length of the needle's start, the longest shorter start it ends with.
+    fallback: Vec<usize>,
+    /// The next byte of the haystack to read.
+    at: usize,
+    /// How many bytes of the needle the bytes just read match.
+    matched: usize,
+}
+
+impl<'a> Occurrences<'a> {
+    /// An empty needle occurs nowhere here: each caller says what it means for it.
+    pub(crate) fn new(haystack: &'a [u8], needle: &'a [u8]) -> Occurrences<'a> {
+        let mut fallback = vec![0usize; needle.len().saturating_add(1)];
+        let mut matched = 0usize;
+        for (index, byte) in needle.iter().enumerate().skip(1) {
+            matched = extend_match(needle, &fallback, matched, *byte);
+            if let Some(slot) = fallback.get_mut(index.saturating_add(1)) {
+                *slot = matched;
+            }
+        }
+        Occurrences { haystack, needle, fallback, at: 0, matched: 0 }
+    }
+}
+
+/// How much of the needle's start is matched once `byte` follows a match of `matched` bytes.
+fn extend_match(needle: &[u8], fallback: &[usize], matched: usize, byte: u8) -> usize {
+    let mut matched = matched;
+    loop {
+        if needle.get(matched) == Some(&byte) {
+            return matched.saturating_add(1);
+        }
+        if matched == 0 {
+            return 0;
+        }
+        matched = fallback.get(matched).copied().unwrap_or(0);
+    }
+}
+
+impl Iterator for Occurrences<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.needle.is_empty() {
+            return None;
+        }
+        while let Some(&byte) = self.haystack.get(self.at) {
+            self.at = self.at.saturating_add(1);
+            self.matched = extend_match(self.needle, &self.fallback, self.matched, byte);
+            if self.matched == self.needle.len() {
+                self.matched = self.fallback.get(self.matched).copied().unwrap_or(0);
+                return Some(self.at.saturating_sub(self.needle.len()));
+            }
+        }
+        None
+    }
+}
+
+/// The first place `needle` occurs in `haystack`: at the start when it is empty. The one
+/// substring search of the engine, which reads the haystack once ([`Occurrences`]).
+pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    match needle {
+        [] => Some(0),
+        [byte] => haystack.iter().position(|other| other == byte),
+        _ => Occurrences::new(haystack, needle).next(),
     }
 }
 

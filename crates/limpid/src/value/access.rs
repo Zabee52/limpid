@@ -2,12 +2,8 @@
 
 use std::sync::Arc;
 
-use super::{
-    Int, Range, Str, Value, find_bytes, float_to_s, is_temporal, time_to_a, to_liquid, to_s,
-};
-use crate::error::{
-    Error, cannot_select_property, incompatible_encodings, memory_limits, undefined_drop_method,
-};
+use super::{Int, Range, Str, Value, float_to_s, is_temporal, time_to_a, to_liquid, to_s};
+use crate::error::{Error, cannot_select_property, memory_limits, undefined_drop_method};
 use crate::render::{Context, SelfDrop};
 
 /// The most items a filter may spread a range into. The reference has no such bound, and a
@@ -199,16 +195,10 @@ fn str_subscript(text: &Str, key: &Value, cx: &mut Context) -> Result<Value, Err
         Subscript::Span(range) => {
             span(range, text.char_len())?.map_or(Value::Nil, |(from, count)| chars(from, count))
         }
-        Subscript::Text(wanted) => {
-            if text.compatible(wanted).is_none() {
-                let (left, right) = (text.encoding().name(), wanted.encoding().name());
-                return Err(incompatible_encodings(left, right));
-            }
-            match find_bytes(text.as_bytes(), wanted.as_bytes()) {
-                Some(_) => Value::Str(wanted.clone()),
-                None => Value::Nil,
-            }
-        }
+        Subscript::Text(wanted) => match text.find(wanted)? {
+            Some(_) => Value::Str(wanted.clone()),
+            None => Value::Nil,
+        },
     })
 }
 

@@ -1,8 +1,8 @@
 //! HTML filters: `escape` and its alias `h`, `escape_once`, `strip_html`.
 
-use crate::error::{Error, invalid_byte_sequence};
+use crate::error::Error;
 use crate::filters::Arity;
-use crate::value::{self, Str, Value};
+use crate::value::{self, Value};
 use crate::{Context, EnvironmentBuilder};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -42,16 +42,6 @@ fn escape(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Erro
     Ok(Value::Str(text.derive(escaped)))
 }
 
-/// The bytes of a string a Ruby regular expression is about to read. Ruby refuses to match
-/// against a string that is not valid in its encoding, whether or not anything would match.
-fn regexp_subject(text: &Str) -> Result<&[u8], Error> {
-    if text.is_valid() {
-        Ok(text.as_bytes())
-    } else {
-        Err(invalid_byte_sequence(text.encoding().name()))
-    }
-}
-
 /// Whether what follows an `&` makes it an entity already: letters or `#` and digits, then
 /// `;`. Hexadecimal references are not among them, as in the reference's pattern.
 fn completes_entity(after: &[u8]) -> bool {
@@ -66,7 +56,7 @@ fn completes_entity(after: &[u8]) -> bool {
 /// `escape` that leaves an `&` alone when it already starts an entity.
 fn escape_once(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     let text = value::to_s(&input, cx)?;
-    let mut rest = regexp_subject(&text)?;
+    let mut rest = text.text()?;
     let mut escaped = Vec::with_capacity(rest.len());
     while let Some((&byte, after)) = rest.split_first() {
         if byte == b'&' && completes_entity(after) {
@@ -86,13 +76,6 @@ const BLOCKS: [(&[u8], &[u8]); 3] =
 /// What it removes next: anything between `<` and the nearest `>`.
 const TAGS: [(&[u8], &[u8]); 1] = [(b"<", b">")];
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack.windows(needle.len()).position(|window| window == needle)
-}
-
 /// Removes every span that starts with one of the openers and runs to the nearest closer after
 /// it, lines included: Ruby's `gsub` with `/open.*?close/m`. Every opener starts with `<`.
 fn remove_spans(bytes: &[u8], spans: &[(&[u8], &[u8])]) -> Vec<u8> {
@@ -110,7 +93,7 @@ fn remove_spans(bytes: &[u8], spans: &[(&[u8], &[u8])]) -> Vec<u8> {
             if *absent {
                 continue;
             }
-            match find(inside, close) {
+            match value::find_bytes(inside, close) {
                 Some(at) => {
                     after_span = inside.get(at.saturating_add(close.len())..);
                     break;
@@ -132,7 +115,7 @@ fn remove_spans(bytes: &[u8], spans: &[(&[u8], &[u8])]) -> Vec<u8> {
 
 fn strip_html(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     let text = value::to_s(&input, cx)?;
-    let without_blocks = remove_spans(regexp_subject(&text)?, &BLOCKS);
+    let without_blocks = remove_spans(text.text()?, &BLOCKS);
     Ok(Value::Str(text.derive(remove_spans(&without_blocks, &TAGS))))
 }
 

@@ -534,8 +534,7 @@ pub fn index(receiver: &Value, key: &str, cx: &mut Context) -> Result<Value, Err
     }
     match receiver {
         Value::Str(text) => {
-            let found = text.as_bytes().windows(key.len().max(1)).any(|at| at == key.as_bytes());
-            Ok(if found { Value::str(key) } else { Value::Nil })
+            Ok(if text.find(&Str::new(key))?.is_some() { Value::str(key) } else { Value::Nil })
         }
         Value::Int(_) | Value::Array(_) => Err(Error::internal_with_class(
             "TypeError",

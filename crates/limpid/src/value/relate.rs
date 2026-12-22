@@ -6,8 +6,8 @@ use std::hash::{Hash as _, Hasher};
 use std::sync::Arc;
 
 use super::{
-    Int, Value, compare_int_float, float_to_s, is_temporal, temporal_key_eq, temporal_key_hash,
-    to_s,
+    Int, Value, compare_int_float, find_bytes, float_to_s, is_temporal, temporal_key_eq,
+    temporal_key_hash, to_s,
 };
 use crate::error::{Error, comparison_failed, nesting_too_deep, unmatchable_string};
 use crate::render::Context;
@@ -225,7 +225,7 @@ fn compare_at(
         (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
         (Value::Int(a), Value::Float(b)) => compare_int_float(a, *b),
         (Value::Float(a), Value::Int(b)) => compare_int_float(b, *a).map(Ordering::reverse),
-        (Value::Str(a), Value::Str(b)) => Some(a.as_bytes().cmp(b.as_bytes())),
+        (Value::Str(a), Value::Str(b)) => Some(a.compare(b)),
         (Value::Symbol(a), Value::Symbol(b)) => Some(a.cmp(b)),
         (Value::Nil, Value::Nil) => Some(Ordering::Equal),
         (Value::Bool(a), Value::Bool(b)) => (a == b).then_some(Ordering::Equal),
@@ -325,13 +325,12 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
     match left {
         Value::Str(haystack) => {
             let needle = to_s(right, cx)?;
-            // Ruby's `include?` looks for no needle that is not text in its encoding. Two
-            // strings whose encodings cannot be joined are searched as bytes, broken or not:
-            // the reference falls back to that.
-            if haystack.compatible(&needle).is_some() && !needle.is_valid() {
-                return Ok(false);
-            }
-            Ok(find_bytes(haystack.as_bytes(), needle.as_bytes()).is_some())
+            // Ruby's `include?`. Two strings whose encodings cannot be joined are searched
+            // as bytes, broken or not: the reference falls back to that.
+            Ok(match haystack.find(&needle) {
+                Ok(found) => found.is_some(),
+                Err(_) => find_bytes(haystack.as_bytes(), needle.as_bytes()).is_some(),
+            })
         }
         Value::Array(items) => {
             for item in items.iter() {
@@ -380,14 +379,6 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
         }
         _ => Ok(false),
     }
-}
-
-/// The first place `needle` occurs in `haystack`.
-pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack.windows(needle.len()).position(|window| window == needle)
 }
 
 /// What `== empty` and the `default` filter test: a string, array or hash with nothing in it, or

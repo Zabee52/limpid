@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::error::{Error, incompatible_encodings, invalid_byte_sequence};
 use crate::filters::{Arity, arg};
-use crate::value::{self, Encoding, Int, Str, Value};
+use crate::value::{self, Encoding, Int, Occurrences, Str, Value};
 use crate::{Context, EnvironmentBuilder, Output};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -32,12 +32,6 @@ pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
         .filter_fn("split", Arity::exactly(1), split)
         .filter_fn("truncate", Arity::between(0, 2), truncate)
         .filter_fn("truncatewords", Arity::between(0, 2), truncatewords)
-}
-
-/// What Ruby's methods that read every character say to a string with a byte that is not text
-/// in its encoding: `split`, and whatever matches a regular expression.
-fn must_be_text(text: &Str) -> Result<(), Error> {
-    if text.is_valid() { Ok(()) } else { Err(invalid_byte_sequence(text.encoding().name())) }
 }
 
 /// Where the first byte that is not text in the string's encoding stands.
@@ -231,7 +225,7 @@ fn squish(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Erro
 /// regular expression here, which refuses a string that is not text.
 fn replace_line_ends(input: &Value, cx: &mut Context, with: &[u8]) -> Result<Value, Error> {
     let text = value::to_s(input, cx)?;
-    must_be_text(&text)?;
+    text.text()?;
     if !text.as_bytes().contains(&b'\n') {
         return Ok(Value::Str(text));
     }
@@ -258,68 +252,6 @@ fn newline_to_br(input: Value, _args: &[Value], cx: &mut Context) -> Result<Valu
 
 // Searching.
 
-/// Every place `needle` occurs in `haystack`, overlapping ones included, from the left. The
-/// search reads the haystack once whatever the two hold (Knuth, Morris and Pratt): after a
-/// mismatch it goes on from the longest start of the needle that the bytes just read end with.
-struct Occurrences<'a> {
-    haystack: &'a [u8],
-    needle: &'a [u8],
-    /// For each length of the needle's start, the longest shorter start it ends with.
-    fallback: Vec<usize>,
-    /// The next byte of the haystack to read.
-    at: usize,
-    /// How many bytes of the needle the bytes just read match.
-    matched: usize,
-}
-
-impl<'a> Occurrences<'a> {
-    /// An empty needle occurs nowhere here: each caller says what it means for it.
-    fn new(haystack: &'a [u8], needle: &'a [u8]) -> Occurrences<'a> {
-        let mut fallback = vec![0usize; needle.len().saturating_add(1)];
-        let mut matched = 0usize;
-        for (index, byte) in needle.iter().enumerate().skip(1) {
-            matched = extend_match(needle, &fallback, matched, *byte);
-            if let Some(slot) = fallback.get_mut(index.saturating_add(1)) {
-                *slot = matched;
-            }
-        }
-        Occurrences { haystack, needle, fallback, at: 0, matched: 0 }
-    }
-}
-
-/// How much of the needle's start is matched once `byte` follows a match of `matched` bytes.
-fn extend_match(needle: &[u8], fallback: &[usize], matched: usize, byte: u8) -> usize {
-    let mut matched = matched;
-    loop {
-        if needle.get(matched) == Some(&byte) {
-            return matched.saturating_add(1);
-        }
-        if matched == 0 {
-            return 0;
-        }
-        matched = fallback.get(matched).copied().unwrap_or(0);
-    }
-}
-
-impl Iterator for Occurrences<'_> {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<usize> {
-        if self.needle.is_empty() {
-            return None;
-        }
-        while let Some(&byte) = self.haystack.get(self.at) {
-            self.at = self.at.saturating_add(1);
-            self.matched = extend_match(self.needle, &self.fallback, self.matched, byte);
-            if self.matched == self.needle.len() {
-                self.matched = self.fallback.get(self.matched).copied().unwrap_or(0);
-                return Some(self.at.saturating_sub(self.needle.len()));
-            }
-        }
-        None
-    }
-}
-
 /// Where a pattern matches a string, from the left and without overlap. An empty pattern
 /// matches before every character and at the end.
 enum Matches<'a> {
@@ -327,10 +259,30 @@ enum Matches<'a> {
     Of { found: Occurrences<'a>, len: usize, free_from: usize },
 }
 
+/// The characters an empty pattern matches between. They are the string's own, except that
+/// Ruby's `gsub` steps over a sequence the string ends in the middle of as one character,
+/// where every other method reads it byte by byte.
+fn steps(text: &Str) -> Vec<&[u8]> {
+    let mut chars = text.chars();
+    if text.encoding() != Encoding::Utf8 {
+        return chars;
+    }
+    let bytes = text.as_bytes();
+    let cut_short = |tail: &&[u8]| {
+        std::str::from_utf8(tail).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+    };
+    let tails = (2..=3usize).filter_map(|len| bytes.len().checked_sub(len));
+    if let Some(tail) = tails.filter_map(|from| bytes.get(from..)).find(cut_short) {
+        chars.truncate(chars.len().saturating_sub(tail.len()));
+        chars.push(tail);
+    }
+    chars
+}
+
 impl<'a> Matches<'a> {
     fn new(text: &'a Str, pattern: &'a Str) -> Matches<'a> {
         if pattern.is_empty() {
-            return Matches::Between { chars: text.chars().into_iter(), at: 0, ended: false };
+            return Matches::Between { chars: steps(text).into_iter(), at: 0, ended: false };
         }
         let found = Occurrences::new(text.as_bytes(), pattern.as_bytes());
         Matches::Of { found, len: pattern.byte_len(), free_from: 0 }
@@ -709,15 +661,15 @@ fn split_words(text: &Str, limit: Option<usize>) -> Result<Vec<&[u8]>, Error> {
 fn split(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     let pattern = value::to_s(arg(args, 0), cx)?;
     let text = value::to_s(&input, cx)?;
-    must_be_text(&pattern)?;
+    pattern.text()?;
     let bytes = text.as_bytes();
     let mut pieces = if pattern.is_empty() {
-        must_be_text(&text)?;
+        text.text()?;
         text.chars()
     } else if pattern.as_bytes() == b" " {
         split_words(&text, None)?
     } else {
-        must_be_text(&text)?;
+        text.text()?;
         searchable(&text, &pattern)?;
         let mut pieces = Vec::new();
         let mut begin = 0usize;
