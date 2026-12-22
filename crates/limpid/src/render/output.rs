@@ -34,18 +34,23 @@ impl Output {
     /// Appends a value's text the way Ruby's `<<` does. It fails when both sides hold bytes
     /// beyond ASCII in different encodings.
     pub fn write(&mut self, text: &Str) -> Result<(), Error> {
-        if text.is_empty() {
+        self.write_bytes(text.as_bytes(), text.encoding())
+    }
+
+    /// [`Output::write`] for a part of a string: `bytes` are meant in `encoding`.
+    pub fn write_bytes(&mut self, bytes: &[u8], encoding: Encoding) -> Result<(), Error> {
+        if bytes.is_empty() {
             return Ok(());
         }
-        let ascii = text.is_ascii();
-        if self.encoding != text.encoding() && !ascii {
+        let ascii = bytes.is_ascii();
+        if self.encoding != encoding && !ascii {
             if self.non_ascii {
-                return Err(incompatible_encodings(self.encoding.name(), text.encoding().name()));
+                return Err(incompatible_encodings(self.encoding.name(), encoding.name()));
             }
-            self.encoding = text.encoding();
+            self.encoding = encoding;
         }
         self.non_ascii |= !ascii;
-        self.bytes.extend_from_slice(text.as_bytes());
+        self.bytes.extend_from_slice(bytes);
         Ok(())
     }
 

@@ -154,7 +154,8 @@ pub fn string_to_f64(bytes: &[u8]) -> f64 {
 }
 
 /// Ruby's `Integer(text)`: surrounding whitespace, a sign, a radix prefix and `_` between
-/// digits are accepted, and nothing may be left over.
+/// digits are accepted, and nothing may be left over, except after a NUL byte that ends the
+/// number ([`ends_at_nul`]).
 pub fn parse_integer(text: &str) -> Option<Int> {
     let trimmed = text.trim_matches(|c: char| c.is_ascii() && is_space_byte(c as u8));
     let (negative, rest) = split_sign(trimmed.as_bytes());
@@ -163,11 +164,14 @@ pub fn parse_integer(text: &str) -> Option<Int> {
         [b'0', b'b' | b'B', digits @ ..] => (2, digits),
         [b'0', b'o' | b'O', digits @ ..] => (8, digits),
         [b'0', b'd' | b'D', digits @ ..] => (10, digits),
-        [b'0', digits @ ..] if !digits.is_empty() => (8, digits),
+        // A zero before more digits makes them octal. It stays one of them, so that `0_7` is
+        // a number.
+        [b'0', _, ..] => (8, rest),
         digits => (10, digits),
     };
     let (run, used) = leading_digits(digits, |b| (b as char).is_digit(radix));
-    if run.is_empty() || used != digits.len() {
+    let left_over = digits.get(used..).unwrap_or_default();
+    if run.is_empty() || !(left_over.is_empty() || ends_at_nul(digits, left_over, radix)) {
         return None;
     }
     let magnitude = if radix == 10 {
@@ -181,6 +185,27 @@ pub fn parse_integer(text: &str) -> Option<Int> {
         total
     };
     Some(if negative { magnitude.neg() } else { magnitude })
+}
+
+/// Whether Ruby's `Integer` stops reading at the NUL byte in what the digits leave over. It
+/// reads a number that does not fit a machine word, or whose first digits are followed by
+/// `_`, as a C string: a NUL ends it, whatever comes after. Only whitespace may stand between
+/// the digits and the NUL. A number that fits is read by its length, and a NUL is in its way.
+fn ends_at_nul(digits: &[u8], left_over: &[u8], radix: u32) -> bool {
+    if skip_spaces(left_over).first() != Some(&0) {
+        return false;
+    }
+    // Zeros in front, and a `_` between them, are skipped before Ruby reads the first digits.
+    let zeros = digits.iter().take_while(|&&b| b == b'0' || b == b'_').count();
+    let all_zeros = digits.get(zeros).is_none_or(|&b| b == 0 || is_space_byte(b));
+    let first = digits.get(if all_zeros { zeros.saturating_sub(1) } else { zeros }..);
+    let first = first.unwrap_or_default();
+    let plain = first.iter().take_while(|&&b| (b as char).is_digit(radix)).count();
+    let fits_a_word = first.iter().take(plain).try_fold(0u64, |total, &b| {
+        let digit = (b as char).to_digit(radix)?;
+        total.checked_mul(u64::from(radix))?.checked_add(u64::from(digit))
+    });
+    first.get(plain) == Some(&b'_') || fits_a_word.is_none()
 }
 
 #[cfg(test)]
@@ -212,5 +237,21 @@ mod tests {
         assert_eq!(parse_integer("1.0"), None);
         assert_eq!(parse_integer(""), None);
         assert_eq!(parse_integer("12abc"), None);
+        assert_eq!(parse_integer("0_7"), Some(Int::from(7)));
+        assert_eq!(parse_integer("0_"), None);
+    }
+
+    #[test]
+    fn ruby_integer_ends_a_long_number_at_a_nul() {
+        let two_to_64 = Int::parse("18446744073709551616");
+        assert_eq!(parse_integer("18446744073709551616\0abc"), two_to_64);
+        assert_eq!(parse_integer("18446744073709551616\t\0"), two_to_64);
+        assert_eq!(parse_integer("18446744073709551616\n\x08\0"), None);
+        assert_eq!(parse_integer("18446744073709551615\0"), None);
+        assert_eq!(parse_integer("666666\0"), None);
+        assert_eq!(parse_integer("1_0\0_3"), Some(Int::from(10)));
+        assert_eq!(parse_integer("10\0_3"), None);
+        assert_eq!(parse_integer("0_7\0"), None);
+        assert_eq!(parse_integer("0\0"), None);
     }
 }
