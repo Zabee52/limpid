@@ -51,6 +51,103 @@ fn write_at(value: &Value, cx: &mut Context, out: &mut Output, depth: usize) -> 
     }
 }
 
+/// Ruby's own `to_s`, where [`to_s`] is Liquid's. They differ for a hash, which Ruby prints as
+/// `{"a" => 1, key: 2}`, wherever it is nested. `cycle` writes its values with this one.
+pub fn ruby_to_s(value: &Value, cx: &mut Context) -> Result<Str, Error> {
+    match value {
+        Value::Array(_) | Value::Hash(_) => {
+            let mut bytes = Vec::new();
+            ruby_inspect(value, cx, &mut bytes, 0)?;
+            Ok(Str::from_bytes(bytes, Encoding::Utf8))
+        }
+        other => to_s(other, cx),
+    }
+}
+
+/// Ruby's `Array#join` without a separator: a nested array is joined in turn, and every other
+/// item is written through [`ruby_to_s`], so that nil adds nothing.
+pub fn ruby_join(items: &[Value], cx: &mut Context) -> Result<Str, Error> {
+    let mut out = Output::new();
+    join_into(items, cx, &mut out, 0)?;
+    Ok(out.into_str())
+}
+
+fn join_into(
+    items: &[Value],
+    cx: &mut Context,
+    out: &mut Output,
+    depth: usize,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        // Ruby nests without end only in an array that holds itself, and refuses to join it.
+        return Err(Error::internal_with_class("ArgumentError", "recursive array join"));
+    }
+    for item in items {
+        match item {
+            Value::Array(nested) => join_into(nested, cx, out, depth.saturating_add(1))?,
+            other => out.write(&ruby_to_s(other, cx)?)?,
+        }
+    }
+    Ok(())
+}
+
+/// Ruby's own `inspect` of an array or a hash, as Ruby 3.4 and later print it. Everything else
+/// is inspected as Liquid does.
+fn ruby_inspect(
+    value: &Value,
+    cx: &mut Context,
+    out: &mut Vec<u8>,
+    depth: usize,
+) -> Result<(), Error> {
+    let deeper = depth.saturating_add(1);
+    match value {
+        Value::Array(_) if depth > MAX_DEPTH => out.extend_from_slice(b"[...]"),
+        Value::Hash(_) if depth > MAX_DEPTH => out.extend_from_slice(b"{...}"),
+        Value::Array(items) => {
+            out.push(b'[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.extend_from_slice(b", ");
+                }
+                ruby_inspect(item, cx, out, deeper)?;
+            }
+            out.push(b']');
+        }
+        Value::Hash(hash) => {
+            out.push(b'{');
+            for (at, (key, item)) in hash.iter().enumerate() {
+                if at > 0 {
+                    out.extend_from_slice(b", ");
+                }
+                match key {
+                    Value::Symbol(name) => {
+                        out.extend_from_slice(symbol_key(name).as_bytes());
+                        out.extend_from_slice(b": ");
+                    }
+                    key => {
+                        ruby_inspect(key, cx, out, deeper)?;
+                        out.extend_from_slice(b" => ");
+                    }
+                }
+                ruby_inspect(item, cx, out, deeper)?;
+            }
+            out.push(b'}');
+        }
+        other => print(other, cx, out, true, depth)?,
+    }
+    Ok(())
+}
+
+/// A symbol that is a hash key, as Ruby writes it before the colon: bare when it reads as a
+/// label, such as `key` or `empty?`, and in quotes otherwise.
+fn symbol_key(name: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
+    let body = name.strip_suffix(['?', '!']).unwrap_or(name);
+    let label = body.chars().next().is_some_and(|c| word(c) && !c.is_ascii_digit())
+        && body.chars().all(word);
+    if label { name.to_string() } else { inspect_str(&Str::new(name)) }
+}
+
 fn print(
     value: &Value,
     cx: &mut Context,
@@ -241,5 +338,27 @@ mod tests {
         assert_eq!(inspect_str(&Str::from_bytes(vec![0xff, b'a'], Encoding::Binary)), r#""\xFFa""#);
         assert_eq!(inspect_symbol("foo"), ":foo");
         assert_eq!(inspect_symbol("foo bar"), ":\"foo bar\"");
+    }
+
+    #[test]
+    fn symbol_keys_print_like_ruby() {
+        let cases = [
+            ("key", "key"),
+            ("a?", "a?"),
+            ("a!", "a!"),
+            ("_x", "_x"),
+            ("A1", "A1"),
+            ("é", "é"),
+            ("a=", "\"a=\""),
+            ("1a", "\"1a\""),
+            ("a b", "\"a b\""),
+            ("a-b", "\"a-b\""),
+            ("@a", "\"@a\""),
+            ("+", "\"+\""),
+            ("", "\"\""),
+        ];
+        for (name, text) in cases {
+            assert_eq!(symbol_key(name), text);
+        }
     }
 }

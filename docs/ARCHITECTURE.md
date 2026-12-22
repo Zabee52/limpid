@@ -120,9 +120,8 @@ every extension point. When an extension point changes, that test changes with i
 **Registration.** Each file of `tags/` and `filters/` has one function,
 `register(env: EnvironmentBuilder) -> EnvironmentBuilder`, that adds what the file defines through
 the builder's public methods. `tags::standard` and `filters::standard` call every file's function,
-and `Environment::builder()` starts from them. A file that defines nothing yet (`cycle`, `doc`,
-`ifchanged`) registers nothing, and its line in the registry is already there. The `liquid` tag
-has no file: its lines become statements of the enclosing body, so it belongs to the block parser.
+and `Environment::builder()` starts from them. The `liquid` tag has no file: its lines become
+statements of the enclosing body, so it belongs to the block parser.
 
 ## The value model
 
@@ -258,7 +257,9 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   own, and at the root `render` returns it in either mode.
 - **Limits and output.** One meter, shared and configured per render, keeps per-template and
   cumulative scores. `Output` is an in-memory buffer, not a streaming sink: the root may discard
-  it, `cx.capture(..)` renders into its own, and its byte length is what the limits measure. It
+  it, `cx.capture(..)` renders into its own, and its byte length is what the limits measure. A
+  tag that renders a body aside without capturing it, as `ifchanged` does, renders into an
+  `Output` it makes: those bytes count as output, and as assigned only inside a `capture`. It
   is also the string builder of a filter that joins strings, since it follows their encodings.
 - **Time.** `RenderOptions` carries the current time and the zone's offset, and `cx.now()` and
   `cx.utc_offset()` read them. The engine never reads the clock. `value::to_time` turns them

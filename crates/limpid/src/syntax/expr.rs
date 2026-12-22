@@ -66,6 +66,12 @@ impl Expr {
         }
     }
 
+    /// Whether this is a range with a bound that is looked up when it is evaluated. A range
+    /// between two literals is a literal.
+    pub fn is_range(&self) -> bool {
+        matches!(&*self.0, Node::Range { .. })
+    }
+
     pub(crate) fn evaluate(&self, cx: &mut Context) -> Result<Value, Error> {
         match &*self.0 {
             Node::Literal(value) => Ok(value.clone()),
