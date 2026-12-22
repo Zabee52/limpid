@@ -16,9 +16,6 @@
 //! The design is in `docs/ARCHITECTURE.md`.
 
 pub mod error;
-// The engine this crate started from. It goes away once the spec bridge has moved.
-#[doc(hidden)]
-pub mod legacy;
 pub mod filters;
 pub mod partials;
 pub mod render;
