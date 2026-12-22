@@ -88,8 +88,9 @@ impl Body {
     /// decide what becomes of it, stops while an interrupt is pending, checks the write score
     /// after each node and counts nesting.
     ///
-    /// An `Err` is an error the caller must hand on untouched: a raised error in raise mode, or
-    /// a limit breach that is on its way to the template boundary.
+    /// An `Err` is an error the caller must hand on untouched: a raised error in raise mode, a
+    /// limit breach that is on its way to the template boundary, or text of the template that
+    /// could not join the output, which becomes the error of the tag that holds this body.
     pub fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
         cx.enter_body()?;
         let result = self.render_entries(cx, out);

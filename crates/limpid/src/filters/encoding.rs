@@ -102,7 +102,7 @@ fn decode_strict(text: &[u8], url_safe: bool) -> Option<Vec<u8>> {
 fn padded(text: &[u8]) -> Vec<u8> {
     let mut padded = text.to_vec();
     if !text.ends_with(&[PAD]) {
-        padded.resize(text.len().next_multiple_of(4), PAD);
+        padded.resize(text.len().checked_next_multiple_of(4).unwrap_or(text.len()), PAD);
     }
     padded
 }
