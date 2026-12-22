@@ -53,8 +53,13 @@ impl ErrorKind {
 
 /// A Liquid error: a kind and a message, and a line, a template name and a markup context that
 /// are each set once, by the first place that knows them.
+///
+/// It is one pointer wide, so a `Result` that carries it stays small.
 #[derive(Clone, Debug)]
-pub struct Error {
+pub struct Error(Box<Fields>);
+
+#[derive(Clone, Debug)]
+struct Fields {
     kind: ErrorKind,
     message: String,
     line: Option<u32>,
@@ -69,7 +74,7 @@ pub struct Error {
 
 impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Error {
-        Error {
+        Error(Box::new(Fields {
             kind,
             message: message.into(),
             line: None,
@@ -78,7 +83,7 @@ impl Error {
             cause: None,
             cause_class: None,
             recorded: false,
-        }
+        }))
     }
 
     pub fn syntax(message: impl Into<String>) -> Error {
@@ -93,85 +98,85 @@ impl Error {
     /// what the host said.
     pub fn internal(cause: impl Into<String>) -> Error {
         let mut error = Error::new(ErrorKind::Internal, "internal");
-        error.cause = Some(cause.into());
+        error.0.cause = Some(cause.into());
         error
     }
 
     /// Like [`Error::internal`], naming the exception class a Ruby host would have raised.
     pub fn internal_with_class(class: impl Into<String>, cause: impl Into<String>) -> Error {
         let mut error = Error::internal(cause);
-        error.cause_class = Some(class.into());
+        error.0.cause_class = Some(class.into());
         error
     }
 
     pub fn kind(&self) -> ErrorKind {
-        self.kind
+        self.0.kind
     }
 
     /// The message alone, without the prefix, the line or the markup context.
     pub fn message(&self) -> &str {
-        &self.message
+        &self.0.message
     }
 
     pub fn line(&self) -> Option<u32> {
-        self.line
+        self.0.line
     }
 
     pub fn template_name(&self) -> Option<&str> {
-        self.template_name.as_deref()
+        self.0.template_name.as_deref()
     }
 
     pub fn markup_context(&self) -> Option<&str> {
-        self.markup_context.as_deref()
+        self.0.markup_context.as_deref()
     }
 
     pub fn cause(&self) -> Option<&str> {
-        self.cause.as_deref()
+        self.0.cause.as_deref()
     }
 
     pub fn cause_class(&self) -> Option<&str> {
-        self.cause_class.as_deref()
+        self.0.cause_class.as_deref()
     }
 
     /// Sets the line unless an earlier place already did.
     pub fn at_line(mut self, line: Option<u32>) -> Error {
-        self.line = self.line.or(line);
+        self.0.line = self.0.line.or(line);
         self
     }
 
     /// Sets the line, replacing what an earlier place set. Only a tag stamping its own markup
     /// error does this, as the reference does.
     pub fn on_line(mut self, line: Option<u32>) -> Error {
-        self.line = line;
+        self.0.line = line;
         self
     }
 
     /// Sets the template name unless an earlier place already did.
     pub fn in_template(mut self, name: Option<&Arc<str>>) -> Error {
-        if self.template_name.is_none() {
-            self.template_name = name.cloned();
+        if self.0.template_name.is_none() {
+            self.0.template_name = name.cloned();
         }
         self
     }
 
     /// Sets the template name, replacing what an earlier place set.
     pub fn named(mut self, name: &str) -> Error {
-        self.template_name = Some(Arc::from(name));
+        self.0.template_name = Some(Arc::from(name));
         self
     }
 
     /// Sets the markup the error is about, printed as `in "markup"`.
     pub fn in_markup(mut self, markup: impl fmt::Display) -> Error {
-        self.markup_context = Some(format!("in \"{markup}\""));
+        self.0.markup_context = Some(format!("in \"{markup}\""));
         self
     }
 
     pub(crate) fn is_recorded(&self) -> bool {
-        self.recorded
+        self.0.recorded
     }
 
     pub(crate) fn recorded(mut self) -> Error {
-        self.recorded = true;
+        self.0.recorded = true;
         self
     }
 }
@@ -179,20 +184,20 @@ impl Error {
 impl fmt::Display for Error {
     /// `Liquid error (NAME line N): message in "markup"`, with unset parts left out.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(if self.kind == ErrorKind::Syntax {
+        f.write_str(if self.0.kind == ErrorKind::Syntax {
             "Liquid syntax error"
         } else {
             "Liquid error"
         })?;
-        if let Some(line) = self.line {
+        if let Some(line) = self.0.line {
             f.write_str(" (")?;
-            if let Some(name) = &self.template_name {
+            if let Some(name) = &self.0.template_name {
                 write!(f, "{name} ")?;
             }
             write!(f, "line {line})")?;
         }
-        write!(f, ": {}", self.message)?;
-        if let Some(context) = &self.markup_context {
+        write!(f, ": {}", self.0.message)?;
+        if let Some(context) = &self.0.markup_context {
             write!(f, " {context}")?;
         }
         Ok(())
