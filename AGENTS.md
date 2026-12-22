@@ -57,9 +57,10 @@ its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](do
   comment proves: the limbs of `value/num.rs`, and `seconds_east` and `unix_seconds` of the
   spec server. They are the whole list, not a precedent.
 - **Never hang.** Anything that reads a template reads it once. A scanner that fails at one
-  place and starts again one byte later, scanning to the end each time, takes minutes on a
-  long template. Resume after the run you just scanned (`syntax/legacy.rs` says how at its
-  top), and remember that a search found nothing instead of repeating it.
+  place and starts again one byte later, scanning the same run each time, takes time that
+  grows with the square of the template's length. Resume after the run you just scanned
+  (`syntax/legacy.rs` says how at its top), and remember that a search found nothing instead
+  of repeating it.
   `tests/never_panics.rs` parses 200 KB of each repeated shape within a time limit: add the
   shape that is worst for a scanner you write to `long_templates` there.
 - **Liquid's output is the default.** Behaviour Ruby Liquid does not have is opt-in, through a
