@@ -1,0 +1,19 @@
+#!/bin/sh
+# Asks the reference: renders templates with Ruby Liquid and with limpid, in both parse modes and
+# both render modes, and prints where they differ. See spec/versus.rb for the case format.
+#   scripts/versus "{{ 'a,b' | split: ',' | join: '-' }}" "{% if %}"
+#   scripts/versus -v cases.rb
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+cargo build --quiet --manifest-path "$root/Cargo.toml" -p limpid-spec-server
+
+# macOS ships Ruby 2.6, and liquid-spec needs 3.0 or later.
+[ -d /opt/homebrew/opt/ruby/bin ] && PATH=/opt/homebrew/opt/ruby/bin:$PATH
+
+# A git worktree has no installed gems of its own, so it borrows the main checkout's.
+gemfile=${LIMPID_SPEC_GEMFILE:-$root/spec/Gemfile}
+if [ ! -d "$(dirname "$gemfile")/vendor" ]; then
+  main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")
+  [ -d "$main/spec/vendor" ] && gemfile=$main/spec/Gemfile
+fi
+BUNDLE_GEMFILE=$gemfile exec bundle exec ruby "$root/spec/versus.rb" "$@"

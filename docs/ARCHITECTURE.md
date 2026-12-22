@@ -17,8 +17,20 @@ partials, the current time, the time zone and all data come from the host.
 liquid-spec's stock JSON transport cannot carry every spec the bridge is judged on: it replaces
 bytes that are not UTF-8, turns hash keys into strings and sends Ruby's `inspect` text for typed
 hashes. So `spec/adapter.rb` and the server own their wire format in both directions, and the
-server rebuilds real values and prints them through `value/`. Its test drops and test filters,
-`json` among them, are registered through the public API and stay out of the standard set.
+server rebuilds real values and prints them through `value/`. The server is a host like any
+other and uses the public API alone:
+
+| File of `crates/spec-server/src` | Holds |
+|---|---|
+| `main.rs` | The JSON-RPC loop: `compile` and `render` of liquid-spec's protocol. A malformed request is a protocol error, and a Liquid error is a result |
+| `wire.rs` | The wire format, documented at its top: values in with `_ruby_type` markers, output out as text or base64 with its encoding, errors out with the class Ruby Liquid raises |
+| `drops.rs` | liquid-spec's test drops as `Object`s, behind one registry function keyed by Ruby class name. Most classes are not written yet |
+| `filters.rs` | liquid-spec's test filters, registered through `EnvironmentBuilder` and kept out of the standard set. `json` belongs here and is not written yet |
+| `files.rs` | A spec's partials, as a `Partials` |
+
+A class `drops.rs` does not know, a marker `wire.rs` cannot rebuild and a filter `filters.rs` does
+not have fail only the specs that use them: the value becomes an object whose every hook is an
+error, and the filter is unknown to the engine.
 
 ## Decisions that are fixed
 
@@ -33,7 +45,8 @@ server rebuilds real values and prints them through `value/`. Its test drops and
    because an object may count its calls or fail. This is what Liquid calls a drop.
 3. **Tags and filters are registered.** An `Environment` holds them. The standard ones are
    registered through the same public API a host uses, one file per tag and one file per filter
-   family, so that adding one touches no shared file.
+   family. Every standard tag and family has its file and its line in the registry already, so
+   that writing one touches no shared file.
 4. **A template is immutable and shareable.** Parsing produces a `Template` that is `Send + Sync`
    and can render on many threads at once. Everything that changes during a render lives in
    `Context`, including what a tag remembers from one call to the next.
@@ -48,33 +61,56 @@ server rebuilds real values and prints them through `value/`. Its test drops and
    token grammar (expression lexer and parser) and the legacy pattern grammar (Ruby Liquid's
    quoted-fragment and attribute scanning). `strict2` uses the token grammar everywhere. `strict`
    uses it for output (`{{ }}`, `echo`, the right side of `assign`), `if`, `unless` and `for`, and
-   the legacy grammar for the other tags. `lax` uses the legacy grammar, except that output tries
-   the token grammar first. No mode contains another. The table and the legacy scanners are one
-   module of `syntax/`, and a tag supplies one parse per family.
+   the legacy grammar for the other tags. No mode contains another. The table is
+   `ParseMode::grammar`, the legacy scanners are `syntax/legacy.rs`, and a tag supplies one parse
+   per family. `lax` is not implemented: it would be a third row of the table, with the legacy
+   grammar everywhere except that output tries the token grammar first.
 7. **Rendering walks a tree for now.** A compiled form may replace the walk later. A node holds
    its children only as `Expr` and `Body`, opaque handles that `TagParser` gave it, and evaluates
    or renders them through `Context`. Nothing outside `syntax/` and `render/` knows what is behind
    a handle, so that it can change.
-8. **What Ruby Liquid does not do is opt-in.** HTML auto-escaping and a deterministic step budget
-   are options that default to off. With defaults, output is Ruby Liquid's. Strict variables and
-   strict filters are Ruby Liquid's own render options and behave as it defines them.
-9. **No input can crash or hang the process.** No panics and no `unsafe`. Arithmetic never
-   overflows: integers promote. Nesting is bounded twice, by Liquid's depth limit and by a count
-   of nested body renders that fails before the native stack can. Liquid's own resource limits
-   are implemented as Liquid defines them.
+8. **What Ruby Liquid does not do is opt-in.** With default options, output is Ruby Liquid's.
+   Nothing beyond it exists yet: HTML auto-escaping or a deterministic step budget would be a
+   field of `RenderOptions` that defaults to off. Strict variables and strict filters are Ruby
+   Liquid's own render options: a variable nobody set, a drop method that is not there or a
+   filter nobody registered is an error instead of nil. One difference is deliberate: Ruby
+   Liquid looks a strict variable up in its first environment only, and limpid looks in every
+   scope, the counters and the globals. liquid-spec does not exercise it.
+9. **No input can crash or hang the process.** No panics and no `unsafe`: the workspace lints in
+   `Cargo.toml` forbid `unsafe` and deny `unwrap`, `expect`, `panic!`, indexing and unchecked
+   integer arithmetic outside tests. Arithmetic never overflows: integers promote. Nesting is
+   bounded when parsing, by Liquid's depth limit, and when rendering, by that limit and by a
+   count of nested body renders that fails before the native stack can. Liquid's own resource
+   limits are implemented as Liquid defines them. `tests/never_panics.rs` feeds the engine random,
+   mutated and endlessly nested templates and requires each to return.
 
 ## Layout of `crates/limpid/src`
 
 ```
-lib.rs          public API: Environment, Template, ParseOptions, RenderOptions, re-exports
+lib.rs          public API: Environment and its builder, Template, ParseOptions, RenderOptions,
+                Rendered, re-exports
 error.rs        error kinds, wording, and the one function that decides what becomes of an error
 value/          Value, Str, numbers, Object (the drop trait), conversions, relations, printing
-syntax/         template lexer, block parser, token parser, legacy scanners, Expr, the mode table
-render/         Context, Body, Output, the resource meter, the partial cache
+syntax/         template lexer, block parser and TagParser, token parser, legacy scanners, Expr,
+                the mode table
+render/         Context and its frames, Body, Output, the resource meter, registers, the forloop
+                object
 tags/           one file per tag, plus the Tag and Node traits and the standard registry
-filters/        one file per family (string, math, array, html, date, ...), plus the Filter trait
+filters/        one file per family (string, html, url, encoding, math, array, date, misc), plus
+                the Filter trait, Arity and the argument helpers
 partials.rs     the trait a host implements to supply `include` and `render` templates
 ```
+
+`crates/limpid/tests/extension.rs` uses the crate from outside, as a host does, and exercises
+every extension point. When an extension point changes, that test changes with it.
+
+**Registration.** Each file of `tags/` and `filters/` has one function,
+`register(env: EnvironmentBuilder) -> EnvironmentBuilder`, that adds what the file defines through
+the builder's public methods. `tags::standard` and `filters::standard` call every file's function,
+and `Environment::builder()` starts from them. A file that defines nothing yet (`cycle`, `doc`,
+`ifchanged`, `tablerow`, and the `date`, `encoding` and `url` families) registers nothing, and its
+line in the registry is already there. The `liquid` tag has no file: its lines become statements
+of the enclosing body, so it belongs to the block parser.
 
 ## The value model
 
@@ -124,12 +160,16 @@ liquid-spec judges `strict2` and `strict`. It does not run `lax` with this adapt
 - **Expressions.** Both grammar families hand an expression's text to one expression parser.
   Where `strict` and `strict2` share the token grammar they differ by flags, such as bare
   brackets. The tree holds what only the legacy grammar produces: an `assign` target that is not
-  a plain name, such as `a.b`, and in `lax` an operator kept as text that fails when evaluated.
+  a plain name, such as `a.b`.
+- **Lines.** With `line_numbers`, the parser counts lines exactly as the reference's
+  `parse_context.line_number` does, quirks included: after a `liquid` tag the count is the
+  reference's, not the true line.
 
 ## Rendering
 
 One `Context` serves one top-level render. `render` pushes an isolation frame on it with
-`cx.isolated(..)`, and `include` stays in its caller's frame.
+`cx.isolated(..)` and evaluates the partial's arguments where they were written with
+`cx.in_caller(..)`. `include` stays in its caller's frame.
 
 | Per frame | Shared by all frames |
 |---|---|
@@ -139,6 +179,8 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   globals. `cx.set` writes the bottom scope (`assign`, `capture`), `cx.set_local` the top scope
   (loop variables, partial arguments) and `cx.counter` the counters (`increment`, `decrement`).
   No tag writes the globals. They are Liquid's static environments, and `render` partials see them.
+  `self` is not a variable: it resolves to an object that looks its keys up as variables, so
+  `self.title` is `title`, and it prints as nothing.
 - **Memory.** `cx.state::<T>()` is a tag's own state, per frame: empty inside `render`, shared
   with `include`. `cx.register::<T>()` reads a host value (`Any + Send + Sync`, not a Liquid
   value) from any frame. Templates cannot see registers.
@@ -146,22 +188,34 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   render score, catches each node's error, stops while an interrupt is pending, checks the write
   score after each node and counts nesting. Interrupts are a stack in the frame, because one
   loop pass can leave several, and `Node::render` never returns a control-flow value.
-- **Partials.** `cx.partial(name)` loads through `Partials`, parses with the including template's
-  options and caches per render by name and mode, across frames. A parse failure is not cached
-  and surfaces as a render error under the partial's name. `template.render_into(cx, out)` renders
-  a template inside a render, setting the template name and resetting the per-template scores.
+- **Partials.** `cx.partial(name)` loads through `Partials`, parses with the options of the
+  template being rendered and caches per render by name and mode, across frames. A parse failure
+  is not cached and surfaces as a render error under the partial's name. `template.render_into(cx,
+  out)` renders a template inside a render, setting the template name and resetting the
+  per-template scores. `cx.with_disabled_tags(..)` is how `render` forbids `include` inside it.
+- **Filters.** `cx.invoke(name, input, args)` is the one way a filter runs, from `{{ }}` and from a
+  tag alike: it checks the argument count, calls the filter and applies `to_liquid` to the
+  result. A name that is no filter gives the input back, or an error under strict filters.
 - **Errors.** Every error is recorded. Raise mode then hands it to the caller. Inline mode writes
   its text where the node stood, with two exceptions. A blank node's error and an undefined
   variable, drop method or filter are recorded only. A limit breach aborts the template being
   rendered: a partial stops without a message and its caller goes on, and at the root the message
-  replaces the whole output. A host failure that is not a Liquid error has the kind `internal`.
+  replaces the whole output. A host failure that is not a Liquid error has the kind `internal`
+  and may name the exception class the host raised, which raise mode hands back unchanged.
+  `error::outcome` is the one function that decides, and `error.rs` holds every message's wording
+  as a function, so that no tag or filter spells one out.
 - **Limits and output.** One meter, shared and configured per render, keeps per-template and
   cumulative scores. `Output` is an in-memory buffer, not a streaming sink: the root may discard
-  it, `capture` renders into its own, and its byte length is what the limits measure.
+  it, `cx.capture(..)` renders into its own, and its byte length is what the limits measure. It
+  is also the string builder of a filter that joins strings, since it follows their encodings.
+- **Time.** `RenderOptions` carries the current time and the zone's offset, and `cx.now()` and
+  `cx.utc_offset()` read them. The engine never reads the clock. There is no time value yet: the
+  `date` filter brings one, in `value/`.
 - **Depth.** Liquid's depth is the frame's base plus its scope count, at most 100: `for`,
-  `tablerow` and `include` push a scope, and `render` adds one to the base. Separately, `Context`
-  counts nested `Body` renders and fails at a cap above the roughly 1,000 the reference completes.
-  The walk runs on a thread whose stack is sized for that cap, so all of `Context` is `Send`.
+  `tablerow` and `include` push a scope with `cx.scoped(..)`, and `render` adds one to the base.
+  Separately, `Context` counts nested `Body` renders and fails at 2,000, above the roughly 1,000
+  the reference completes. The walk runs on a thread whose stack is sized for that cap, so all of
+  `Context` is `Send`, and a panic on that thread comes back as an `internal` error.
 
 ## Extension points
 
@@ -195,20 +249,28 @@ pub trait Object: Any + Send + Sync + fmt::Debug {
 }
 
 pub trait Filter: Send + Sync {
-    /// How many arguments follow the input. The engine checks before `call` and counts the input
-    /// in the error, as in `wrong number of arguments (given 2, expected 1)`.
+    /// How many arguments follow the input: `Arity::exactly(n)`, `between(min, max)` or
+    /// `at_least(min)`. The engine checks before `call` and counts the input in the error, as
+    /// in `wrong number of arguments (given 2, expected 1)`.
     fn arity(&self) -> Arity;
     /// `args` holds the evaluated positional arguments in order, then one hash of the keyword
     /// arguments if any were written, wherever they stood. That hash counts as one argument.
     fn call(&self, input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error>;
 }
 
+/// A filter that needs no state is a plain function, registered with `filter_fn`.
+pub type FilterFn = fn(Value, &[Value], &mut Context) -> Result<Value, Error>;
+
+/// A function `Fn(&mut TagParser) -> Result<Box<dyn Node>, Error>` is a tag.
 pub trait Tag: Send + Sync {
     /// Reads the tag's markup and any bodies it owns.
     fn parse(&self, parser: &mut TagParser) -> Result<Box<dyn Node>, Error>;
 }
 
+/// Immutable once parsed: what a tag remembers during a render lives in `cx.state::<T>()`.
 pub trait Node: Send + Sync + fmt::Debug {
+    /// An error is caught by the `Body` the node stands in. An `Err` that came out of a child
+    /// `Body::render` must be handed on untouched.
     fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error>;
     /// True for a node a reader never sees, such as `assign`. A block is blank when its bodies are.
     fn blank(&self) -> bool { false }
@@ -216,37 +278,59 @@ pub trait Node: Send + Sync + fmt::Debug {
 
 /// Where `{% include %}` and `{% render %}` find their templates.
 pub trait Partials: Send + Sync {
-    /// A `Partial` holds the name that errors print, as in `Liquid error (snippets/card line 3)`,
-    /// and the source or a template the host parsed with `options` and keeps across renders.
-    /// When there is no such partial, the error says so: Liquid has no wording of its own.
+    /// The engine asks once per name and parse mode in a render. When there is no such partial,
+    /// the error says so: Liquid has no wording of its own.
     fn load(&self, name: &str, options: &ParseOptions, cx: &Context) -> Result<Partial, Error>;
+}
+
+pub enum Partial {
+    /// The source, which the engine parses with the options of the including template.
+    /// `name` is what errors print, as in `Liquid error (snippets/card line 3)`.
+    Source { name: String, source: String },
+    /// A template the host parsed with `options` and may keep across renders.
+    Template(Template),
 }
 ```
 
+A `HashMap<String, String>` of sources by name is a `Partials`.
+
 `TagParser` gives a tag the following, from the template and from a `liquid` tag's lines alike:
 
-- its name as written, its markup untrimmed, its line and the parse mode
-- the token parser over any markup string, the legacy scanners, and `Expr` from an expression's text
-- `body()`: a `Body` and what ended it (an unregistered tag's name and markup, or the end of input)
-- the next unparsed token and the trim-next-text flag, for `raw`, `comment`, `doc` or a `schema`
-- the standard errors for an unexpected name and a tag never closed, and a wrapper that stamps
-  a markup error with the tag's line and `in "markup"`
-- an id unique to this tag instance and stable for a cached partial, so `cycle` can key state by it
-- a typed slot for what the host should get back from the `Template`, such as a schema's JSON
+| Method | Gives |
+|---|---|
+| `name()`, `markup()`, `line()` | The tag's name as written, its markup untrimmed and its line when lines are tracked |
+| `mode()`, `options()`, `grammar(construct)` | The parse mode, the template's `ParseOptions`, and which grammar family the mode uses for a `Construct` |
+| `tokens(markup)` | The token parser (`Tokens`) over any markup string |
+| `expr(text)`, `variable(markup)` | An `Expr` from an expression's text, and a `Variable`: an expression with its filter chain, as `{{ }}` has |
+| `syntax::legacy::*` | The legacy scanners, plain functions over the markup |
+| `body()` | A `Body` and what ended it: `Ended::Tag { name, markup }` for a name that is no registered tag, or `Ended::Eof` |
+| `block()` | The body of a tag with one body, up to `end` + its name. Any other ending is the standard error |
+| `end_name()`, `unexpected(&ended)`, `never_closed()` | The end tag's name and the standard errors for an unexpected name and a tag never closed |
+| `markup_error(error)`, `markup_error_in(markup, error)` | A markup error stamped with the tag's line and `in "markup"` |
+| `next_token()`, `trim_next_text(bool)`, `in_liquid_tag()` | The next unparsed token and the trim-next-text flag, for `raw`, `comment`, `doc` or a `schema`. `syntax::{tag_token, closing_tag, liquid_line, trims_after}` read such a token |
+| `id()` | A number unique to this tag instance and stable for a cached partial, so `cycle` can key state by it |
+| `slot::<T>()` | A typed slot for what the host should get back with `template.slot::<T>()`, such as a schema's JSON |
 
 A host builds an environment once and renders many times:
 
 ```rust
 let env = Environment::builder()          // starts with Liquid's standard tags and filters
-    .filter("money", Money)
-    .tag("section", Section)
+    .filter("money", Money)               // a type that implements Filter
+    .filter_fn("handle", Arity::exactly(0), handle)
+    .tag("section", Section)              // a type that implements Tag, or a function
     .partials(ThemeFiles::new(dir))       // the default, which a render may replace
     .build();
 let template = env.parse(source, &ParseOptions::default())?;
 let rendered = template.render(&globals, RenderOptions { registers, ..Default::default() })?;
 ```
 
-`rendered.output` is bytes, and `rendered.errors` is every error the render recorded. `globals`
-is a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first use.
-`RenderOptions` carries the render mode (raise or inline), strict variables and strict filters,
-the resource limits, registers, partials, the current time and the time zone, UTC by default.
+`EnvironmentBuilder::empty()` starts with nothing registered. A later registration under a name
+replaces the earlier one, the standard ones included. `ParseOptions` is the mode (`strict2` by
+default), `line_numbers` and the template's `name`, which errors print.
+
+`rendered.output` is bytes, `rendered.encoding` their encoding, and `rendered.errors` every error
+the render recorded. In raise mode the first error is the `Err` of `render` instead. `globals` is
+a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first use.
+`RenderOptions` carries `mode` (raise or inline, inline by default), `strict_variables`,
+`strict_filters`, `limits`, `registers`, `partials`, `now` and `utc_offset` in seconds, UTC by
+default.

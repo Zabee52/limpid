@@ -1,0 +1,76 @@
+# frozen_string_literal: true
+
+# Renders templates with Ruby Liquid and with limpid, the way the specs run them: in both parse
+# modes (strict2, strict) and both render modes (inline, raise), with line numbers. Prints the
+# cases whose output, error class or error message differ. Run it through scripts/versus.
+#
+# An argument is a template, or the path of a Ruby file whose value is an array of cases. A case
+# is a template string or a hash:
+#   { t: "{% render 'a' %}{{ x }}", env: { "x" => 1 }, fs: { "a" => "A" },
+#     limits: { render_score_limit: 50 } }
+
+require "bundler/setup"
+require "liquid"
+require "json"
+require "liquid/spec/cli/adapter_dsl"
+require "liquid/spec/json_rpc/adapter"
+require "liquid/spec/lazy_spec"
+
+root = File.expand_path("..", __dir__)
+load File.join(root, "spec/adapter.rb")
+server = File.join(ENV.fetch("CARGO_TARGET_DIR", File.join(root, "target")), "debug/limpid-spec-server")
+adapter = LimpidWire.adapter_class.new(server, timeout: 10)
+adapter.start
+
+verbose = ARGV.delete("-v")
+cases = ARGV.flat_map { |arg| File.file?(arg) ? eval(File.read(arg), binding, arg) : [arg] } # rubocop:disable Security/Eval
+abort "usage: scripts/versus [-v] TEMPLATE|CASES.rb ..." if cases.empty?
+
+def reference(kase, mode, raise_mode, files)
+  template = Liquid::Template.parse(kase[:t], line_numbers: true, error_mode: mode)
+  limits = kase[:limits] && Liquid::ResourceLimits.new({}).tap do |l|
+    kase[:limits].each { |key, value| l.send(:"#{key}=", value) }
+  end
+  context = Liquid::Context.build(
+    static_environments: Marshal.load(Marshal.dump(kase[:env] || {})),
+    registers: Liquid::Registers.new(files ? { file_system: files } : {}),
+    rethrow_errors: raise_mode,
+    resource_limits: limits,
+  )
+  template.render(context)
+rescue Exception => e # rubocop:disable Lint/RescueException
+  "RAISED #{e.class.name}: #{e.message}"
+end
+
+def limpid(adapter, kase, mode, raise_mode, files)
+  options = { line_numbers: true, error_mode: mode }
+  options[:file_system] = files if files
+  id = adapter.compile(kase[:t], options)
+  render_options = { strict_errors: raise_mode, registers: (files ? { file_system: files } : {}) }
+  render_options[:resource_limits] = kase[:limits] if kase[:limits]
+  adapter.render(id, kase[:env] || {}, render_options)
+rescue Exception => e # rubocop:disable Lint/RescueException
+  "RAISED #{e.class.name}: #{e.message}"
+end
+
+differences = 0
+cases.each do |kase|
+  kase = { t: kase } if kase.is_a?(String)
+  [:strict2, :strict].each do |mode|
+    [false, true].each do |raise_mode|
+      files = kase[:fs] && Liquid::Spec::LazySpec::SimpleFileSystem.new(kase[:fs])
+      expected = reference(kase, mode, raise_mode, files)
+      actual = limpid(adapter, kase, mode, raise_mode, files)
+      same = expected == actual
+      differences += 1 unless same
+      next if same && !verbose
+
+      puts "#{same ? "same" : "DIFF"} [#{mode}#{raise_mode ? " raise" : ""}] #{kase[:t].inspect}"
+      puts "   ruby:   #{expected.inspect}"
+      puts "   limpid: #{actual.inspect}" unless same
+    end
+  end
+end
+puts "#{differences} differences in #{cases.size} cases"
+adapter.shutdown
+exit(differences.zero? ? 0 : 1)
