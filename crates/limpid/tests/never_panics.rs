@@ -617,3 +617,100 @@ fn well_formed_templates_return() {
 fn endless_nesting_and_repetition_return() {
     run(|exercise| stress().iter().for_each(|source| exercise(source)));
 }
+
+/// How much markup of one shape the tests below parse, and how long it may take. Read once,
+/// it takes milliseconds. Read again from each of its characters, it takes minutes.
+const LONG: usize = 200_000;
+const LONG_ENOUGH: Duration = Duration::from_secs(10);
+
+fn repeated(piece: &str) -> String {
+    piece.repeat(LONG / piece.len())
+}
+
+/// Templates in which one tag, one expression or one run of delimiters is `LONG` bytes.
+fn long_templates() -> Vec<String> {
+    let numbered = |piece: fn(usize) -> String| -> String { (0..LONG / 12).map(piece).collect() };
+    let mut templates = Vec::new();
+    // What the pattern scanners retry over: runs of one character, and pairs that almost match.
+    let runs = [
+        "a", "a-", "a.", "(a)", "a:", "a: ", "a:,", "a ", "a, ", "'", "\"", "'a' ", "[", "]", "(",
+        "|",
+    ];
+    for run in runs {
+        let long = repeated(run);
+        for tag in ["assign", "capture", "case", "include 'a'", "render 'a'", "include", "cycle"] {
+            templates.push(format!("{{% {tag} {long} %}}{{% endcapture %}}{{% endcase %}}"));
+        }
+        templates.push(format!("{{% assign x = {long} %}}"));
+        templates.push(format!("{{% assign {long} = 1 %}}"));
+        templates.push(format!("{{% case x %}}{{% when {long} %}}{{% endcase %}}"));
+        templates.push(format!("{{% for i in {long} %}}{{% endfor %}}"));
+        templates.push(format!("{{% for i in x {long} %}}{{% endfor %}}"));
+        templates.push(format!("{{% if {long} %}}{{% endif %}}"));
+        templates.push(format!("{{% tablerow {long} %}}{{% endtablerow %}}"));
+        templates.push(format!("{{% echo {long} %}}"));
+        templates.push(format!("{{{{ {long} }}}}"));
+        templates.push(format!("{{{{ x | f: {long} }}}}"));
+        templates.push(format!("{{{{ a{long} }}}}"));
+        templates.push(format!("{{% liquid {long} %}}"));
+    }
+    templates.push(format!("{{% if {}a %}}{{% endif %}}", repeated("a or ")));
+    templates.push(format!("{{{{ a{} }}}}", repeated(" | f")));
+    templates.push(format!("{{{{ a{} }}}}", repeated(".b")));
+    templates.push(format!("{{{{ a{} }}}}", repeated("[0]")));
+    templates.push(format!("{{{{ a | f: {} }}}}", numbered(|n| format!("k{n}: 1, "))));
+    templates.push(format!("{{% include 'a' {} %}}", numbered(|n| format!("k{n}: 1, "))));
+    templates.push(format!("{{% render 'a', {} %}}", numbered(|n| format!("k{n}: 1, "))));
+    templates.push(format!("{{% cycle {} 1 %}}", repeated("1, ")));
+    templates.push(format!("{{% case x %}}{{% when {} 1 %}}{{% endcase %}}", repeated("1, ")));
+    templates.push(format!("{{% case x %}}{}{{% endcase %}}", repeated("{% when 1 %}")));
+    templates.push(format!("{{% liquid\n{}%}}", repeated("echo a\n")));
+    templates.push(format!("{{% raw %}}{}", repeated("{% ")));
+    templates.push(format!("{{% comment %}}{}", repeated("{% endcomment")));
+    templates.push(format!("{{% # {} %}}", repeated("\n#")));
+    // Delimiters that never close.
+    for run in ["{%", "{{", "{{ a {% ", "{% a {{ ", "{{ a } ", "{", "}}", "%}", "{%- ", "{{- "] {
+        templates.push(repeated(run));
+    }
+    templates
+}
+
+#[test]
+fn long_markup_is_read_once() {
+    let env = Environment::builder().build();
+    for source in long_templates() {
+        for mode in [ParseMode::Strict2, ParseMode::Strict] {
+            let options = ParseOptions { mode, line_numbers: true, name: None };
+            let started = std::time::Instant::now();
+            let _ = env.parse(&source, &options);
+            let shape = source.chars().take(40).collect::<String>();
+            assert!(started.elapsed() < LONG_ENOUGH, "slow in {}: {shape:?}...", mode.name());
+        }
+    }
+}
+
+/// The pattern scanners themselves, the ones no tag uses yet included, over the same runs.
+#[test]
+fn the_pattern_scanners_read_long_text_once() {
+    use limpid::syntax::legacy;
+    let runs = [
+        "a", "a-", "a.", "(a)", "a:", "a: ", "a:,", "a ", "a, ", "a in ", "a  in", "a = ", "'",
+        "\"", "'a' ", "'a", "[", "(", "|", ",", " ", "é", "a or ", "with ", "for ", "as ",
+    ];
+    for run in runs {
+        let text = repeated(run);
+        let started = std::time::Instant::now();
+        let _ = legacy::first_fragment(&text);
+        let _ = legacy::first_signature(&text);
+        let _ = legacy::assignment(&text);
+        let _ = legacy::attributes(&text);
+        let _ = legacy::just_attribute(&text);
+        let _ = legacy::when_value(&text);
+        let _ = legacy::named_cycle(&text);
+        let _ = legacy::starts_with_fragment(&text);
+        let _ = legacy::partial_markup(&text, false);
+        let _ = legacy::partial_markup(&text, true);
+        let _ = legacy::tablerow_markup(&text);
+        assert!(started.elapsed() < LONG_ENOUGH, "slow on a run of {run:?}");
+    }
+}
