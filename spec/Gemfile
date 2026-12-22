@@ -1,0 +1,4 @@
+source "https://rubygems.org"
+
+gem "liquid-spec", github: "Shopify/liquid-spec"
+gem "liquid", github: "Shopify/liquid", branch: "main"
