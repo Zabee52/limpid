@@ -116,11 +116,18 @@ fn range(begin: &Json, end: &Json, exclude_end: &Json) -> Option<Value> {
 }
 
 /// The fields a render's output travels in.
-pub fn output(bytes: &[u8], encoding: Encoding) -> Json {
+pub fn output(bytes: &[u8], encoding: Encoding) -> Map<String, Json> {
+    let mut fields = Map::new();
     match (encoding, std::str::from_utf8(bytes)) {
-        (Encoding::Utf8, Ok(text)) => json!({ "output": text }),
-        _ => json!({ "output_base64": encode_base64(bytes), "encoding": ruby_encoding(encoding) }),
+        (Encoding::Utf8, Ok(text)) => {
+            fields.insert("output".to_string(), Json::from(text));
+        }
+        _ => {
+            fields.insert("output_base64".to_string(), Json::from(encode_base64(bytes)));
+            fields.insert("encoding".to_string(), Json::from(ruby_encoding(encoding)));
+        }
     }
+    fields
 }
 
 /// The name Ruby's `force_encoding` takes.
@@ -165,16 +172,17 @@ fn encode_base64(bytes: &[u8]) -> String {
 }
 
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
+    let mut bytes = Vec::with_capacity(text.len());
+    // The bits read and not yet written out, and how many of them there are.
     let mut group = 0u32;
-    let mut bits = 0u32;
+    let mut pending = 0u32;
     for symbol in text.bytes().filter(|byte| !byte.is_ascii_whitespace() && *byte != b'=') {
         let index = ALPHABET.iter().position(|byte| *byte == symbol)?;
         group = (group << 6) | u32::try_from(index).ok()?;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push(u8::try_from((group >> bits) & 0xff).ok()?);
+        pending = pending.saturating_add(6);
+        if let Some(rest) = pending.checked_sub(8) {
+            pending = rest;
+            bytes.push(u8::try_from((group >> pending) & 0xff).ok()?);
         }
     }
     Some(bytes)
@@ -220,9 +228,9 @@ mod tests {
 
     #[test]
     fn output_that_is_not_text_travels_as_base64() {
-        assert_eq!(output(b"hi", Encoding::Utf8), json!({ "output": "hi" }));
+        assert_eq!(Json::Object(output(b"hi", Encoding::Utf8)), json!({ "output": "hi" }));
         assert_eq!(
-            output(&[0xff], Encoding::Binary),
+            Json::Object(output(&[0xff], Encoding::Binary)),
             json!({ "output_base64": "/w==", "encoding": "ASCII-8BIT" })
         );
     }

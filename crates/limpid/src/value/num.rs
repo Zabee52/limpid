@@ -1,9 +1,6 @@
 //! Integers of any size and exact decimals, written on the standard library.
 //!
-//! Nothing outside this module sees how either is stored. Limb arithmetic stays inside `u64` by
-//! construction (every limb is below `BASE`), so it is written with plain operators here and
-//! nowhere else.
-#![allow(clippy::arithmetic_side_effects)]
+//! Nothing outside this module sees how either is stored.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -24,164 +21,181 @@ pub enum MathError {
     TooLarge,
 }
 
-type Mag = Vec<u32>;
+/// Arithmetic on magnitudes: limbs in base 10^9, least significant first.
+///
+/// Every limb is below `BASE`, so each step stays inside `u64` by construction, and the callers
+/// cap how many limbs a number may have. That is why this module alone computes with plain
+/// operators.
+#[allow(clippy::arithmetic_side_effects)]
+mod limbs {
+    use std::cmp::Ordering;
 
-fn trim(mut m: Mag) -> Mag {
-    while m.len() > 1 && m.last() == Some(&0) {
-        m.pop();
+    use super::{BASE, BASE_DIGITS, MAX_LIMBS};
+
+    pub(super) type Mag = Vec<u32>;
+
+    pub(super) fn trim(mut m: Mag) -> Mag {
+        while m.len() > 1 && m.last() == Some(&0) {
+            m.pop();
+        }
+        if m.is_empty() {
+            m.push(0);
+        }
+        m
     }
-    if m.is_empty() {
-        m.push(0);
+
+    pub(super) fn mag_is_zero(m: &[u32]) -> bool {
+        m.iter().all(|&l| l == 0)
     }
-    m
-}
 
-fn mag_is_zero(m: &[u32]) -> bool {
-    m.iter().all(|&l| l == 0)
-}
-
-fn mag_from_u128(mut n: u128) -> Mag {
-    let mut m = Vec::new();
-    loop {
-        m.push((n % BASE as u128) as u32);
-        n /= BASE as u128;
-        if n == 0 {
-            return m;
+    pub(super) fn mag_from_u128(mut n: u128) -> Mag {
+        let mut m = Vec::new();
+        loop {
+            m.push((n % BASE as u128) as u32);
+            n /= BASE as u128;
+            if n == 0 {
+                return m;
+            }
         }
     }
-}
 
-fn mag_to_u128(m: &[u32]) -> Option<u128> {
-    if m.len() > 4 {
-        return None;
-    }
-    Some(m.iter().rev().fold(0u128, |acc, &l| acc * BASE as u128 + l as u128))
-}
-
-fn mag_cmp(a: &[u32], b: &[u32]) -> Ordering {
-    a.len().cmp(&b.len()).then_with(|| a.iter().rev().cmp(b.iter().rev()))
-}
-
-fn mag_add(a: &[u32], b: &[u32]) -> Mag {
-    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
-    let mut out = Vec::with_capacity(long.len() + 1);
-    let mut carry = 0u64;
-    let mut rest = short.iter();
-    for &x in long {
-        let t = x as u64 + rest.next().copied().unwrap_or(0) as u64 + carry;
-        out.push((t % BASE) as u32);
-        carry = t / BASE;
-    }
-    if carry > 0 {
-        out.push(carry as u32);
-    }
-    out
-}
-
-/// `a - b`, for `a >= b`.
-fn mag_sub(a: &[u32], b: &[u32]) -> Mag {
-    let mut out = Vec::with_capacity(a.len());
-    let mut borrow = 0i64;
-    let mut rest = b.iter();
-    for &x in a {
-        let mut t = x as i64 - rest.next().copied().unwrap_or(0) as i64 - borrow;
-        borrow = 0;
-        if t < 0 {
-            t += BASE as i64;
-            borrow = 1;
+    pub(super) fn mag_to_u128(m: &[u32]) -> Option<u128> {
+        if m.len() > 4 {
+            return None;
         }
-        out.push(t as u32);
+        Some(m.iter().rev().fold(0u128, |acc, &l| acc * BASE as u128 + l as u128))
     }
-    trim(out)
-}
 
-fn mag_mul_small(a: &[u32], d: u32) -> Mag {
-    let mut out = Vec::with_capacity(a.len() + 1);
-    let mut carry = 0u64;
-    for &x in a {
-        let t = x as u64 * d as u64 + carry;
-        out.push((t % BASE) as u32);
-        carry = t / BASE;
+    pub(super) fn mag_cmp(a: &[u32], b: &[u32]) -> Ordering {
+        a.len().cmp(&b.len()).then_with(|| a.iter().rev().cmp(b.iter().rev()))
     }
-    if carry > 0 {
-        out.push(carry as u32);
-    }
-    trim(out)
-}
 
-fn mag_mul(a: &[u32], b: &[u32]) -> Mag {
-    let mut out = vec![0u64; a.len() + b.len()];
-    for (i, &x) in a.iter().enumerate() {
+    pub(super) fn mag_add(a: &[u32], b: &[u32]) -> Mag {
+        let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+        let mut out = Vec::with_capacity(long.len() + 1);
         let mut carry = 0u64;
-        for (slot, &y) in out.iter_mut().skip(i).zip(b) {
-            let t = *slot + x as u64 * y as u64 + carry;
-            *slot = t % BASE;
+        let mut rest = short.iter();
+        for &x in long {
+            let t = x as u64 + rest.next().copied().unwrap_or(0) as u64 + carry;
+            out.push((t % BASE) as u32);
             carry = t / BASE;
         }
-        for slot in out.iter_mut().skip(i + b.len()) {
-            if carry == 0 {
-                break;
+        if carry > 0 {
+            out.push(carry as u32);
+        }
+        out
+    }
+
+    /// `a - b`, for `a >= b`.
+    pub(super) fn mag_sub(a: &[u32], b: &[u32]) -> Mag {
+        let mut out = Vec::with_capacity(a.len());
+        let mut borrow = 0i64;
+        let mut rest = b.iter();
+        for &x in a {
+            let mut t = x as i64 - rest.next().copied().unwrap_or(0) as i64 - borrow;
+            borrow = 0;
+            if t < 0 {
+                t += BASE as i64;
+                borrow = 1;
             }
-            let t = *slot + carry;
-            *slot = t % BASE;
+            out.push(t as u32);
+        }
+        trim(out)
+    }
+
+    pub(super) fn mag_mul_small(a: &[u32], d: u32) -> Mag {
+        let mut out = Vec::with_capacity(a.len() + 1);
+        let mut carry = 0u64;
+        for &x in a {
+            let t = x as u64 * d as u64 + carry;
+            out.push((t % BASE) as u32);
             carry = t / BASE;
         }
+        if carry > 0 {
+            out.push(carry as u32);
+        }
+        trim(out)
     }
-    trim(out.into_iter().map(|l| l as u32).collect())
-}
 
-fn mag_divrem_small(a: &[u32], d: u32) -> (Mag, u32) {
-    let mut out = vec![0u32; a.len()];
-    let mut rem = 0u64;
-    for (slot, &x) in out.iter_mut().zip(a).rev() {
-        let t = rem * BASE + x as u64;
-        *slot = (t / d as u64) as u32;
-        rem = t % d as u64;
-    }
-    (trim(out), rem as u32)
-}
-
-/// Quotient and remainder, for a divisor that is not zero. Schoolbook: one quotient limb at a
-/// time, found by bisection, which is slow and cannot go wrong.
-fn mag_divrem(a: &[u32], b: &[u32]) -> (Mag, Mag) {
-    if mag_cmp(a, b) == Ordering::Less {
-        return (vec![0], a.to_vec());
-    }
-    if let [d] = *b {
-        let (q, r) = mag_divrem_small(a, d);
-        return (q, vec![r]);
-    }
-    let mut quotient = vec![0u32; a.len()];
-    let mut rem: Mag = vec![0];
-    for (slot, &limb) in quotient.iter_mut().zip(a).rev() {
-        rem.insert(0, limb);
-        rem = trim(rem);
-        let (mut lo, mut hi) = (0u32, (BASE - 1) as u32);
-        while lo < hi {
-            let mid = lo + (hi - lo).div_ceil(2);
-            if mag_cmp(&mag_mul_small(b, mid), &rem) == Ordering::Greater {
-                hi = mid - 1;
-            } else {
-                lo = mid;
+    pub(super) fn mag_mul(a: &[u32], b: &[u32]) -> Mag {
+        let mut out = vec![0u64; a.len() + b.len()];
+        for (i, &x) in a.iter().enumerate() {
+            let mut carry = 0u64;
+            for (slot, &y) in out.iter_mut().skip(i).zip(b) {
+                let t = *slot + x as u64 * y as u64 + carry;
+                *slot = t % BASE;
+                carry = t / BASE;
+            }
+            for slot in out.iter_mut().skip(i + b.len()) {
+                if carry == 0 {
+                    break;
+                }
+                let t = *slot + carry;
+                *slot = t % BASE;
+                carry = t / BASE;
             }
         }
-        if lo > 0 {
-            rem = mag_sub(&rem, &mag_mul_small(b, lo));
-        }
-        *slot = lo;
+        trim(out.into_iter().map(|l| l as u32).collect())
     }
-    (trim(quotient), rem)
+
+    pub(super) fn mag_divrem_small(a: &[u32], d: u32) -> (Mag, u32) {
+        let mut out = vec![0u32; a.len()];
+        let mut rem = 0u64;
+        for (slot, &x) in out.iter_mut().zip(a).rev() {
+            let t = rem * BASE + x as u64;
+            *slot = (t / d as u64) as u32;
+            rem = t % d as u64;
+        }
+        (trim(out), rem as u32)
+    }
+
+    /// Quotient and remainder, for a divisor that is not zero. Schoolbook: one quotient limb at a
+    /// time, found by bisection, which is slow and cannot go wrong.
+    pub(super) fn mag_divrem(a: &[u32], b: &[u32]) -> (Mag, Mag) {
+        if mag_cmp(a, b) == Ordering::Less {
+            return (vec![0], a.to_vec());
+        }
+        if let [d] = *b {
+            let (q, r) = mag_divrem_small(a, d);
+            return (q, vec![r]);
+        }
+        let mut quotient = vec![0u32; a.len()];
+        let mut rem: Mag = vec![0];
+        for (slot, &limb) in quotient.iter_mut().zip(a).rev() {
+            rem.insert(0, limb);
+            rem = trim(rem);
+            let (mut lo, mut hi) = (0u32, (BASE - 1) as u32);
+            while lo < hi {
+                let mid = lo + (hi - lo).div_ceil(2);
+                if mag_cmp(&mag_mul_small(b, mid), &rem) == Ordering::Greater {
+                    hi = mid - 1;
+                } else {
+                    lo = mid;
+                }
+            }
+            if lo > 0 {
+                rem = mag_sub(&rem, &mag_mul_small(b, lo));
+            }
+            *slot = lo;
+        }
+        (trim(quotient), rem)
+    }
+
+    pub(super) fn mag_pow10(n: u32) -> Option<Mag> {
+        let zero_limbs = n as usize / BASE_DIGITS;
+        if zero_limbs >= MAX_LIMBS {
+            return None;
+        }
+        let mut m = vec![0u32; zero_limbs];
+        m.push(10u32.pow(n % BASE_DIGITS as u32));
+        Some(m)
+    }
 }
 
-fn mag_pow10(n: u32) -> Option<Mag> {
-    let zero_limbs = n as usize / BASE_DIGITS;
-    if zero_limbs >= MAX_LIMBS {
-        return None;
-    }
-    let mut m = vec![0u32; zero_limbs];
-    m.push(10u32.pow(n % BASE_DIGITS as u32));
-    Some(m)
-}
+use limbs::{
+    Mag, mag_add, mag_cmp, mag_divrem, mag_from_u128, mag_is_zero, mag_mul, mag_pow10, mag_sub,
+    mag_to_u128, trim,
+};
 
 /// An integer of any size. Small values stay in a machine word.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -217,8 +231,8 @@ impl Int {
         if mag.len() > MAX_LIMBS {
             return None;
         }
-        if let Some(n) = mag_to_u128(&mag) {
-            let signed = if negative { -(n as i128) } else { n as i128 };
+        if let Some(n) = mag_to_u128(&mag).and_then(|n| i128::try_from(n).ok()) {
+            let signed = if negative { n.saturating_neg() } else { n };
             if let Ok(small) = i64::try_from(signed) {
                 return Some(Int(Repr::Small(small)));
             }
@@ -251,7 +265,12 @@ impl Int {
         }
         let mag = digits
             .rchunks(BASE_DIGITS)
-            .map(|chunk| chunk.iter().fold(0u32, |acc, d| acc * 10 + (d - b'0') as u32))
+            .map(|chunk| {
+                // At most nine digits, so the limb stays below `BASE`.
+                chunk.iter().fold(0u32, |limb, digit| {
+                    limb.saturating_mul(10).saturating_add(u32::from(digit.saturating_sub(b'0')))
+                })
+            })
             .collect();
         Int::from_parts(negative, mag)
     }
@@ -307,14 +326,14 @@ impl Int {
             Repr::Small(_) => 8,
             Repr::Big(b) => {
                 let bits = b.mag.len() as f64 * (BASE as f64).log2();
-                ((bits / 64.0).ceil() as usize).max(2) * 8
+                ((bits / 64.0).ceil() as usize).max(2).saturating_mul(8)
             }
         }
     }
 
     pub fn neg(&self) -> Int {
         match &self.0 {
-            Repr::Small(n) => Int::from_i128(-(*n as i128)),
+            Repr::Small(n) => Int::from_i128(i128::from(*n).saturating_neg()),
             Repr::Big(b) => {
                 Int::from_parts(!b.negative, b.mag.clone()).unwrap_or_else(|| self.clone())
             }
@@ -327,7 +346,7 @@ impl Int {
 
     pub fn add(&self, rhs: &Int) -> Result<Int, MathError> {
         if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &rhs.0) {
-            return Ok(Int::from_i128(*a as i128 + *b as i128));
+            return Ok(Int::from_i128(i128::from(*a).saturating_add(i128::from(*b))));
         }
         let (an, am) = self.parts();
         let (bn, bm) = rhs.parts();
@@ -347,11 +366,11 @@ impl Int {
 
     pub fn mul(&self, rhs: &Int) -> Result<Int, MathError> {
         if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &rhs.0) {
-            return Ok(Int::from_i128(*a as i128 * *b as i128));
+            return Ok(Int::from_i128(i128::from(*a).saturating_mul(i128::from(*b))));
         }
         let (an, am) = self.parts();
         let (bn, bm) = rhs.parts();
-        if am.len() + bm.len() > MAX_LIMBS + 1 {
+        if am.len().saturating_add(bm.len()) > MAX_LIMBS.saturating_add(1) {
             return Err(MathError::TooLarge);
         }
         Int::from_parts(an != bn, mag_mul(&am, &bm)).ok_or(MathError::TooLarge)
@@ -365,9 +384,9 @@ impl Int {
         }
         if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &rhs.0) {
             let (a, b) = (*a as i128, *b as i128);
-            return Ok((Int::from_i128(a.div_euclid(b) - correction(a, b)), {
+            return Ok((Int::from_i128(a.div_euclid(b).saturating_sub(correction(a, b))), {
                 let r = a.rem_euclid(b);
-                Int::from_i128(if r != 0 && b < 0 { r + b } else { r })
+                Int::from_i128(if r != 0 && b < 0 { r.saturating_add(b) } else { r })
             }));
         }
         let (an, am) = self.parts();
@@ -394,11 +413,12 @@ impl Int {
 
     fn digits(&self) -> u32 {
         match &self.0 {
-            Repr::Small(n) => n.unsigned_abs().checked_ilog10().map_or(1, |d| d + 1),
+            Repr::Small(n) => n.unsigned_abs().checked_ilog10().map_or(1, |d| d.saturating_add(1)),
             Repr::Big(b) => {
                 let top = b.mag.last().copied().unwrap_or(0);
-                let top_digits = top.checked_ilog10().map_or(1, |d| d + 1);
-                (b.mag.len().saturating_sub(1) * BASE_DIGITS) as u32 + top_digits
+                let top_digits = top.checked_ilog10().map_or(1, |d| d.saturating_add(1));
+                let below = b.mag.len().saturating_sub(1).saturating_mul(BASE_DIGITS);
+                u32::try_from(below).unwrap_or(u32::MAX).saturating_add(top_digits)
             }
         }
     }
@@ -522,7 +542,7 @@ impl Decimal {
         let exponent: i32 = exponent.parse().ok()?;
         let fraction_digits = mantissa.split_once('.').map_or(0, |(_, frac)| frac.len()) as i32;
         let mantissa = Int::parse(&mantissa.replace('.', ""))?;
-        let scale = fraction_digits - exponent;
+        let scale = fraction_digits.saturating_sub(exponent);
         if scale >= 0 {
             Some(Decimal { mantissa, scale: scale as u32 })
         } else {
@@ -572,7 +592,7 @@ impl Decimal {
             return Err(MathError::DividedByZero);
         }
         let (a, b, _) = self.aligned(rhs)?;
-        let extra = DIVISION_DIGITS + b.digits().saturating_sub(a.digits());
+        let extra = DIVISION_DIGITS.saturating_add(b.digits().saturating_sub(a.digits()));
         let numerator = a.mul(&Int::pow10(extra)?)?;
         // Truncated toward zero, like the reference's quotient.
         let negative = numerator.is_negative() != b.is_negative();
@@ -590,7 +610,7 @@ impl Decimal {
         Ok(Decimal { mantissa: remainder, scale })
     }
 
-    pub fn cmp(&self, rhs: &Decimal) -> Ordering {
+    pub fn compare(&self, rhs: &Decimal) -> Ordering {
         match self.aligned(rhs) {
             Ok((a, b, _)) => a.cmp(&b),
             // Only a number too long to align gets here, and its sign and length decide.
@@ -734,7 +754,7 @@ impl Number {
             return Some(a.cmp(b));
         }
         match (self.decimal(), rhs.decimal()) {
-            (Some(a), Some(b)) => Some(a.cmp(&b)),
+            (Some(a), Some(b)) => Some(a.compare(&b)),
             _ => self.to_f64().partial_cmp(&rhs.to_f64()),
         }
     }

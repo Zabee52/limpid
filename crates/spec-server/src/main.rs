@@ -150,8 +150,11 @@ impl Server {
         Ok(match compiled.template.render(&globals, options) {
             Ok(rendered) => {
                 let mut result = wire::output(&rendered.output, rendered.encoding);
-                result["errors"] = rendered.errors.iter().map(wire::error).collect();
-                result
+                result.insert(
+                    "errors".to_string(),
+                    rendered.errors.iter().map(wire::error).collect(),
+                );
+                Json::Object(result)
             }
             Err(error) => json!({ "output": null, "error": wire::error(&error) }),
         })
@@ -289,7 +292,8 @@ fn answer(server: &mut Server, line: &[u8]) -> Option<Json> {
 }
 
 fn is_quit(line: &[u8]) -> bool {
-    serde_json::from_slice::<Json>(line).is_ok_and(|request| request["method"] == "quit")
+    serde_json::from_slice::<Json>(line)
+        .is_ok_and(|request| request.get("method").and_then(Json::as_str) == Some("quit"))
 }
 
 fn main() -> io::Result<()> {

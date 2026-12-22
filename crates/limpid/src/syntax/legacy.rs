@@ -182,10 +182,10 @@ pub fn named_cycle(text: &str) -> Option<(&str, &str)> {
             .then(|| slice(text, skip_spaces(text, colon.saturating_add(1)), text.len()))
     };
     // A quoted string first, as the pattern's first branch has it.
-    if let Some(end) = quoted_string(text, 0) {
-        if let Some(values) = after(end) {
-            return Some((slice(text, 0, end), values));
-        }
+    if let Some(end) = quoted_string(text, 0)
+        && let Some(values) = after(end)
+    {
+        return Some((slice(text, 0, end), values));
     }
     // Then the longest run that a colon follows. The run may itself hold colons, and the
     // pattern gives them back one step at a time.
@@ -237,11 +237,11 @@ pub fn partial_markup(text: &str, quoted_only: bool) -> Option<PartialMarkup<'_>
         if let Some(keyword) = keyword {
             let after_keyword = keyword_start.saturating_add(keyword.len());
             let value_start = skip_spaces(text, after_keyword);
-            if value_start > after_keyword {
-                if let Some(value_end) = fragment_run(text, value_start) {
-                    with = Some((keyword, slice(text, value_start, value_end)));
-                    at = value_end;
-                }
+            if value_start > after_keyword
+                && let Some(value_end) = fragment_run(text, value_start)
+            {
+                with = Some((keyword, slice(text, value_start, value_end)));
+                at = value_end;
             }
         }
     }

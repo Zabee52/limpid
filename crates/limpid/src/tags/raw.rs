@@ -21,12 +21,12 @@ fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
     let end_name = parser.end_name();
     let mut body = String::new();
     while let Some(token) = parser.next_token() {
-        if let Some((before, name)) = closing_tag(&token) {
-            if name == end_name {
-                parser.trim_next_text(trims_after(&token));
-                body.push_str(before);
-                return Ok(Box::new(Raw { body }));
-            }
+        if let Some((before, name)) = closing_tag(&token)
+            && name == end_name
+        {
+            parser.trim_next_text(trims_after(&token));
+            body.push_str(before);
+            return Ok(Box::new(Raw { body }));
         }
         body.push_str(&token);
     }

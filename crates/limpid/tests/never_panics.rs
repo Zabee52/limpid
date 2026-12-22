@@ -10,7 +10,9 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     clippy::indexing_slicing,
+    clippy::string_slice,
     clippy::arithmetic_side_effects
 )]
 
@@ -202,7 +204,10 @@ fn mutate(random: &mut Random, source: &str) -> String {
             0 => text.replace_range(from..to, ""),
             1 => text.insert_str(from, random.pick(ALPHABET)),
             2 => text.replace_range(from..to, random.pick(ALPHABET)),
-            3 => text.insert_str(to, &text[from..to].to_string()),
+            3 => {
+                let repeated = text[from..to].to_string();
+                text.insert_str(to, &repeated);
+            }
             4 => text.truncate(from),
             _ => {
                 let other = random.pick(CORPUS);

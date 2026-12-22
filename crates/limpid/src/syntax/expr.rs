@@ -199,10 +199,11 @@ fn parse_number(markup: &str) -> Option<Value> {
             Int::parse(markup).map_or_else(|| Value::Float(string_to_f64(bytes)), Value::Int),
         );
     }
-    if let Some((whole, fraction)) = digits.split_once('.') {
-        if all_digits(whole) && all_digits(fraction) {
-            return Some(Value::Float(string_to_f64(bytes)));
-        }
+    if let Some((whole, fraction)) = digits.split_once('.')
+        && all_digits(whole)
+        && all_digits(fraction)
+    {
+        return Some(Value::Float(string_to_f64(bytes)));
     }
     let (first, rest) = bytes.split_first()?;
     let starts_as_number = match first {

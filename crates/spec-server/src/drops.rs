@@ -28,7 +28,7 @@ pub fn build(class: &str, ivars: &Hash, base: Option<Value>) -> Value {
             Value::object(Wrapper::printing_value(class, ivar("value")).equal_to_its_value())
         }
         "StandardNumberDrop" => {
-            Value::object(Wrapper::printing_value(class, ivar("value")).as_number())
+            Value::object(Wrapper::printing_value(class, ivar("value")).with_to_number())
         }
         "StringDrop" | "StandardStringDrop" => {
             Value::object(Wrapper::printing_value(class, ivar("value")).ordered())
@@ -137,7 +137,7 @@ impl Wrapper {
         Wrapper { ordered: true, ..self }
     }
 
-    fn as_number(self) -> Wrapper {
+    fn with_to_number(self) -> Wrapper {
         Wrapper { number: true, ..self }
     }
 }
