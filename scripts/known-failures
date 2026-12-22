@@ -4,6 +4,8 @@
   scripts/known-failures            print the score and what changed against the list
   scripts/known-failures --prune    also drop the names that now pass
   scripts/known-failures --init     write the list from scratch (only for a new baseline)
+  scripts/known-failures --resolve  during a merge that conflicts in the list: keep the names
+                                    both sides still list, without running the specs
 
 The list may only shrink. A spec that fails without being listed is a regression, and this exits 1.
 """
@@ -17,8 +19,32 @@ LIST = ROOT / "spec" / "known_failures.txt"
 HEADER = "# Specs limpid does not pass yet. Remove a name in the change that makes it pass; never add one.\n"
 
 
+def names(text):
+    return {line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")}
+
+
+def resolve():
+    """Two branches that each fixed specs both shortened the list. What is left to fix after the
+    merge is what neither fixed. Keeping a name only one side dropped would hide that side's fix
+    if the merge broke it, since a listed spec may fail."""
+    sides = []
+    for stage in ("2", "3"):
+        show = subprocess.run(["git", "-C", ROOT, "show", f":{stage}:spec/known_failures.txt"],
+                              capture_output=True, text=True)
+        if show.returncode != 0:
+            sys.exit("spec/known_failures.txt is not in conflict, so there is nothing to resolve")
+        sides.append(names(show.stdout))
+    ours, theirs = sides
+    LIST.write_text(HEADER + "".join(f"{name}\n" for name in sorted(ours & theirs)))
+    print(f"ours lists {len(ours)}, theirs {len(theirs)}, kept the {len(ours & theirs)} both list")
+    print("next: git add spec/known_failures.txt, then scripts/gate before committing the merge")
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "--resolve":
+        resolve()
+        return
     run = subprocess.run([ROOT / "scripts" / "spec", "--json"], capture_output=True, text=True)
     try:
         report = json.loads(run.stdout)
@@ -36,7 +62,7 @@ def main():
         print(f"wrote {len(failing)} names")
         return
 
-    known = {line.strip() for line in LIST.read_text().splitlines() if line.strip() and not line.startswith("#")}
+    known = names(LIST.read_text())
     regressed = sorted(failing - known)
     fixed = sorted(known - failing)
     print(f"known failures {len(known)}, now passing {len(fixed)}, regressions {len(regressed)}")
