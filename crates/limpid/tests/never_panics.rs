@@ -1,0 +1,410 @@
+//! Whatever the template, parsing and rendering return: a result or an error, never a panic,
+//! a stack overflow or a hang.
+//!
+//! The templates are random soup over Liquid's alphabet, mutations of a corpus that uses every
+//! standard tag, well-formed templates over random operands, and shapes built to nest or repeat
+//! without end. The generator is seeded, so a
+//! failure names a template that fails again.
+
+// Tests assert with unwrap and index what they just built.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use limpid::{
+    Context, Encoding, Environment, Error, Limits, Object, ParseMode, ParseOptions, RenderMode, RenderOptions,
+    Str, Value,
+};
+
+/// Templates that use every standard tag and the edges of the value model.
+const CORPUS: &[&str] = &[
+    "Hello {{ name | upcase }}!",
+    "{% assign x = items | first %}{{ x }}{% echo x | plus: 1 %}",
+    "{% if a == b and c or d contains 'x' %}1{% elsif a > 1 %}2{% else %}3{% endif %}",
+    "{% unless a %}no{% else %}yes{% endunless %}",
+    "{% case x %}{% when 1, 2 or 3 %}low{% when 'a' %}a{% else %}other{% endcase %}",
+    "{% for i in (1..5) reversed limit: 3 offset: 1 %}{{ forloop.index }}{{ i }}{% else %}none{% endfor %}",
+    "{% for item in items %}{% if forloop.first %}{% continue %}{% endif %}{{ item }}{% break %}{% endfor %}",
+    "{% for a in items %}{% for b in items %}{{ forloop.parentloop.index }}{% endfor %}{% endfor %}",
+    "{% raw %}{{ not }} {% parsed %}{% endraw %}",
+    "{% comment %} {% if %} {% endcomment %}{% # inline %}",
+    "{% liquid\n assign y = 2\n if y > 1\n echo y\n endif\n for i in (1..2)\n echo i\n endfor %}",
+    "{% increment n %}{% increment n %}{% decrement n %}{{ n }}",
+    "{% capture c %}a{{ 1 | plus: 2 }}b{% endcapture %}{{ c | size }}",
+    "{% include 'a' %}{% include 'card' with product as p %}{% include 'card' for items %}",
+    "{% render 'card', title: name %}{% render 'card' with product %}{% render 'loop' for items as item %}",
+    "{{- name -}} {%- if true -%} x {%- endif -%}",
+    "{{ product.title }}{{ product['price'] }}{{ items[0] }}{{ items[-1] }}{{ items.size }}{{ hash.first }}",
+    "{{ self.name }}{{ self['name'] }}{{ nil }}{{ true }}{{ 1.5 }}{{ -3 }}{{ 'a' }}{{ \"b\" }}{{ (1..3) }}",
+    "{{ 1 | divided_by: 0 }}{{ big | times: big }}{{ nan | plus: 1 }}{{ name | append: bytes }}",
+    "{{ name | default: 'x', allow_false: true }}{{ items | join: ', ' }}{{ name | escape }}{{ x | nope: 1 }}",
+    "{% cycle 'a', 'b' %}{% tablerow i in items cols: 2 %}{{ i }}{% endtablerow %}{% ifchanged %}x{% endifchanged %}",
+    "{% doc %}text{% enddoc %}{% render 'self' %}{% include 'self' %}",
+];
+
+/// Pieces a random template is made of.
+const ALPHABET: &[&str] = &[
+    "{{", "}}", "{%", "%}", "{%-", "-%}", "{{-", "-}}", "{", "}", "%", "-", " ", "\n", "\t", "|", ":", ",", ".",
+    "[", "]", "(", ")", "..", "=", "==", "!=", "<>", "<", ">", "<=", ">=", "'", "\"", "#", "\\", "\0", "é", "日本",
+    "\u{2028}", "a", "name", "items", "product", "self", "forloop", "nil", "true", "false", "empty", "blank",
+    "0", "1", "-1", "1.5", "99999999999999999999", "1e5", "and", "or", "contains", "not", "if", "elsif", "else",
+    "endif", "unless", "endunless", "case", "when", "endcase", "for", "in", "endfor", "break", "continue",
+    "reversed", "limit", "offset", "assign", "echo", "capture", "endcapture", "increment", "decrement", "raw",
+    "endraw", "comment", "endcomment", "liquid", "include", "render", "with", "as", "cycle", "tablerow",
+    "endtablerow", "upcase", "plus", "size", "first", "default", "join", "append", "divided_by", "'card'", "'a'",
+];
+
+/// A small seeded generator: xorshift64*.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound.max(1) as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+fn soup(random: &mut Random) -> String {
+    (0..random.below(40)).map(|_| random.pick(ALPHABET)).collect()
+}
+
+/// A position in `text` that is a character boundary.
+fn boundary(random: &mut Random, text: &str) -> usize {
+    let mut at = random.below(text.len() + 1);
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+fn mutate(random: &mut Random, source: &str) -> String {
+    let mut text = source.to_string();
+    for _ in 0..=random.below(4) {
+        let (a, b) = (boundary(random, &text), boundary(random, &text));
+        let (from, to) = (a.min(b), a.max(b));
+        match random.below(6) {
+            0 => text.replace_range(from..to, ""),
+            1 => text.insert_str(from, random.pick(ALPHABET)),
+            2 => text.replace_range(from..to, random.pick(ALPHABET)),
+            3 => text.insert_str(to, &text[from..to].to_string()),
+            4 => text.truncate(from),
+            _ => {
+                let other = random.pick(CORPUS);
+                let cut = boundary(random, other);
+                text.insert_str(from, &other[cut..]);
+            }
+        }
+    }
+    text
+}
+
+const OPERANDS: &[&str] = &[
+    "name", "items", "product", "product.title", "product['price']", "a", "a.b.c", "a.broken", "a.missing.x",
+    "items[0]", "items[-1]", "items[x]", "items.size", "hash", "hash.first", "nested", "big", "nan", "inf",
+    "bytes", "broken_text", "c", "d", "x", "undefined", "self", "self['name']", "forloop", "forloop.index",
+    "forloop.parentloop.last", "(1..3)", "(x..items.size)", "(1..big)", "'x'", "\"\"", "1", "-7", "2.5", "nil",
+    "true", "false", "empty", "blank",
+];
+
+const FILTERS: &[&str] = &[
+    "upcase", "downcase", "size", "first", "last", "escape", "join", "join: ', '", "append: name",
+    "append: bytes", "plus: 1", "minus: big", "times: 2.5", "times: big", "divided_by: 0", "divided_by: 0.0",
+    "divided_by: x", "default: 'none'", "default: d, allow_false: true", "nope", "nope: 1, k: 2", "plus",
+    "upcase: 1",
+];
+
+const COMPARISONS: &[&str] = &["==", "!=", "<>", "<", ">", "<=", ">=", "contains"];
+
+fn operand(random: &mut Random) -> String {
+    let mut text = random.pick(OPERANDS).to_string();
+    for _ in 0..random.below(3) {
+        text = format!("{text} | {}", random.pick(FILTERS));
+    }
+    text
+}
+
+fn condition(random: &mut Random) -> String {
+    let mut text = random.pick(OPERANDS).to_string();
+    for _ in 0..random.below(3) {
+        match random.below(3) {
+            0 => text = format!("{text} {} {}", random.pick(COMPARISONS), random.pick(OPERANDS)),
+            1 => text = format!("{text} and {}", random.pick(OPERANDS)),
+            _ => text = format!("{text} or {}", random.pick(OPERANDS)),
+        }
+    }
+    text
+}
+
+/// A well-formed template, built from every standard tag over random operands.
+fn sketch(random: &mut Random, depth: usize) -> String {
+    let mut text = String::new();
+    for _ in 0..=random.below(3) {
+        let inner = |random: &mut Random| if depth < 4 { sketch(random, depth + 1) } else { "x".to_string() };
+        let (open, close) = if random.below(5) == 0 { ("{%-", "-%}") } else { ("{%", "%}") };
+        let piece = match random.below(17) {
+            0 => " text\n ".to_string(),
+            1 | 2 => format!("{{{{ {} }}}}", operand(random)),
+            3 => format!(
+                "{open} if {} {close}{}{open} elsif {} {close}{}{open} else {close}{}{open} endif {close}",
+                condition(random),
+                inner(random),
+                condition(random),
+                inner(random),
+                inner(random)
+            ),
+            4 => format!("{open} unless {} {close}{}{open} endunless {close}", condition(random), inner(random)),
+            5 => format!(
+                "{open} case {} {close}{open} when {}, {} {close}{}{open} else {close}{}{open} endcase {close}",
+                random.pick(OPERANDS),
+                random.pick(OPERANDS),
+                random.pick(OPERANDS),
+                inner(random),
+                inner(random)
+            ),
+            6 => format!(
+                "{open} for item in {} {} {close}{}{{{{ item }}}}{open} else {close}none{open} endfor {close}",
+                random.pick(OPERANDS),
+                random.pick(&["", "reversed", "limit: 2", "offset: continue", "limit: x offset: 1", "limit: name"]),
+                inner(random)
+            ),
+            7 => format!("{open} assign {} = {} {close}", random.pick(&["x", "name", "items", "v"]), operand(random)),
+            8 => format!("{open} capture v {close}{}{open} endcapture {close}{{{{ v }}}}", inner(random)),
+            9 => format!("{open} {} n {close}", random.pick(&["increment", "decrement"])),
+            10 => format!("{open} echo {} {close}", operand(random)),
+            11 => format!(
+                "{open} {} {close}",
+                random.pick(&[
+                    "include 'card'",
+                    "include 'card' with product",
+                    "include 'card' for items",
+                    "include name",
+                    "include 'loop', item: x",
+                    "include 'bad'",
+                    "include 'none'",
+                    "render 'card'",
+                    "render 'card', title: name, p: product",
+                    "render 'card' with product as p",
+                    "render 'loop' for items as item",
+                    "render 'bad'",
+                    "render 'none'",
+                ])
+            ),
+            12 => format!("{open} raw {close}{{{{ {} {open} endraw {close}", random.pick(OPERANDS)),
+            13 => format!("{open} comment {close}{}{open} endcomment {close}{open} # note {close}", inner(random)),
+            14 => format!(
+                "{open} liquid\n assign v = {}\n if {}\n echo v\n endif\n for i in {}\n echo i\n break\n endfor {close}",
+                operand(random),
+                condition(random),
+                random.pick(OPERANDS)
+            ),
+            15 => format!("{open} {} {close}", random.pick(&["break", "continue"])),
+            _ => format!("{{{{- {} -}}}}", operand(random)),
+        };
+        text.push_str(&piece);
+    }
+    text
+}
+
+/// Shapes that nest or repeat far beyond what a recursive walk could take on its stack.
+fn stress() -> Vec<String> {
+    let deep = 20_000;
+    vec![
+        "{% if true %}".repeat(deep),
+        format!("{}x{}", "{% if true %}".repeat(deep), "{% endif %}".repeat(deep)),
+        format!("{}x{}", "{% for i in (1..2) %}".repeat(150), "{% endfor %}".repeat(150)),
+        format!("{{{{ a{} }}}}", "[a".repeat(deep)),
+        format!("{{{{ a{}{} }}}}", "[a".repeat(deep), "]".repeat(deep)),
+        format!("{{{{ {}1{} }}}}", "(".repeat(deep), ")".repeat(deep)),
+        format!("{{{{ {}1..2{} }}}}", "(1..".repeat(deep), ")".repeat(deep)),
+        format!("{{{{ a{} }}}}", ".b".repeat(deep)),
+        format!("{{{{ a{} }}}}", " | upcase".repeat(deep)),
+        format!("{{% if a{} %}}x{{% endif %}}", " and a".repeat(deep)),
+        format!("{{% if a{} %}}x{{% endif %}}", " or a == 1".repeat(deep)),
+        format!("{{% liquid {}%}}", "liquid ".repeat(deep)),
+        format!("{{% liquid\n{}%}}", "if true\n".repeat(deep)),
+        format!("{{% case 1 %}}{}{{% endcase %}}", "{% when 1 %}a".repeat(deep)),
+        format!("{{% if a %}}{}{{% endif %}}", "{% elsif a %}a".repeat(deep)),
+        "{% raw %}".repeat(deep),
+        "{% comment %}".repeat(deep),
+        "{{".repeat(deep),
+        "{%".repeat(deep),
+        "{% assign a = a | append: a %}".repeat(64),
+        "{% capture a %}{{ a }}{{ a }}x{% endcapture %}".repeat(64),
+        "{% for i in (1..1000000000) %}{% for j in (1..1000000000) %}x{% endfor %}{% endfor %}".to_string(),
+        "{{ (1..1000000000000000000000) | join: ',' }}{{ (1..100000000) | first }}".to_string(),
+        "{% include 'deep' %}{% render 'deep' %}{% include 'self' %}{% render 'self' %}".to_string(),
+        "{% assign nested = items %}".to_string() + &"{% assign nested = nested | default: nested %}".repeat(500),
+    ]
+}
+
+/// A host object whose every key holds another one, so a lookup can go on forever.
+#[derive(Debug)]
+struct Bottomless;
+
+impl Object for Bottomless {
+    fn get(&self, key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        match key.as_str().and_then(Str::as_str) {
+            Some("broken") => Err(Error::internal("the host object failed")),
+            Some("missing") => Ok(None),
+            _ => Ok(Some(Value::object(Bottomless))),
+        }
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("bottomless"))
+    }
+}
+
+fn globals() -> Value {
+    let product = Value::hash([("title", Value::str("Teapot")), ("price", Value::from(1250))]);
+    let mut nested = Value::array([Value::from(1)]);
+    for _ in 0..1000 {
+        nested = Value::array([nested]);
+    }
+    Value::hash([
+        ("name", Value::str("wörld")),
+        ("a", Value::object(Bottomless)),
+        ("b", Value::from(2)),
+        ("c", Value::Nil),
+        ("d", Value::str("xyz")),
+        ("x", Value::from(1)),
+        ("items", Value::array([Value::from(1), Value::str("two"), Value::Float(3.5), product.clone(), Value::Nil])),
+        ("product", product),
+        ("hash", Value::hash([(Value::from(1), Value::symbol("one")), (Value::Nil, Value::range(1, 3))])),
+        ("big", Value::Int(limpid::Int::parse("123456789012345678901234567890").unwrap())),
+        ("nan", Value::Float(f64::NAN)),
+        ("inf", Value::Float(f64::NEG_INFINITY)),
+        ("bytes", Value::Str(Str::from_bytes(vec![0xff, 0xfe, b'a'], Encoding::Binary))),
+        ("broken_text", Value::Str(Str::from_bytes(vec![b'a', 0xc3], Encoding::Utf8))),
+        ("nested", nested),
+    ])
+}
+
+fn partials() -> HashMap<String, String> {
+    HashMap::from(
+        [
+            ("a", "{{ name }}{% include 'card' %}"),
+            ("card", "[{{ title }}{{ p.title }}{{ card }}{% increment n %}]"),
+            ("loop", "{{ item }}{{ forloop.index }}{% break %}"),
+            ("self", "{% include 'self' %}"),
+            ("deep", "{% render 'deep' %}"),
+            ("bad", "{% if %}"),
+        ]
+        .map(|(name, source)| (name.to_string(), source.to_string())),
+    )
+}
+
+/// Parses and renders one template every way a host can ask for.
+fn exercise(env: &Environment, source: &str, globals: &Value, partials: &Arc<HashMap<String, String>>) {
+    for mode in [ParseMode::Strict2, ParseMode::Strict] {
+        let options = ParseOptions { mode, line_numbers: mode == ParseMode::Strict2, name: None };
+        let Ok(template) = env.parse(source, &options) else { continue };
+        for (render_mode, strict) in [(RenderMode::Inline, false), (RenderMode::Raise, true)] {
+            let options = RenderOptions {
+                mode: render_mode,
+                strict_variables: strict,
+                strict_filters: strict,
+                limits: Limits {
+                    render_score: Some(20_000),
+                    render_length: Some(1 << 20),
+                    assign_score: Some(1 << 20),
+                    ..Limits::default()
+                },
+                partials: Some(partials.clone()),
+                ..RenderOptions::default()
+            };
+            if let Err(error) = template.render(globals, options) {
+                assert_ne!(error.cause(), Some("the render panicked"), "the render panicked");
+            }
+        }
+    }
+}
+
+/// Runs `cases` on a thread with a small stack and fails when one panics, overflows that
+/// stack, or takes longer than any template here could.
+fn run(cases: impl FnOnce(&mut dyn FnMut(&str)) + Send + 'static) {
+    let current = Arc::new(Mutex::new(String::new()));
+    let done = Arc::new(AtomicU64::new(0));
+    let (watched, counted) = (current.clone(), done.clone());
+    let worker = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let env = Environment::builder().build();
+            let globals = globals();
+            let partials = Arc::new(partials());
+            cases(&mut |source: &str| {
+                *watched.lock().unwrap() = source.to_string();
+                exercise(&env, source, &globals, &partials);
+                counted.fetch_add(1, Ordering::Relaxed);
+            });
+        })
+        .unwrap();
+
+    let mut last = (0, std::time::Instant::now());
+    while !worker.is_finished() {
+        std::thread::sleep(Duration::from_millis(20));
+        let count = done.load(Ordering::Relaxed);
+        if count != last.0 {
+            last = (count, std::time::Instant::now());
+        }
+        let stuck = last.1.elapsed() > Duration::from_secs(60);
+        assert!(!stuck, "a template did not return: {:?}", current.lock().unwrap());
+    }
+    if worker.join().is_err() {
+        panic!("a template panicked: {:?}", current.lock().unwrap());
+    }
+}
+
+#[test]
+fn the_corpus_renders() {
+    run(|exercise| CORPUS.iter().for_each(|source| exercise(source)));
+}
+
+#[test]
+fn random_templates_return() {
+    run(|exercise| {
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..3000 {
+            exercise(&soup(&mut random));
+        }
+    });
+}
+
+#[test]
+fn mutated_templates_return() {
+    run(|exercise| {
+        let mut random = Random(0x0123_4567_89ab_cdef);
+        for round in 0..3000 {
+            let seed = CORPUS[round % CORPUS.len()];
+            exercise(&mutate(&mut random, seed));
+        }
+    });
+}
+
+#[test]
+fn well_formed_templates_return() {
+    run(|exercise| {
+        let mut random = Random(0xfeed_face_cafe_beef);
+        for _ in 0..3000 {
+            exercise(&sketch(&mut random, 0));
+        }
+    });
+}
+
+#[test]
+fn endless_nesting_and_repetition_return() {
+    run(|exercise| stress().iter().for_each(|source| exercise(source)));
+}
