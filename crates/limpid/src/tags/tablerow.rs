@@ -138,7 +138,12 @@ impl TableRow {
             out.push_str("<td class=\"col");
             out.push_str(&tablerowloop.col().to_string());
             out.push_str("\">");
-            self.body.render(cx, out)?;
+            // The reference renders a cell aside and appends it, as `ifchanged` does. A body
+            // that fails as a whole leaves nothing of its cell, and a cell that cannot join
+            // the output fails the table.
+            let mut cell = Output::new();
+            self.body.render(cx, &mut cell)?;
+            out.write(&cell.into_str())?;
             out.push_str("</td>");
             cx.charge_write(out)?;
             if cx.pop_interrupt() == Some(Interrupt::Break) {

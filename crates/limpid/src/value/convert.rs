@@ -1,6 +1,8 @@
 //! Conversions: the two Liquid conversion points and the three conversions to a number.
 
-use super::{Decimal, Int, MathError, Number, Str, Value, is_space_byte, strip_checked, to_s};
+use super::{
+    Decimal, Int, MathError, Number, Str, Time, Value, is_space_byte, strip_checked, to_s,
+};
 use crate::error::{Error, invalid_integer, string_contains_null_byte};
 use crate::render::Context;
 
@@ -79,13 +81,14 @@ pub fn to_integer(value: &Value, cx: &mut Context) -> Result<Int, Error> {
 }
 
 /// Ruby's `to_i`, which ranges and `tablerow` use. `None` for a value Ruby gives no `to_i`,
-/// such as a boolean or an array, and for a float that is not finite.
+/// such as a boolean, an array or a date, and for a float that is not finite.
 pub fn to_i(value: &Value) -> Option<Int> {
     match value {
         Value::Nil => Some(Int::ZERO),
         Value::Int(n) => Some(n.clone()),
         Value::Float(f) => Int::from_f64(*f),
         Value::Str(s) => Some(string_to_i(s.as_bytes())),
+        Value::Object(_) => value.downcast::<Time>().map(Time::to_i),
         _ => None,
     }
 }

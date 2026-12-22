@@ -6,10 +6,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use limpid::value::Range;
+use limpid::value::{Date, Range, Time};
 use limpid::{
-    Context, Environment, Error, Int, Limits, Object, ParseMode, ParseOptions, RenderMode,
-    RenderOptions, Str, Value,
+    Context, Encoding, Environment, Error, Int, Limits, Object, ParseMode, ParseOptions,
+    RenderMode, RenderOptions, Str, Value,
 };
 
 const BOTH: [ParseMode; 2] = [ParseMode::Strict2, ParseMode::Strict];
@@ -33,6 +33,9 @@ fn globals() -> Value {
         ("h", Value::hash([("a", Value::from(1)), ("b", Value::from(2))])),
         ("endless", Value::from(Range { begin: Int::ONE, end: None, exclusive: false })),
         ("nan", Value::from(f64::NAN)),
+        ("then", Value::object(Time::utc(1_709_251_200, 0))),
+        ("day", Date::new(2024, 3, 1).unwrap().into()),
+        ("bin", Value::Str(Str::from_bytes(vec![0xff], Encoding::Binary))),
     ])
 }
 
@@ -100,6 +103,12 @@ fn attributes_are_read_with_rubys_to_i() {
         &row(&cells(&["1"])),
     );
     same("{% tablerow i in nums offset: 99999999999999999999 %}{{ i }}{% endtablerow %}", &row(""));
+    // A time is its seconds since the epoch.
+    same("{% tablerow i in nums offset: then %}{{ i }}{% endtablerow %}", &row(""));
+    same(
+        "{% tablerow i in nums cols: then limit: 2 %}{{ i }}{% endtablerow %}",
+        &row(&cells(&["1", "2"])),
+    );
     // A column count no cell reaches never ends a row.
     same(
         "{% tablerow i in nums cols: -1 limit: 2 %}{{ i }}{{ tablerowloop.col_last }}{% endtablerow %}",
@@ -112,6 +121,7 @@ fn a_value_without_to_i_is_an_invalid_integer() {
     same("{% tablerow i in nums cols: true %}{{ i }}{% endtablerow %}|", INVALID_INTEGER);
     same("{% tablerow i in nums limit: h %}{{ i }}{% endtablerow %}|", INVALID_INTEGER);
     same("{% tablerow i in nums offset: nums %}{{ i }}{% endtablerow %}|", INVALID_INTEGER);
+    same("{% tablerow i in nums limit: day %}{{ i }}{% endtablerow %}|", INVALID_INTEGER);
     same(
         "\n\n{% tablerow i in (1..3)\n cols: true %}{{ i }}{% endtablerow %}",
         "\n\nLiquid error (line 3): invalid integer",
@@ -186,6 +196,23 @@ fn the_output_limit_is_checked_as_the_table_is_written() {
     limited(none, render_length(17), MEMORY);
     limited(none, render_length(23), MEMORY);
     limited(none, render_length(24), &row(""));
+}
+
+/// The reference renders a cell aside and then appends it to the table.
+#[test]
+fn a_cell_is_rendered_aside_and_then_joins_the_table() {
+    // Text that cannot follow the binary byte fails the cell's body as a whole, so nothing of
+    // the cell is written and the table ends there.
+    same(
+        "{% tablerow i in nums limit: 2 %}{{ i }}{{ bin }}é{% endtablerow %}!",
+        "<tr class=\"row1\">\n<td class=\"col1\">Liquid error (line 1): internal!",
+    );
+    // A cell that is fine by itself and cannot join what is written fails the table too, where
+    // an output tag in it would have failed alone.
+    same(
+        "é{% tablerow i in nums limit: 2 %}{{ bin }}{% endtablerow %}!",
+        "é<tr class=\"row1\">\n<td class=\"col1\">Liquid error (line 1): internal!",
+    );
 }
 
 #[test]

@@ -175,6 +175,11 @@ impl Time {
         self.seconds.as_i64()
     }
 
+    /// Ruby's `Time#to_i`: the whole seconds since the Unix epoch, rounded down.
+    pub fn to_i(&self) -> Int {
+        self.seconds.clone()
+    }
+
     pub fn nanos(&self) -> u32 {
         self.nanos
     }
