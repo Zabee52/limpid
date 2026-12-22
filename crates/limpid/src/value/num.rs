@@ -498,6 +498,12 @@ impl From<i32> for Int {
     }
 }
 
+impl From<u64> for Int {
+    fn from(n: u64) -> Int {
+        Int::from_i128(i128::from(n))
+    }
+}
+
 impl From<usize> for Int {
     fn from(n: usize) -> Int {
         Int::from_i128(n as i128)
