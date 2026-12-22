@@ -473,7 +473,7 @@ impl Context {
 /// Liquid's `self`: the variables of the frame that asked for it, without the rest of the
 /// context. `self['name']` is how strict2 writes a bare `['name']`.
 #[derive(Debug)]
-struct SelfDrop {
+pub(crate) struct SelfDrop {
     depth: usize,
 }
 

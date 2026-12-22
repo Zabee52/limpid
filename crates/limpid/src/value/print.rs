@@ -131,7 +131,7 @@ pub fn float_to_s(f: f64) -> String {
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     // The value is 0.DIGITS times ten to this power.
     let point = exponent.saturating_add(1);
-    if (1..=16).contains(&point) {
+    if (1..=15).contains(&point) {
         let point = point as usize;
         let (whole, fraction) = match digits.split_at_checked(point) {
             Some((whole, fraction)) => (whole.to_string(), fraction.to_string()),
@@ -204,7 +204,8 @@ mod tests {
             (1.0, "1.0"),
             (0.1, "0.1"),
             (1234567.0, "1234567.0"),
-            (1e15, "1000000000000000.0"),
+            (999999999999999.9, "999999999999999.9"),
+            (1e15, "1.0e+15"),
             (1e16, "1.0e+16"),
             (1.5e20, "1.5e+20"),
             (0.0001, "0.0001"),

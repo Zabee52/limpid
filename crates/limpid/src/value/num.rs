@@ -688,7 +688,13 @@ impl Number {
         self.combine(rhs, Int::mul, Decimal::mul, |a, b| a * b)
     }
 
+    /// Only an integer divided by the integer zero fails. A decimal divided by zero is an
+    /// infinity, or NaN when it is zero itself, as Ruby's BigDecimal gives.
     pub fn div(&self, rhs: &Number) -> Result<Number, MathError> {
+        let both_ints = self.is_int() && rhs.is_int();
+        if !both_ints && rhs.decimal().is_some_and(|divisor| divisor.is_zero()) {
+            return Ok(Number::NonFinite(self.to_f64() / 0.0));
+        }
         self.combine(rhs, |a, b| a.div_mod_floor(b).map(|(q, _)| q), Decimal::div, |a, b| a / b)
     }
 

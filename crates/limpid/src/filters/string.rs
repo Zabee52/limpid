@@ -29,7 +29,8 @@ fn upcase(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Erro
 }
 
 fn downcase(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
-    map_text(&input, cx, str::to_lowercase)
+    // Ruby maps each character on its own, so a sigma at the end of a word stays medial.
+    map_text(&input, cx, |text| text.chars().flat_map(char::to_lowercase).collect())
 }
 
 fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{Int, Str, Value, to_liquid};
 use crate::error::{Error, memory_limits};
-use crate::render::Context;
+use crate::render::{Context, SelfDrop};
 
 /// The most items a filter may spread a range into. The reference has no such bound, and a
 /// range of a billion would take the process with it.
@@ -67,6 +67,12 @@ fn at<'a>(items: &'a [Value], index: &Int) -> Option<&'a Value> {
     items.get(position)
 }
 
+/// Liquid's `self` answers lookups from its scope, so a variable named `size` is found by
+/// `self.size`, but it has no size, first or last of its own for the filters of those names.
+fn is_self(value: &Value) -> bool {
+    value.downcast::<SelfDrop>().is_some()
+}
+
 /// What the `size` filter gives: a length for a string, array, hash or range, the byte size of
 /// an integer, an object's own `size`, and 0 for everything else.
 pub fn size(value: &Value, cx: &mut Context) -> Result<Value, Error> {
@@ -79,6 +85,7 @@ pub fn size(value: &Value, cx: &mut Context) -> Result<Value, Error> {
             Some(len) => Value::from(len),
             None => Value::Float(f64::INFINITY),
         },
+        Value::Object(_) if is_self(value) => Value::from(0usize),
         Value::Object(host) => host.get(&Value::str("size"), cx)?.unwrap_or(Value::from(0usize)),
         _ => Value::from(0usize),
     })
@@ -94,6 +101,7 @@ pub fn first(value: &Value, cx: &mut Context) -> Result<Value, Error> {
             None => Value::Nil,
         },
         Value::Range(range) => Value::Int(range.begin.clone()),
+        Value::Object(_) if is_self(value) => Value::Nil,
         Value::Object(host) => host.get(&Value::str("first"), cx)?.unwrap_or(Value::Nil),
         _ => Value::Nil,
     })
@@ -105,6 +113,7 @@ pub fn last(value: &Value, cx: &mut Context) -> Result<Value, Error> {
         Value::Str(s) => Value::Str(s.chars().last().map_or_else(Str::empty, |c| s.derive(*c))),
         Value::Array(items) => items.last().cloned().unwrap_or(Value::Nil),
         Value::Range(range) => range.end.clone().map_or(Value::Nil, Value::Int),
+        Value::Object(_) if is_self(value) => Value::Nil,
         Value::Object(host) => host.get(&Value::str("last"), cx)?.unwrap_or(Value::Nil),
         _ => Value::Nil,
     })
