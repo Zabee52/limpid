@@ -75,8 +75,10 @@ name it in your report instead.
   `tests/never_panics.rs` parses 200 KB of each repeated shape within a time limit: add the
   shape that is worst for a scanner you write to `long_templates` there. The same holds for
   what a filter reads: a filter that searches or rewrites text goes into
-  `the_string_filters_read_long_text_once`, and every filter into `FILTER_NAMES`, which the
-  generated templates call with arguments it was not written for.
+  `the_string_filters_read_long_text_once`, a search for a substring into
+  `a_search_reads_megabytes_once`, whose size is what a search that starts again at every byte
+  cannot finish in time, and every filter into `FILTER_NAMES`, which the generated templates
+  call with arguments it was not written for.
 - **Liquid's output is the default.** Behaviour Ruby Liquid does not have is opt-in, through a
   field of `RenderOptions` or `ParseOptions` that defaults to off.
 - **A new dependency needs a reason** in the commit message. Prefer the standard library.

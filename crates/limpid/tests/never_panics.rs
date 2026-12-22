@@ -807,12 +807,24 @@ const LONG: usize = 200_000;
 const LONG_ENOUGH: Duration = Duration::from_secs(10);
 
 /// Renders `source` over `globals` and fails when that takes longer than reading once does.
+/// The render runs on a thread of its own and is not waited for beyond the limit, so one that
+/// never returns fails under its name instead of stalling the tests.
 fn render_in_time(env: &Environment, source: &str, globals: &Value, what: &str) -> Vec<u8> {
-    let started = std::time::Instant::now();
-    let template = env.parse(source, &ParseOptions::default()).unwrap();
-    let rendered = template.render(globals, RenderOptions::default()).unwrap();
-    assert!(started.elapsed() < LONG_ENOUGH, "slow: {what} took {:?}", started.elapsed());
-    rendered.output
+    let (env, source, globals) = (env.clone(), source.to_string(), globals.clone());
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let template = env.parse(&source, &ParseOptions::default()).unwrap();
+        let rendered = template.render(&globals, RenderOptions::default()).unwrap();
+        // Nobody listens once the limit has passed.
+        let _ = done.send(rendered.output);
+    });
+    match finished.recv_timeout(LONG_ENOUGH) {
+        Ok(output) => output,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("slow: {what} did not return within {LONG_ENOUGH:?}")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("failed: {what}"),
+    }
 }
 
 /// The filters that search or rewrite text, over `LONG` bytes of one piece: runs a scan can
@@ -876,8 +888,41 @@ fn the_string_filters_read_long_text_once() {
     }
 }
 
+/// Every search for a substring, over megabytes of one byte with a needle half as long that
+/// misses at its last byte. `LONG` bytes do not tell a search that reads the haystack once
+/// from one that compares the needle again at every byte: that one takes a few tenths of a
+/// second there, and minutes here.
+#[test]
+fn a_search_reads_megabytes_once() {
+    const HAYSTACK: usize = 4 << 20;
+    let env = Environment::builder().build();
+    let text = Value::str("a".repeat(HAYSTACK));
+    let globals = Value::hash([
+        ("text", text.clone()),
+        ("texts", Value::array([text])),
+        ("needle", Value::str(format!("{}b", "a".repeat(HAYSTACK / 2)))),
+    ]);
+    let searches = [
+        // `contains`, and the `text[needle]` of a filter that reads a property of a string.
+        ("{% if text contains needle %}1{% else %}0{% endif %}", "0"),
+        ("{{ texts | map: needle | compact | size }}", "0"),
+        ("{{ texts | where: needle | size }}", "0"),
+        ("{{ text | split: needle | size }}", "1"),
+        ("{{ text | replace: needle, '-' | size }}", "4194304"),
+        ("{{ text | replace_first: needle, '-' | size }}", "4194304"),
+        ("{{ text | replace_last: needle, '-' | size }}", "4194304"),
+        ("{{ text | remove: needle | size }}", "4194304"),
+        ("{{ text | remove_first: needle | size }}", "4194304"),
+        ("{{ text | remove_last: needle | size }}", "4194304"),
+    ];
+    for (source, expected) in searches {
+        let output = render_in_time(&env, source, &globals, source);
+        assert_eq!(String::from_utf8(output).unwrap(), expected, "{source}");
+    }
+}
+
 /// The `date` filter over `LONG` bytes of one piece, as the format and as the text it reads a
-/// time from.
+/// time from, and over the longest text the parser reads at all.
 #[test]
 fn the_date_filter_reads_long_text_once() {
     let env = Environment::builder().build();
@@ -926,6 +971,13 @@ fn the_date_filter_reads_long_text_once() {
         let globals = Value::hash([("text", Value::str(repeated(run)))]);
         let what = format!("a text of {run:?}");
         render_in_time(&env, "{{ text | date: '%Y-%m-%d %H:%M:%S %z' | size }}", &globals, &what);
+        // A text past 128 bytes is given back before a pattern reads it, so the patterns are
+        // timed at that length, where each has the most to retry over.
+        let longest = run.repeat(128 / run.len());
+        let globals = Value::hash([("text", Value::str(longest))]);
+        let source = "{% for i in (1..200) %}{{ text | date: '%Y-%m-%d %H:%M:%S %z' | size }}\
+            {% endfor %}";
+        render_in_time(&env, source, &globals, &format!("200 texts of 128 bytes of {run:?}"));
     }
 }
 
