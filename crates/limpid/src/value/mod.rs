@@ -27,7 +27,7 @@ pub use print::{float_to_s, inspect, inspect_str, to_s, write};
 pub use relate::{
     OrderOp, compare, contains, find_bytes, is_blank, is_empty, key_eq, key_hash, loose_eq, order, truthy,
 };
-pub use str::{Encoding, Str, is_space_byte, is_strip_byte, lstrip, rstrip, strip};
+pub use str::{Encoding, Str, is_space_byte, is_strip_byte, lstrip, rstrip, strip, strip_text};
 
 /// A Liquid value.
 #[derive(Clone, Debug, Default)]

@@ -198,6 +198,12 @@ pub fn strip(bytes: &[u8]) -> &[u8] {
     rstrip(lstrip(bytes))
 }
 
+/// [`strip`] for text, such as a tag's markup.
+pub fn strip_text(text: &str) -> &str {
+    // Only ASCII bytes are cut from either end, so what is left is text too.
+    std::str::from_utf8(strip(text.as_bytes())).unwrap_or(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

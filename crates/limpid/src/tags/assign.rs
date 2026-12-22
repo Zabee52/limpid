@@ -2,7 +2,7 @@
 
 use crate::error::Error;
 use crate::syntax::{TokenKind, legacy};
-use crate::value::{Value, strip};
+use crate::value::{Value, strip_text};
 use crate::{Construct, Context, EnvironmentBuilder, Grammar, Node, Output, TagParser, Variable};
 
 /// How deep the assign score follows nested arrays and hashes.
@@ -29,8 +29,7 @@ fn parse_markup(parser: &TagParser) -> Result<Assign, Error> {
         .ok_or_else(|| Error::syntax("Syntax Error in 'assign' - Valid syntax: assign [var] = [source]"))?;
     let to = match parser.grammar(Construct::Tag) {
         Grammar::Token => {
-            let target = String::from_utf8_lossy(strip(target.as_bytes()));
-            let mut tokens = parser.tokens(&target)?;
+            let mut tokens = parser.tokens(strip_text(target))?;
             let name = tokens.consume(TokenKind::Id)?;
             tokens.finish()?;
             name

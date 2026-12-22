@@ -17,7 +17,7 @@ use crate::error::{
 };
 use crate::render::{Body, Context, Output};
 use crate::tags::{Node, Tag};
-use crate::value::{self, is_space_byte, lstrip, strip};
+use crate::value::{self, is_space_byte, lstrip, strip_text};
 use crate::{Environment, ParseOptions};
 
 /// How deep blocks may nest, and how deep `liquid` tags may. Liquid's own limit.
@@ -417,8 +417,7 @@ impl TagParser<'_> {
         if error.kind() != ErrorKind::Syntax {
             return error;
         }
-        let stripped = strip(markup.as_bytes());
-        error.on_line(self.line).in_markup(String::from_utf8_lossy(stripped))
+        error.on_line(self.line).in_markup(strip_text(markup))
     }
 
     /// Parses the nodes that follow, up to a name that is no registered tag or to the end of

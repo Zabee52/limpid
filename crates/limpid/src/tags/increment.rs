@@ -3,7 +3,7 @@
 
 use crate::error::Error;
 use crate::syntax::TokenKind;
-use crate::value::{Int, strip};
+use crate::value::{Int, strip_text};
 use crate::{Construct, Context, EnvironmentBuilder, Grammar, Node, Output, TagParser};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -20,18 +20,18 @@ struct Increment {
 /// The counter's name, which `decrement` reads the same way: one identifier under the token
 /// grammar, and the whole markup under the legacy grammar.
 pub(super) fn counter_name(parser: &TagParser) -> Result<String, Error> {
-    let markup = String::from_utf8_lossy(strip(parser.markup().as_bytes())).into_owned();
+    let markup = strip_text(parser.markup());
     match parser.grammar(Construct::Tag) {
         Grammar::Token => {
             let parse = || {
-                let mut tokens = parser.tokens(&markup)?;
+                let mut tokens = parser.tokens(markup)?;
                 let name = tokens.consume(TokenKind::Id)?;
                 tokens.finish()?;
                 Ok(name)
             };
             parse().map_err(|error| parser.markup_error(error))
         }
-        Grammar::Legacy => Ok(markup),
+        Grammar::Legacy => Ok(markup.to_string()),
     }
 }
 

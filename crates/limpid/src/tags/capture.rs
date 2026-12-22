@@ -2,7 +2,7 @@
 
 use crate::error::Error;
 use crate::syntax::{TokenKind, legacy};
-use crate::value::{Value, strip};
+use crate::value::{Value, strip_text};
 use crate::{Body, Construct, Context, EnvironmentBuilder, Grammar, Node, Output, TagParser};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -18,8 +18,7 @@ struct Capture {
 fn parse_target(parser: &TagParser) -> Result<String, Error> {
     match parser.grammar(Construct::Tag) {
         Grammar::Token => {
-            let markup = String::from_utf8_lossy(strip(parser.markup().as_bytes()));
-            let mut tokens = parser.tokens(&markup)?;
+            let mut tokens = parser.tokens(strip_text(parser.markup()))?;
             let name = tokens.consume(TokenKind::Id)?;
             tokens.finish()?;
             Ok(name)
