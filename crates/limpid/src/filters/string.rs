@@ -3,7 +3,7 @@
 //! `replace_first`, `replace_last`, `remove`, `remove_first`, `remove_last`, `slice`, `split`,
 //! `truncate`, `truncatewords`, `squish`) is not written yet.
 
-use crate::error::{Error, incompatible_encodings};
+use crate::error::Error;
 use crate::filters::{Arity, arg};
 use crate::value::{self, Value};
 use crate::{Context, EnvironmentBuilder};
@@ -36,8 +36,5 @@ fn downcase(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Er
 fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     let text = value::to_s(&input, cx)?;
     let suffix = value::to_s(arg(args, 0), cx)?;
-    match text.concat(&suffix) {
-        Some(joined) => Ok(Value::Str(joined)),
-        None => Err(incompatible_encodings(text.encoding().name(), suffix.encoding().name())),
-    }
+    value::concat(&text, &suffix).map(Value::Str)
 }

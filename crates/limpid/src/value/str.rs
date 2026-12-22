@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::error::{Error, incompatible_encodings};
+
 /// The encodings Ruby Liquid's behaviour depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Encoding {
@@ -172,6 +174,13 @@ impl fmt::Debug for Str {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&self.to_string_lossy(), f)
     }
+}
+
+/// Ruby's `+` on strings: both strings' bytes in order, or the error Ruby raises when their
+/// encodings cannot be joined.
+pub fn concat(left: &Str, right: &Str) -> Result<Str, Error> {
+    left.concat(right)
+        .ok_or_else(|| incompatible_encodings(left.encoding().name(), right.encoding().name()))
 }
 
 /// Ruby's whitespace for `strip`, `lstrip` and `rstrip`: the ASCII blanks and NUL.

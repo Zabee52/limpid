@@ -2,10 +2,10 @@
 //! `sort_natural`, `uniq`, `compact`, `concat`, `map`, `where`, `reject`, `find`, `find_index`,
 //! `has`, `sum`) is not written yet.
 
-use crate::error::{Error, incompatible_encodings};
+use crate::error::Error;
 use crate::filters::Arity;
 use crate::value::{self, Str, Value};
-use crate::{Context, EnvironmentBuilder};
+use crate::{Context, EnvironmentBuilder, Output};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
     env.filter_fn("size", Arity::exactly(0), |input, _, cx| value::size(&input, cx))
@@ -19,14 +19,13 @@ fn join(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> 
         Some(separator) => value::to_s(separator, cx)?,
         None => Str::new(" "),
     };
-    let mut joined = Str::empty();
+    // `Output` is the string builder: it appends in place and checks encodings as Ruby does.
+    let mut joined = Output::new();
     for (index, item) in value::items(&input, cx)?.iter().enumerate() {
-        let text = value::to_s(item, cx)?;
-        for part in [(index > 0).then_some(&separator), Some(&text)].into_iter().flatten() {
-            joined = joined.concat(part).ok_or_else(|| {
-                incompatible_encodings(joined.encoding().name(), part.encoding().name())
-            })?;
+        if index > 0 {
+            joined.write(&separator)?;
         }
+        joined.write(&value::to_s(item, cx)?)?;
     }
-    Ok(Value::Str(joined))
+    Ok(Value::Str(joined.into_str()))
 }
