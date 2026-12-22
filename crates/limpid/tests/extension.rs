@@ -934,7 +934,9 @@ impl Node for Dashes {
         let count = cx.evaluate(&self.count)?;
         for _ in 0..to_integer(&count, cx)?.as_usize().unwrap_or(0) {
             out.push_str("-");
-            *self.written.lock().unwrap() += 1;
+            let mut written = self.written.lock().unwrap();
+            *written = written.saturating_add(1);
+            drop(written);
             cx.charge_write(out)?;
         }
         Ok(())

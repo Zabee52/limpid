@@ -332,12 +332,7 @@ fn big_integer(text: &[u8], radix: u32, strict: bool) -> Option<Result<Int, Math
             digits.iter().filter_map(|&value| char::from_digit(value, 10)).collect();
         return Some(Int::parse(&decimal).ok_or(MathError::TooLarge));
     }
-    let base = Int::from(i64::from(radix));
-    Some(
-        digits.iter().try_fold(Int::ZERO, |total, &value| {
-            total.mul(&base)?.add(&Int::from(i64::from(value)))
-        }),
-    )
+    Some(Int::from_digits(&digits, radix))
 }
 
 /// Ruby's `String#to_f`: the leading float, or 0.0 when there is none.

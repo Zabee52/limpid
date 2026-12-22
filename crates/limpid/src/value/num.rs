@@ -153,36 +153,126 @@ mod limbs {
         (trim(out), rem as u32)
     }
 
-    /// Quotient and remainder, for a divisor that is not zero. Schoolbook: one quotient limb at a
-    /// time, found by bisection, which is slow and cannot go wrong.
+    /// The limbs up to the highest that is not zero: none for zero.
+    fn significant(m: &[u32]) -> &[u32] {
+        let len = m.iter().rposition(|&limb| limb != 0).map_or(0, |top| top + 1);
+        m.get(..len).unwrap_or(m)
+    }
+
+    /// Quotient and remainder, for a divisor that is not zero. Knuth's algorithm D (The Art of
+    /// Computer Programming, volume 2, 4.3.1): each quotient limb is estimated from the top
+    /// two limbs of what is left and the top limb of the divisor, which is at most two too
+    /// many once the divisor is scaled to fill its top limb, so a division costs the product
+    /// of the two lengths.
     pub(super) fn mag_divrem(a: &[u32], b: &[u32]) -> (Mag, Mag) {
+        let (a, b) = (significant(a), significant(b));
         if mag_cmp(a, b) == Ordering::Less {
-            return (vec![0], a.to_vec());
+            return (vec![0], trim(a.to_vec()));
         }
-        if let [d] = *b {
-            let (q, r) = mag_divrem_small(a, d);
-            return (q, vec![r]);
-        }
-        let mut quotient = vec![0u32; a.len()];
-        let mut rem: Mag = vec![0];
-        for (slot, &limb) in quotient.iter_mut().zip(a).rev() {
-            rem.insert(0, limb);
-            rem = trim(rem);
-            let (mut lo, mut hi) = (0u32, (BASE - 1) as u32);
-            while lo < hi {
-                let mid = lo + (hi - lo).div_ceil(2);
-                if mag_cmp(&mag_mul_small(b, mid), &rem) == Ordering::Greater {
-                    hi = mid - 1;
-                } else {
-                    lo = mid;
+        let (below, top) = match *b {
+            [] => return (vec![0], vec![0]),
+            [d] => {
+                let (q, r) = mag_divrem_small(a, d);
+                return (q, vec![r]);
+            }
+            [.., below, top] => (below, top),
+        };
+        // D1. Scaling both by the same number leaves the quotient as it is, and makes the
+        // divisor's top limb at least half the base.
+        let scale = (BASE / (top as u64 + 1)) as u32;
+        let mut rest = mag_mul_small(a, scale);
+        rest.resize(a.len() + 1, 0);
+        let divisor = mag_mul_small(b, scale);
+        let (top, below) = match *divisor {
+            [.., below, top] => (top as u64, below as u64),
+            _ => (top as u64, below as u64),
+        };
+        let mut quotient = vec![0u32; a.len() + 1 - b.len()];
+        for (at, slot) in quotient.iter_mut().enumerate().rev() {
+            // What is left of the dividend from this limb up: one limb more than the divisor.
+            let Some(window) = rest.get_mut(at..at + b.len() + 1) else { break };
+            let [.., third, second, first] = *window else { break };
+            // D3. The estimate, from the top two limbs, corrected by the third.
+            let head = first as u64 * BASE + second as u64;
+            let (mut digit, mut left) = (head / top, head % top);
+            while digit >= BASE || digit * below > left * BASE + third as u64 {
+                digit -= 1;
+                left += top;
+                if left >= BASE {
+                    break;
                 }
             }
-            if lo > 0 {
-                rem = mag_sub(&rem, &mag_mul_small(b, lo));
+            // D4. Take the estimate times the divisor away.
+            let (mut carry, mut borrow) = (0u64, 0u64);
+            for (limb, &d) in window.iter_mut().zip(&divisor) {
+                let product = digit * d as u64 + carry;
+                carry = product / BASE;
+                let take = product % BASE + borrow;
+                borrow = (take > *limb as u64) as u64;
+                *limb = (*limb as u64 + borrow * BASE - take) as u32;
             }
-            *slot = lo;
+            let take = carry + borrow;
+            let overdrawn = window.last().is_some_and(|&last| take > last as u64);
+            if let Some(last) = window.last_mut() {
+                *last = (*last as u64 + overdrawn as u64 * BASE - take) as u32;
+            }
+            // D6. One too many, which is rare: put the divisor back once. The carry out of the
+            // top limb is the one the subtraction borrowed.
+            if overdrawn {
+                digit -= 1;
+                let mut carry = 0u64;
+                for (limb, &d) in window.iter_mut().zip(&divisor) {
+                    let sum = *limb as u64 + d as u64 + carry;
+                    *limb = (sum % BASE) as u32;
+                    carry = sum / BASE;
+                }
+                if let Some(last) = window.last_mut() {
+                    *last = ((*last as u64 + carry) % BASE) as u32;
+                }
+            }
+            *slot = digit as u32;
         }
-        (trim(quotient), rem)
+        // D8. What is left is the remainder, scaled as the operands were.
+        rest.truncate(b.len());
+        (trim(quotient), mag_divrem_small(&rest, scale).0)
+    }
+
+    /// The magnitude whose digits in `radix`, most significant first, are `digits`, or `None`
+    /// once it needs more limbs than a number may have. A limb's worth of digits goes in at a
+    /// time, so the work is the digits times the limbs over that many.
+    pub(super) fn mag_from_digits(digits: &[u32], radix: u32) -> Option<Mag> {
+        if !(2..=36).contains(&radix) {
+            return None;
+        }
+        // The most digits whose value is below the base.
+        let mut per_limb = 1;
+        let mut span = radix as u64;
+        while span * (radix as u64) < BASE {
+            span *= radix as u64;
+            per_limb += 1;
+        }
+        let mut m: Mag = vec![0];
+        for chunk in digits.chunks(per_limb) {
+            let (mut scale, mut value) = (1u64, 0u64);
+            for &digit in chunk {
+                scale *= radix as u64;
+                value = value * radix as u64 + digit.min(radix - 1) as u64;
+            }
+            // `m * scale + value`, in place.
+            let mut carry = value;
+            for limb in m.iter_mut() {
+                let t = *limb as u64 * scale + carry;
+                *limb = (t % BASE) as u32;
+                carry = t / BASE;
+            }
+            if carry > 0 {
+                m.push(carry as u32);
+            }
+            if m.len() > MAX_LIMBS {
+                return None;
+            }
+        }
+        Some(m)
     }
 
     /// How many bits the magnitude takes: 0 for zero.
@@ -212,8 +302,8 @@ mod limbs {
 }
 
 use limbs::{
-    Mag, mag_add, mag_bits, mag_cmp, mag_divrem, mag_from_u128, mag_is_zero, mag_mul, mag_pow10,
-    mag_sub, mag_to_u128, trim,
+    Mag, mag_add, mag_bits, mag_cmp, mag_divrem, mag_from_digits, mag_from_u128, mag_is_zero,
+    mag_mul, mag_pow10, mag_sub, mag_to_u128, trim,
 };
 
 /// An integer of any size. Small values stay in a machine word.
@@ -279,6 +369,9 @@ impl Int {
         if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
             return None;
         }
+        // Zeros in front add nothing, so they are no part of how long the number is.
+        let zeros = digits.iter().take_while(|&&digit| digit == b'0').count();
+        let digits = digits.get(zeros..).unwrap_or_default();
         if digits.len() / BASE_DIGITS >= MAX_LIMBS {
             return None;
         }
@@ -292,6 +385,14 @@ impl Int {
             })
             .collect();
         Int::from_parts(negative, mag)
+    }
+
+    /// The integer that `digits` write in `radix`, the most significant first: each digit is
+    /// below the radix, which is 2 to 36. The error is more digits than an integer may have.
+    pub fn from_digits(digits: &[u32], radix: u32) -> Result<Int, MathError> {
+        mag_from_digits(digits, radix)
+            .and_then(|mag| Int::from_parts(false, mag))
+            .ok_or(MathError::TooLarge)
     }
 
     pub fn as_i64(&self) -> Option<i64> {
@@ -1362,6 +1463,113 @@ mod tests {
         assert_eq!(q.to_string(), "-3333333333333333334");
         assert_eq!(r.to_string(), "20000000000");
         assert_eq!(Int::ONE.div_mod_floor(&Int::ZERO), Err(MathError::DividedByZero));
+    }
+
+    /// Division one quotient limb at a time, each found by bisection: slow, and too plain to
+    /// go wrong, which is what the division in use is checked against.
+    fn divrem_by_bisection(a: &[u32], b: &[u32]) -> (Mag, Mag) {
+        let mut quotient = vec![0u32; a.len()];
+        let mut rem: Mag = vec![0];
+        for (slot, &limb) in quotient.iter_mut().zip(a).rev() {
+            rem.insert(0, limb);
+            rem = trim(rem);
+            let (mut lo, mut hi) = (0u32, (BASE - 1) as u32);
+            while lo < hi {
+                let mid = lo.saturating_add(hi.saturating_sub(lo).div_ceil(2));
+                if mag_cmp(&limbs::mag_mul_small(b, mid), &rem) == Ordering::Greater {
+                    hi = mid.saturating_sub(1);
+                } else {
+                    lo = mid;
+                }
+            }
+            rem = mag_sub(&rem, &limbs::mag_mul_small(b, lo));
+            *slot = lo;
+        }
+        (trim(quotient), rem)
+    }
+
+    /// Numbers that repeat from run to run: a multiplicative congruential generator.
+    struct Sequence(u64);
+
+    impl Sequence {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            self.0 >> 33
+        }
+
+        /// A limb, as often one at an edge of the base as one in the middle: the corrections
+        /// of long division happen at the edges.
+        fn limb(&mut self) -> u32 {
+            const HALF: u32 = 500_000_000;
+            let edges = [0, 1, 2, HALF - 1, HALF, HALF + 1, 2 * HALF - 2, 2 * HALF - 1];
+            match self.next() % 16 {
+                pick @ 0..8 => edges[pick as usize],
+                _ => (self.next() % BASE) as u32,
+            }
+        }
+
+        fn magnitude(&mut self, limbs: usize) -> Mag {
+            let mut m: Mag = (0..limbs).map(|_| self.limb()).collect();
+            if m.last() == Some(&0) {
+                m.push(1);
+            }
+            m
+        }
+    }
+
+    #[test]
+    fn long_division_agrees_with_bisection() {
+        let mut sequence = Sequence(1);
+        for round in 0..4000 {
+            let divisor = sequence.magnitude(1 + round % 7);
+            let dividend = sequence.magnitude(1 + (round / 7) % 13);
+            let expected = if mag_cmp(&dividend, &divisor) == Ordering::Less {
+                (vec![0], dividend.clone())
+            } else {
+                divrem_by_bisection(&dividend, &divisor)
+            };
+            assert_eq!(mag_divrem(&dividend, &divisor), expected, "{dividend:?} / {divisor:?}");
+        }
+        // The estimate that is one too many after its correction, which is put back.
+        let half = (BASE / 2) as u32;
+        let (dividend, divisor) = (vec![0, 0, half, half - 1], vec![1, 0, half]);
+        assert_eq!(mag_divrem(&dividend, &divisor), divrem_by_bisection(&dividend, &divisor));
+    }
+
+    #[test]
+    fn long_division_of_the_longest_numbers_is_quick() {
+        let mut sequence = Sequence(7);
+        let dividend = sequence.magnitude(MAX_LIMBS);
+        let divisor = sequence.magnitude(MAX_LIMBS / 2);
+        let started = std::time::Instant::now();
+        for _ in 0..200 {
+            let (quotient, rest) = mag_divrem(&dividend, &divisor);
+            assert_eq!(mag_add(&mag_mul(&quotient, &divisor), &rest), dividend);
+            assert_eq!(mag_cmp(&rest, &divisor), Ordering::Less);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn digits_in_any_radix_make_the_integer_their_multiplication_makes() {
+        let mut sequence = Sequence(3);
+        for radix in [2u32, 8, 16, 36] {
+            for length in [0usize, 1, 5, 29, 30, 31, 200] {
+                let digits: Vec<u32> =
+                    (0..length).map(|_| (sequence.next() % u64::from(radix)) as u32).collect();
+                let folded = digits.iter().try_fold(Int::ZERO, |total, &digit| {
+                    total.mul(&Int::from(i64::from(radix)))?.add(&Int::from(i64::from(digit)))
+                });
+                assert_eq!(Int::from_digits(&digits, radix), folded, "{digits:?} in {radix}");
+            }
+        }
+        // Past the most digits an integer may have, it is refused, however long the text.
+        let ones = vec![1u32; 4_000_000];
+        assert_eq!(Int::from_digits(&ones, 2), Err(MathError::TooLarge));
+        let mut zeros = vec![0u32; 4_000_000];
+        zeros.push(1);
+        assert_eq!(Int::from_digits(&zeros, 16), Ok(Int::ONE));
+        assert_eq!(Int::parse(&format!("{}7", "0".repeat(20_000))), Some(Int::from(7)));
     }
 
     #[test]
