@@ -3,6 +3,11 @@
 //!
 //! Each scanner names the pattern it stands for. A pattern that is not anchored matches at the
 //! leftmost place it can, and the scanners search the same way.
+//!
+//! A scanner reads its text once, however long. One that tries a start, scans a run and fails
+//! after it goes on at the end of that run and not at the next character: every start inside
+//! the run reaches the same end and fails there too, and trying each would take time that
+//! grows with the square of the run. `tests/never_panics.rs` holds them to it.
 
 use crate::value::is_space_byte;
 
@@ -24,6 +29,12 @@ fn skip_spaces(text: &str, mut at: usize) -> usize {
 /// The byte positions a pattern may start at: every character boundary.
 fn starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     text.char_indices().map(|(at, _)| at).chain(std::iter::once(text.len()))
+}
+
+/// The start after `at`: the next character boundary.
+fn next_start(text: &str, at: usize) -> usize {
+    let width = text.get(at..).and_then(|rest| rest.chars().next()).map_or(1, char::len_utf8);
+    at.saturating_add(width)
 }
 
 fn is_word(b: u8) -> bool {
@@ -104,15 +115,21 @@ pub fn first_signature(text: &str) -> Option<&str> {
 
 /// `/(VariableSignature+)\s*=\s*(.*)\s*/m`, the markup of `assign`: the target and the source.
 pub fn assignment(text: &str) -> Option<(&str, &str)> {
-    starts(text).find_map(|at| {
-        let end = signature_run(text, at)?;
+    let mut at = 0usize;
+    while at < text.len() {
+        let Some(end) = signature_run(text, at) else {
+            at = next_start(text, at);
+            continue;
+        };
         let equals = skip_spaces(text, end);
-        if byte(text, equals) != Some(b'=') {
-            return None;
+        if byte(text, equals) == Some(b'=') {
+            let source = skip_spaces(text, equals.saturating_add(1));
+            return Some((slice(text, at, end), slice(text, source, text.len())));
         }
-        let source = skip_spaces(text, equals.saturating_add(1));
-        Some((slice(text, at, end), slice(text, source, text.len())))
-    })
+        // No `=` follows this run, from whichever of its characters the target starts.
+        at = end;
+    }
+    None
 }
 
 /// `/(\w[\w-]*)\s*\:\s*(QuotedFragment)/` scanned over the text: every `key: value` pair.
@@ -120,18 +137,24 @@ pub fn attributes(text: &str) -> Vec<(&str, &str)> {
     let mut found = Vec::new();
     let mut at = 0usize;
     while at < text.len() {
-        match attribute(text, at) {
-            Some((key, value, end)) => {
-                found.push((key, value));
-                at = end.max(at.saturating_add(1));
+        let Some(key_end) = attribute_key(text, at) else {
+            at = at.saturating_add(1);
+            continue;
+        };
+        at = match attribute_value(text, key_end) {
+            Some((value, end)) => {
+                found.push((slice(text, at, key_end), value));
+                end
             }
-            None => at = at.saturating_add(1),
-        }
+            // No `: value` follows this key, from whichever of its characters it starts.
+            None => key_end,
+        };
     }
     found
 }
 
-fn attribute(text: &str, at: usize) -> Option<(&str, &str, usize)> {
+/// The end of the key that starts at `at`: `\w[\w-]*`.
+fn attribute_key(text: &str, at: usize) -> Option<usize> {
     if !byte(text, at).is_some_and(is_word) {
         return None;
     }
@@ -139,18 +162,25 @@ fn attribute(text: &str, at: usize) -> Option<(&str, &str, usize)> {
     while byte(text, key_end).is_some_and(|b| is_word(b) || b == b'-') {
         key_end = key_end.saturating_add(1);
     }
+    Some(key_end)
+}
+
+/// What follows a key: `\s*\:\s*(QuotedFragment)`. The value and where it ends.
+fn attribute_value(text: &str, key_end: usize) -> Option<(&str, usize)> {
     let colon = skip_spaces(text, key_end);
     if byte(text, colon) != Some(b':') {
         return None;
     }
     let value = skip_spaces(text, colon.saturating_add(1));
     let end = quoted_fragment(text, value)?;
-    Some((slice(text, at, key_end), slice(text, value, end), end))
+    Some((slice(text, value, end), end))
 }
 
 /// `/\A(\w[\w-]*)\s*\:\s*(QuotedFragment)\z/`: the whole text as one `key: value` pair.
 pub fn just_attribute(text: &str) -> Option<(&str, &str)> {
-    attribute(text, 0).filter(|&(_, _, end)| end == text.len()).map(|(key, value, _)| (key, value))
+    let key_end = attribute_key(text, 0)?;
+    let (value, end) = attribute_value(text, key_end)?;
+    (end == text.len()).then_some((slice(text, 0, key_end), value))
 }
 
 /// The `when` pattern, `/(QuotedFragment)(?:(?:\s+or\s+|\s*\,\s*)(QuotedFragment.*))?/m`: the
@@ -263,26 +293,38 @@ pub fn partial_markup(text: &str, quoted_only: bool) -> Option<PartialMarkup<'_>
 
 /// The `tablerow` pattern, `/(\w+)\s+in\s+(QuotedFragment+)/`: the variable and the collection.
 pub fn tablerow_markup(text: &str) -> Option<(&str, &str)> {
-    starts(text).find_map(|at| {
+    let mut at = 0usize;
+    while at < text.len() {
         let mut name_end = at;
         while byte(text, name_end).is_some_and(is_word) {
             name_end = name_end.saturating_add(1);
         }
-        let in_start = skip_spaces(text, name_end);
-        if name_end == at
-            || in_start == name_end
-            || !slice(text, in_start, text.len()).starts_with("in")
-        {
-            return None;
+        if name_end == at {
+            at = next_start(text, at);
+            continue;
         }
-        let after_in = in_start.saturating_add(2);
-        let collection = skip_spaces(text, after_in);
-        if collection == after_in {
-            return None;
+        if let Some(collection) = tablerow_collection(text, name_end) {
+            return Some((slice(text, at, name_end), collection));
         }
-        let end = fragment_run(text, collection)?;
-        Some((slice(text, at, name_end), slice(text, collection, end)))
-    })
+        // No ` in collection` follows this name, from whichever of its characters it starts.
+        at = name_end;
+    }
+    None
+}
+
+/// What follows the variable of `tablerow`: `\s+in\s+(QuotedFragment+)`.
+fn tablerow_collection(text: &str, name_end: usize) -> Option<&str> {
+    let in_start = skip_spaces(text, name_end);
+    if in_start == name_end || !slice(text, in_start, text.len()).starts_with("in") {
+        return None;
+    }
+    let after_in = in_start.saturating_add(2);
+    let collection = skip_spaces(text, after_in);
+    if collection == after_in {
+        return None;
+    }
+    let end = fragment_run(text, collection)?;
+    Some(slice(text, collection, end))
 }
 
 #[cfg(test)]
