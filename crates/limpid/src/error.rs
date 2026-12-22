@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::value::MathError;
+use crate::value::{MathError, NonFinite};
 
 /// Ruby Liquid's error classes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -211,6 +211,24 @@ impl From<MathError> for Error {
         match error {
             MathError::DividedByZero => Error::new(ErrorKind::ZeroDivision, "divided by 0"),
             MathError::TooLarge => memory_limits(),
+            MathError::NotFinite(number) => Error::new(
+                ErrorKind::FloatDomain,
+                // The wording of Ruby's BigDecimal, which Liquid hands on.
+                match number {
+                    NonFinite::NaN => "Computation results in 'NaN' (Not a Number)",
+                    NonFinite::Infinity => "Computation results in 'Infinity'",
+                    NonFinite::NegativeInfinity => "Computation results in '-Infinity'",
+                },
+            ),
+            MathError::FloatNotFinite(number) => Error::new(
+                ErrorKind::FloatDomain,
+                // The wording of Ruby's Float, which is the name alone.
+                match number {
+                    NonFinite::NaN => "NaN",
+                    NonFinite::Infinity => "Infinity",
+                    NonFinite::NegativeInfinity => "-Infinity",
+                },
+            ),
         }
     }
 }
@@ -350,6 +368,12 @@ pub fn broken_string(encoding: &str) -> Error {
         "Encoding::CompatibilityError",
         format!("invalid byte sequence in {encoding}"),
     )
+}
+
+/// Ruby's `ArgumentError` from reading a number out of a string that holds a NUL, which
+/// Liquid hands on as its own.
+pub fn string_contains_null_byte() -> Error {
+    Error::argument("string contains null byte")
 }
 
 pub fn invalid_template_encoding() -> Error {

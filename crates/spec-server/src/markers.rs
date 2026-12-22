@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 use std::sync::{Arc, OnceLock, Weak};
 
-use limpid::value::{self, Decimal, Number};
+use limpid::value::{self, Decimal, NonFinite, Number};
 use limpid::{Context, Error, Hash, Object, Str, Value};
 
 use crate::ruby::no_method_for;
@@ -61,9 +61,9 @@ impl BigDecimal {
         match Decimal::parse(&self.plain) {
             Some(decimal) => Number::Decimal(decimal),
             None => Number::NonFinite(match self.plain.as_str() {
-                "Infinity" => f64::INFINITY,
-                "-Infinity" => f64::NEG_INFINITY,
-                _ => f64::NAN,
+                "Infinity" => NonFinite::Infinity,
+                "-Infinity" => NonFinite::NegativeInfinity,
+                _ => NonFinite::NaN,
             }),
         }
     }
