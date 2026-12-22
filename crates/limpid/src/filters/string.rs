@@ -17,23 +17,39 @@ pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
         .filter_fn("rstrip", Arity::exactly(0), rstrip)
 }
 
-/// Maps the characters of a string that is valid text. Bytes that are not text stay as they
-/// are, which is what Ruby does with a broken string.
-fn map_text(input: &Value, cx: &mut Context, map: fn(&str) -> String) -> Result<Value, Error> {
+/// Maps the case of a string as Ruby's `upcase` and `downcase` do. In UTF-8 the mapping is
+/// Unicode's, and a string that is not valid text is refused. In the other encodings only the
+/// ASCII letters change, whatever the other bytes are.
+fn map_case(
+    input: &Value,
+    cx: &mut Context,
+    unicode: fn(&str) -> String,
+    ascii: fn(&mut [u8]),
+) -> Result<Value, Error> {
     let text = value::to_s(input, cx)?;
-    Ok(match text.as_str() {
-        Some(valid) => Value::Str(text.derive(map(valid).into_bytes())),
-        None => Value::Str(text),
-    })
+    let mapped = match text.encoding() {
+        Encoding::Utf8 => match text.as_str() {
+            Some(valid) => unicode(valid).into_bytes(),
+            // Ruby's own `ArgumentError`, which Liquid hands on as its own.
+            None => return Err(Error::argument("input string invalid")),
+        },
+        Encoding::UsAscii | Encoding::Binary => {
+            let mut bytes = text.as_bytes().to_vec();
+            ascii(&mut bytes);
+            bytes
+        }
+    };
+    Ok(Value::Str(text.derive(mapped)))
 }
 
 fn upcase(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
-    map_text(&input, cx, str::to_uppercase)
+    map_case(&input, cx, str::to_uppercase, <[u8]>::make_ascii_uppercase)
 }
 
 fn downcase(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     // Ruby maps each character on its own, so a sigma at the end of a word stays medial.
-    map_text(&input, cx, |text| text.chars().flat_map(char::to_lowercase).collect())
+    let unicode = |text: &str| text.chars().flat_map(char::to_lowercase).collect();
+    map_case(&input, cx, unicode, <[u8]>::make_ascii_lowercase)
 }
 
 fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
