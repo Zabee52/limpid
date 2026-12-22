@@ -73,16 +73,17 @@ module LimpidWire
     when Module then { MARK => "Class", "name" => obj.name.to_s }
     else
       if defined?(BigDecimal) && obj.is_a?(BigDecimal)
-        { MARK => "BigDecimal", "value" => obj.to_s }
+        { MARK => "BigDecimal", "value" => obj.to_s, "plain" => obj.to_s("F") }
       else
         nested(obj, seen) { object(obj, seen) }
       end
     end
   end
 
-  # A structure that holds itself cannot cross as JSON: the inner reference is marked.
+  # A structure that holds itself cannot cross as JSON: the inner reference is marked, with how
+  # many arrays, hashes and objects up from it the structure is, 1 for the one it stands in.
   def nested(obj, seen)
-    return { MARK => "Circular" } if seen.key?(obj)
+    return { MARK => "Circular", "up" => seen.size - seen.keys.index { |open| open.equal?(obj) } } if seen.key?(obj)
 
     seen[obj] = true
     begin

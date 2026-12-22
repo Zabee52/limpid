@@ -506,6 +506,34 @@ fn a_collection_answers_contains_empty_and_default() {
     assert_eq!(with_products(2, source).0, "||Products");
 }
 
+// An object whose keys are not its methods: `get` answers every key, as a table of phrases
+// does, and `method` says which of `size`, `first` and `last` the object really has.
+
+#[derive(Debug)]
+struct Phrases;
+
+impl Object for Phrases {
+    fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(Some(Value::str(format!("<{}>", to_s(key, cx)?.to_string_lossy()))))
+    }
+
+    fn method(&self, name: &str, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok((name == "size").then(|| Value::from(2)))
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("Phrases"))
+    }
+}
+
+#[test]
+fn a_filter_asks_for_the_method_and_a_lookup_for_the_key() {
+    let globals = Value::hash([("phrases", Value::object(Phrases))]);
+    let source = "{{ phrases.size }} {{ phrases.first }} {{ phrases | size }} [{{ phrases | first }}{{ phrases | last }}]";
+    let output = render(&environment(), source, &globals, RenderOptions::default());
+    assert_eq!(output, "<size> <first> 2 []");
+}
+
 // An object that uses the hooks a value is converted and compared through.
 
 #[derive(Debug)]

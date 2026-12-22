@@ -12,6 +12,14 @@
 //! | `Hash` | `pairs`: `[[key, value], ...]` | a hash, in its order, with keys of any type |
 //! | `Range` | `begin`, `end`, `exclude_end` | a range |
 //! | `Object` | `class`, `ivars`, `base` | any other object: [`crate::drops`] rebuilds it |
+//! | `Class` | `name` | a class or module itself, such as `Liquid::Drop` |
+//! | `BigDecimal` | `value`: `to_s`, `plain`: `to_s("F")` | a `BigDecimal` |
+//! | `Circular` | `up` | the array, hash or object that many levels around the marker |
+//!
+//! `ivars` holds `[name, value]` pairs without the `@`, and `base` the plain value of a subclass
+//! of String, Array or Hash. `up` counts the arrays, hashes and objects that enclose the marker,
+//! 1 for the one it stands in: a String subclass is not counted, and an object with a `base`
+//! counts once. [`crate::markers`] holds the values of `Class`, `BigDecimal` and `Circular`.
 //!
 //! Every other marker, and an object of a class nobody registered, becomes a value that fails
 //! when a template touches it, so only the specs that use it fail.
@@ -19,15 +27,26 @@
 //! The way back: a render answers `output`, or `output_base64` and `encoding` when the bytes
 //! are not UTF-8 text, and an error is `{ class, message }` with the message as Ruby prints it.
 
+use std::sync::Arc;
+
 use limpid::{Encoding, Error, ErrorKind, Hash, Int, Range, Str, Value};
 use serde_json::{Map, Value as Json, json};
 
 use crate::drops;
+use crate::markers::{Backref, BigDecimal, RubyClass};
 
 const MARK: &str = "_ruby_type";
 
+/// The arrays, hashes and objects being rebuilt, outermost first, each with the `Circular`
+/// references that wait for it.
+type Open = Vec<Vec<Arc<Backref>>>;
+
 /// Rebuilds the value a JSON document stands for.
 pub fn value(json: &Json) -> Value {
+    rebuild(json, &mut Open::new())
+}
+
+fn rebuild(json: &Json, open: &mut Open) -> Value {
     match json {
         Json::Null => Value::Nil,
         Json::Bool(flag) => Value::Bool(*flag),
@@ -37,12 +56,31 @@ pub fn value(json: &Json) -> Value {
             None => Value::Float(number.as_f64().unwrap_or(f64::NAN)),
         },
         Json::String(text) => Value::str(text),
-        Json::Array(items) => Value::array(items.iter().map(value)),
+        Json::Array(items) => enclosing(open, |open| array(items, open)),
         Json::Object(fields) => match fields.get(MARK).and_then(Json::as_str) {
-            Some(kind) => marked(kind, fields),
-            None => Value::hash(fields.iter().map(|(key, item)| (key.as_str(), value(item)))),
+            Some(kind) => marked(kind, fields, open),
+            None => enclosing(open, |open| {
+                let entries: Vec<_> =
+                    fields.iter().map(|(key, item)| (key.as_str(), rebuild(item, open))).collect();
+                Value::hash(entries)
+            }),
         },
     }
+}
+
+/// Rebuilds an array, a hash or an object, and then points at it the references that waited
+/// for it.
+fn enclosing(open: &mut Open, build: impl FnOnce(&mut Open) -> Value) -> Value {
+    open.push(Vec::new());
+    let built = build(open);
+    let waiting = open.pop().unwrap_or_default();
+    waiting.iter().for_each(|reference| reference.point_at(&built));
+    built
+}
+
+fn array(items: &[Json], open: &mut Open) -> Value {
+    let items: Vec<_> = items.iter().map(|item| rebuild(item, open)).collect();
+    Value::array(items)
 }
 
 /// A string, plain or marked. `None` when the document holds something else.
@@ -53,7 +91,7 @@ pub fn text(json: &Json) -> Option<Str> {
     }
 }
 
-fn marked(kind: &str, fields: &Map<String, Json>) -> Value {
+fn marked(kind: &str, fields: &Map<String, Json>, open: &mut Open) -> Value {
     let field = |name: &str| fields.get(name).unwrap_or(&Json::Null);
     let rebuilt = match kind {
         "Symbol" => field("value").as_str().map(Value::symbol),
@@ -65,14 +103,24 @@ fn marked(kind: &str, fields: &Map<String, Json>) -> Value {
             _ => None,
         },
         "String" => string(field("base64"), field("encoding")),
-        "Hash" => pairs(field("pairs")).map(Value::from),
+        "Hash" => Some(enclosing(open, |open| hash(field("pairs"), open))),
         "Range" => range(field("begin"), field("end"), field("exclude_end")),
         "Object" => {
             let class = field("class").as_str().unwrap_or("Object");
-            let ivars = pairs(field("ivars")).unwrap_or_default();
-            let base = fields.get("base").map(value);
-            Some(drops::build(class, &ivars, base))
+            let base = fields.get("base");
+            let build = |open: &mut Open| {
+                let ivars = pairs(field("ivars"), open).unwrap_or_default();
+                drops::build(class, ivars, base.map(|base| base_value(base, open)))
+            };
+            // The adapter does not count a String subclass among the enclosing values.
+            Some(if base.is_some_and(is_string) { build(open) } else { enclosing(open, build) })
         }
+        "Class" => field("name").as_str().map(RubyClass::build),
+        "BigDecimal" => match (field("plain").as_str(), field("value").as_str()) {
+            (Some(plain), Some(scientific)) => Some(BigDecimal::build(plain, scientific)),
+            _ => None,
+        },
+        "Circular" => circular(field("up"), open),
         _ => None,
     };
     rebuilt.unwrap_or_else(|| drops::unbuildable(kind))
@@ -93,15 +141,54 @@ fn string(base64: &Json, encoding: &Json) -> Option<Value> {
     Some(Value::Str(Str::from_bytes(bytes, encoding)))
 }
 
-fn pairs(json: &Json) -> Option<Hash> {
+fn pairs(json: &Json, open: &mut Open) -> Option<Hash> {
     let mut hash = Hash::new();
     for pair in json.as_array()? {
         match pair.as_array()?.as_slice() {
-            [key, item] => hash.insert(value(key), value(item)),
+            [key, item] => {
+                let key = rebuild(key, open);
+                hash.insert(key, rebuild(item, open));
+            }
             _ => return None,
         }
     }
     Some(hash)
+}
+
+/// A hash from its `[[key, value], ...]` pairs.
+fn hash(pairs_json: &Json, open: &mut Open) -> Value {
+    pairs(pairs_json, open).map_or_else(|| drops::unbuildable("Hash"), Value::from)
+}
+
+/// The plain value of a subclass of String, Array or Hash. It is the object itself, so it is
+/// rebuilt as part of the object and not as a value the object encloses.
+fn base_value(json: &Json, open: &mut Open) -> Value {
+    match json {
+        Json::Array(items) => array(items, open),
+        Json::Object(fields) if fields.get(MARK).and_then(Json::as_str) == Some("Hash") => {
+            hash(fields.get("pairs").unwrap_or(&Json::Null), open)
+        }
+        other => rebuild(other, open),
+    }
+}
+
+/// Whether a document holds a string, plain or marked.
+fn is_string(json: &Json) -> bool {
+    match json {
+        Json::String(_) => true,
+        Json::Object(fields) => fields.get(MARK).and_then(Json::as_str) == Some("String"),
+        _ => false,
+    }
+}
+
+/// A reference to the value `up` levels around it, which gets its target when that value is
+/// rebuilt. `None` when there is no such level.
+fn circular(up: &Json, open: &mut Open) -> Option<Value> {
+    let up = usize::try_from(up.as_u64()?).ok()?;
+    let waiting = open.len().checked_sub(up)?;
+    let reference = Arc::new(Backref::default());
+    open.get_mut(waiting)?.push(reference.clone());
+    Some(Value::Object(reference))
 }
 
 fn range(begin: &Json, end: &Json, exclude_end: &Json) -> Option<Value> {

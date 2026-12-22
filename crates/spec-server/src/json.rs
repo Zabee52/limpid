@@ -1,0 +1,306 @@
+//! liquid-spec's `json` test filter: `JsonFilter` in `lib/liquid/spec/test_filters.rb`, and what
+//! the json gem writes for the data it hands over.
+//!
+//! The filter works in the source's two passes, so that the first failure is the one Ruby
+//! reports. [`as_json`] is `item_as_json`: it turns the value into arrays, hashes and scalars.
+//! [`generate`] is `JSON.generate` with the gem's defaults: no spaces, nothing escaped but
+//! quotes, backslashes and control characters, 100 levels of nesting, and neither `NaN` nor
+//! `Infinity`.
+//!
+//! The gem writes a float's digits with Grisu2, which for about one float in two hundred does
+//! not find the shortest digits, as in `9.999999999999999e+22` for `1e23`. This writes the
+//! shortest digits.
+
+use std::sync::Arc;
+
+use limpid::value::{self, to_liquid};
+use limpid::{Context, Encoding, Error, Hash, Object, Str, Value};
+
+use crate::markers::{BigDecimal, RubyClass};
+use crate::ruby::{Instance, Kind, as_hash, ruby_to_s};
+
+/// `JSON.generate`'s `max_nesting`.
+const MAX_NESTING: usize = 100;
+
+/// How deep [`as_json`] follows a value before it reports what Ruby reports when its stack is
+/// full. No value a spec or a template makes is this deep.
+const MAX_DEPTH: usize = 256;
+
+/// `input.to_s` for a `BigDecimal`, and `item_as_json(input).to_json` for anything else.
+pub fn json(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
+    if let Some(decimal) = input.downcast::<BigDecimal>() {
+        return Ok(Value::str(decimal.scientific()));
+    }
+    let data = as_json(&input, &mut Vec::new(), cx)?;
+    let mut out = String::new();
+    generate(&data, 0, &mut out, cx)?;
+    Ok(Value::str(out))
+}
+
+/// Whether Ruby's `item.respond_to?(:to_liquid)` holds. A class has no `to_liquid`, and neither
+/// has an object that is no drop unless its class defines one.
+fn responds_to_liquid(item: &Value) -> bool {
+    match item.downcast::<Instance>() {
+        Some(instance) => {
+            instance.class().kind != Kind::Plain || instance.class().to_liquid.is_some()
+        }
+        None => item.downcast::<RubyClass>().is_none(),
+    }
+}
+
+/// `item_as_json`: the item after `to_liquid`, as data. A hash keeps its keys, anything with
+/// `to_a` becomes an array, any other drop becomes the hash that says it is not allowed, and
+/// what is left is written by the gem: a scalar as itself, an object as its `to_s`.
+///
+/// `open` holds the arrays and hashes being walked, by address. One that holds itself never
+/// ends in Ruby either: its stack fills up.
+fn as_json(item: &Value, open: &mut Vec<*const ()>, cx: &mut Context) -> Result<Value, Error> {
+    let item = if responds_to_liquid(item) { to_liquid(item.clone(), cx)? } else { item.clone() };
+    if let Some(hash) = as_hash(&item) {
+        enter(open, std::ptr::from_ref(hash).cast())?;
+        let mut plain = Hash::new();
+        for (key, value) in hash.iter() {
+            plain.insert(key.clone(), as_json(value, open, cx)?);
+        }
+        open.pop();
+        return Ok(Value::from(plain));
+    }
+    let items = match &item {
+        Value::Array(items) => {
+            enter(open, Arc::as_ptr(items).cast())?;
+            items.to_vec()
+        }
+        Value::Range(range) if range.end.is_none() => {
+            let cause = "cannot convert endless range to an array";
+            return Err(Error::internal_with_class("RangeError", cause));
+        }
+        Value::Range(_) => return value::items(&item, cx).map(Value::array),
+        Value::Object(object) => match object_as_json(&item, object.as_ref(), cx)? {
+            Ok(items) => {
+                enter(open, Arc::as_ptr(object).cast())?;
+                items
+            }
+            Err(scalar) => return Ok(scalar),
+        },
+        scalar => return Ok(scalar.clone()),
+    };
+    let plain: Result<Vec<_>, _> = items.iter().map(|item| as_json(item, open, cx)).collect();
+    open.pop();
+    plain.map(Value::array)
+}
+
+/// An object as data: `Ok` with its items when it has `to_a`, and `Err` with what stands for
+/// it otherwise.
+fn object_as_json(
+    item: &Value,
+    object: &dyn Object,
+    cx: &mut Context,
+) -> Result<Result<Vec<Value>, Value>, Error> {
+    if let Some(decimal) = item.downcast::<BigDecimal>() {
+        return Ok(Err(Value::str(decimal.scientific())));
+    }
+    let not_allowed = || Value::hash([("error", Value::str("json not allowed for this object"))]);
+    Ok(match item.downcast::<Instance>().map(|instance| instance.class().kind) {
+        // `Enumerable#to_a`
+        Some(Kind::EnumerableDrop) => object.slice(0, None, cx)?.ok_or_else(not_allowed),
+        Some(Kind::Drop) => Err(not_allowed()),
+        // `Object#to_json` is the JSON of `to_s`.
+        Some(Kind::Plain) => Err(Value::Str(object.to_s(cx)?)),
+        None if item.downcast::<RubyClass>().is_some() => Err(Value::Str(object.to_s(cx)?)),
+        None => Err(not_allowed()),
+    })
+}
+
+/// Opens an array, a hash or a collection, unless it is open already or the walk is too deep.
+fn enter(open: &mut Vec<*const ()>, address: *const ()) -> Result<(), Error> {
+    if open.len() >= MAX_DEPTH || open.iter().any(|known| std::ptr::eq(*known, address)) {
+        return Err(Error::internal_with_class("SystemStackError", "stack level too deep"));
+    }
+    open.push(address);
+    Ok(())
+}
+
+fn generator_error(cause: impl Into<String>) -> Error {
+    Error::internal_with_class("JSON::GeneratorError", cause)
+}
+
+/// `JSON.generate` for data [`as_json`] made. `depth` counts the arrays and hashes around
+/// `data`.
+fn generate(data: &Value, depth: usize, out: &mut String, cx: &mut Context) -> Result<(), Error> {
+    let inner = depth.saturating_add(1);
+    let nest = |out: &mut String, bracket: char| {
+        if inner > MAX_NESTING {
+            let cause = format!(
+                "nesting of {inner} is too deep. Did you try to serialize objects with circular \
+                 references?"
+            );
+            return Err(Error::internal_with_class("JSON::NestingError", cause));
+        }
+        out.push(bracket);
+        Ok(())
+    };
+    match data {
+        Value::Nil => out.push_str("null"),
+        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+        Value::Int(n) => out.push_str(&n.to_string()),
+        Value::Float(f) => float(*f, out)?,
+        Value::Str(text) => string(text, out)?,
+        Value::Array(items) => {
+            nest(out, '[')?;
+            for (at, item) in items.iter().enumerate() {
+                out.push_str(if at == 0 { "" } else { "," });
+                generate(item, inner, out, cx)?;
+            }
+            out.push(']');
+        }
+        Value::Hash(hash) => {
+            nest(out, '{')?;
+            for (at, (key, item)) in hash.iter().enumerate() {
+                out.push_str(if at == 0 { "" } else { "," });
+                // A key that is no string is written as its `to_s`.
+                string(&ruby_to_s(key, cx)?, out)?;
+                out.push(':');
+                generate(item, inner, out, cx)?;
+            }
+            out.push('}');
+        }
+        // `as_json` leaves none of these. The gem writes an object it does not know as its
+        // `to_s`.
+        other => string(&ruby_to_s(other, cx)?, out)?,
+    }
+    Ok(())
+}
+
+/// A string between quotes. The gem takes UTF-8 and binary that reads as UTF-8, and asks Ruby
+/// to transcode the rest, which fails at the first byte that is not ASCII.
+fn string(text: &Str, out: &mut String) -> Result<(), Error> {
+    let Ok(valid) = std::str::from_utf8(text.as_bytes()) else {
+        return Err(generator_error(match text.encoding() {
+            Encoding::Binary => {
+                let byte = text.as_bytes().iter().find(|byte| !byte.is_ascii()).copied();
+                format!("\"\\x{:02X}\" from ASCII-8BIT to UTF-8", byte.unwrap_or_default())
+            }
+            Encoding::Utf8 | Encoding::UsAscii => {
+                "source sequence is illegal/malformed utf-8".to_string()
+            }
+        }));
+    };
+    out.push('"');
+    for c in valid.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    Ok(())
+}
+
+/// A float as the gem lays its digits out: a whole number below `1e15` in full with `.0`, a
+/// fraction in full unless it starts more than nine zeros after the point, and everything else
+/// as `1.5e+300`, without `.0` and without padding the exponent.
+fn float(f: f64, out: &mut String) -> Result<(), Error> {
+    if !f.is_finite() {
+        return Err(generator_error(format!("{} not allowed in JSON", value::float_to_s(f))));
+    }
+    out.push_str(if f.is_sign_negative() { "-" } else { "" });
+    if f == 0.0 {
+        out.push_str("0.0");
+        return Ok(());
+    }
+    // Rust's `{:e}` writes the shortest digits that read back as the same float: `1.2345e-5`.
+    let scientific = format!("{:e}", f.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+    // The value is DIGITS times ten to this power.
+    let scale = exponent.saturating_sub(count.saturating_sub(1));
+    let zeros = |count: i32| "0".repeat(usize::try_from(count).unwrap_or(0));
+    if scale >= 0 && exponent < 15 {
+        out.push_str(&digits);
+        out.push_str(&zeros(scale));
+        out.push_str(".0");
+    } else if scale < 0 && (scale > -7 || exponent.abs() < 10) {
+        match digits.split_at_checked(usize::try_from(exponent.saturating_add(1)).unwrap_or(0)) {
+            Some((whole, fraction)) if !whole.is_empty() => {
+                out.push_str(whole);
+                out.push('.');
+                out.push_str(fraction);
+            }
+            _ => {
+                out.push_str("0.");
+                out.push_str(&zeros(exponent.saturating_neg().saturating_sub(1)));
+                out.push_str(&digits);
+            }
+        }
+    } else {
+        let (first, rest) = digits.split_at_checked(1).unwrap_or((&digits, ""));
+        out.push_str(first);
+        if !rest.is_empty() {
+            out.push('.');
+            out.push_str(rest);
+        }
+        out.push_str(&format!("e{exponent:+}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(f: f64) -> String {
+        let mut out = String::new();
+        float(f, &mut out).expect("a finite float");
+        out
+    }
+
+    #[test]
+    fn a_float_is_laid_out_as_the_json_gem_does() {
+        let cases = [
+            (1.0, "1.0"),
+            (-0.0, "-0.0"),
+            (0.1, "0.1"),
+            (100.0, "100.0"),
+            (1e14, "100000000000000.0"),
+            (1e15, "1e+15"),
+            (1e22, "1e+22"),
+            (0.001, "0.001"),
+            (1e-5, "0.00001"),
+            (1e-7, "0.0000001"),
+            (1e-9, "0.000000001"),
+            (1e-10, "1e-10"),
+            (2.5e-5, "0.000025"),
+            (0.000123456, "0.000123456"),
+            (1.5e300, "1.5e+300"),
+            (-2.5, "-2.5"),
+            (123456789.12345679, "123456789.12345679"),
+            (5e-324, "5e-324"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (1.2345678901234568e17, "1.2345678901234568e+17"),
+            (9.007199254740992e15, "9.007199254740992e+15"),
+        ];
+        for (f, expected) in cases {
+            assert_eq!(written(f), expected);
+        }
+    }
+
+    #[test]
+    fn a_string_is_escaped_as_the_json_gem_does() {
+        let mut out = String::new();
+        string(&Str::new("q\"b\\n\n\u{1}\u{1f}\u{7f}é</script>"), &mut out).expect("valid text");
+        assert_eq!(out, "\"q\\\"b\\\\n\\n\\u0001\\u001f\u{7f}é</script>\"");
+
+        let binary = Str::from_bytes(vec![b'a', 0xff], Encoding::Binary);
+        let error = string(&binary, &mut String::new()).expect_err("no UTF-8");
+        assert_eq!(error.cause(), Some("\"\\xFF\" from ASCII-8BIT to UTF-8"));
+    }
+}
