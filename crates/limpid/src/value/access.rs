@@ -33,7 +33,9 @@ pub fn lookup(
         }
         Value::Array(items) => {
             if let Value::Int(index) = key {
-                return Ok(Some(at(items, index).cloned().unwrap_or(Value::Nil)));
+                // Ruby's `Array#[]` takes a C `long`, and refuses an integer that is none.
+                let found = position(items.len(), c_long(index)?).and_then(|at| items.get(at));
+                return Ok(Some(found.cloned().unwrap_or(Value::Nil)));
             }
         }
         _ => {}
