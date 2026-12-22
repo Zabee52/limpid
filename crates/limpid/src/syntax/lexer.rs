@@ -72,17 +72,37 @@ fn find(bytes: &[u8], from: usize, found: impl Fn(u8, u8) -> bool) -> Option<usi
         .map(|offset| from.saturating_add(offset))
 }
 
+/// Finds the `%}` that closes a tag. The lexer only moves forward, so once a search has run to
+/// the end of the source without finding one, no later search can, and none reads the source
+/// again. Without this, a source of unclosed `{%` would be read once for each of them.
+#[derive(Default)]
+struct TagCloser {
+    none_left: bool,
+}
+
+impl TagCloser {
+    fn find(&mut self, bytes: &[u8], from: usize) -> Option<usize> {
+        if self.none_left {
+            return None;
+        }
+        let close = find(bytes, from, |a, b| a == b'%' && b == b'}');
+        self.none_left = close.is_none();
+        close
+    }
+}
+
 /// The reference's tokenizer, byte for byte. An unclosed `{%` is the token `{%`, and the text
 /// goes on after it. An unclosed `{{` is the token `{{` and swallows the rest of the source.
 fn document_spans(bytes: &[u8]) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut at = 0usize;
+    let mut closer = TagCloser::default();
     while at < bytes.len() {
         let start = at;
         let opener = (bytes.get(at).copied(), bytes.get(at.saturating_add(1)).copied());
         let end = match opener {
-            (Some(b'{'), Some(b'%')) => tag_end(bytes, start, start.saturating_add(2)),
-            (Some(b'{'), Some(b'{')) => variable_end(bytes, start),
+            (Some(b'{'), Some(b'%')) => tag_end(bytes, start, &mut closer),
+            (Some(b'{'), Some(b'{')) => variable_end(bytes, start, &mut closer),
             _ => {
                 let search_from = if opener.0 == Some(b'{') { at.saturating_add(1) } else { at };
                 let end = find(bytes, search_from, |a, b| a == b'{' && (b == b'{' || b == b'%'))
@@ -98,22 +118,19 @@ fn document_spans(bytes: &[u8]) -> Vec<Range<usize>> {
     spans
 }
 
-/// Where a tag token that opened at `start` ends and where lexing resumes. `from` is where the
-/// search for `%}` begins.
-fn tag_end(bytes: &[u8], start: usize, from: usize) -> (usize, usize) {
-    match find(bytes, from, |a, b| a == b'%' && b == b'}') {
+/// Where a tag token that opened at `start` ends and where lexing resumes.
+fn tag_end(bytes: &[u8], start: usize, closer: &mut TagCloser) -> (usize, usize) {
+    let after_opener = start.saturating_add(2);
+    match closer.find(bytes, after_opener) {
         Some(close) => {
             let end = close.saturating_add(2);
             (end, end)
         }
-        None => {
-            let after_opener = start.saturating_add(2);
-            (after_opener, after_opener)
-        }
+        None => (after_opener, after_opener),
     }
 }
 
-fn variable_end(bytes: &[u8], start: usize) -> (usize, usize) {
+fn variable_end(bytes: &[u8], start: usize, closer: &mut TagCloser) -> (usize, usize) {
     let unclosed = (start.saturating_add(2), bytes.len());
     let mut at = start.saturating_add(2);
     loop {
@@ -139,7 +156,7 @@ fn variable_end(bytes: &[u8], start: usize) -> (usize, usize) {
             (Some(b'}'), _) => return (after, after),
             (Some(b'{'), b'%') => {
                 // A tag opens inside: the token runs to the end of that tag.
-                return match find(bytes, after.saturating_add(1), |a, b| a == b'%' && b == b'}') {
+                return match closer.find(bytes, after.saturating_add(1)) {
                     Some(close) => {
                         let end = close.saturating_add(2);
                         (end, end)

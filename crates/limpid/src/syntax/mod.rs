@@ -9,7 +9,7 @@ mod tokens;
 
 pub use block::{Ended, TagParser, TagToken, closing_tag, liquid_line, tag_token, trims_after};
 pub(crate) use block::{Slots, parse_document};
-pub use expr::{Condition, Expr, Operand, Variable, literal_list_key};
+pub use expr::{Condition, Expr, Operand, Variable, keyword_pairs, literal_list_key};
 pub use tokens::{TokenKind, Tokens};
 
 /// How strictly markup is read. Ruby Liquid's `error_mode`.

@@ -1,6 +1,7 @@
 //! The one expression parser, which both grammar families hand an expression's text to, and
 //! the three handles a tag holds: `Expr`, `Variable` and `Condition`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::legacy;
@@ -214,22 +215,24 @@ fn parse_number(markup: &str) -> Option<Value> {
     (starts_as_number && only_digits_and_dots).then(|| Value::Float(string_to_f64(bytes)))
 }
 
-/// The end of the balanced bracket group that opens at `at`.
-fn bracket_group(bytes: &[u8], at: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (offset, byte) in bytes.get(at..)?.iter().enumerate() {
+/// Where the balanced bracket group that opens at each `[` ends, found in one pass, so that
+/// markup full of brackets that never close is not read once for each of them. A `]` with
+/// nothing open is skipped, and a `[` that never closes has no entry.
+fn bracket_groups(bytes: &[u8]) -> HashMap<usize, usize> {
+    let mut open = Vec::new();
+    let mut groups = HashMap::new();
+    for (at, byte) in bytes.iter().enumerate() {
         match byte {
-            b'[' => depth = depth.saturating_add(1),
+            b'[' => open.push(at),
             b']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(at.saturating_add(offset).saturating_add(1));
+                if let Some(start) = open.pop() {
+                    groups.insert(start, at.saturating_add(1));
                 }
             }
             _ => {}
         }
     }
-    None
+    groups
 }
 
 /// The reference's `VariableParser` scanned over the markup: bracket groups and runs of word
@@ -237,11 +240,12 @@ fn bracket_group(bytes: &[u8], at: usize) -> Option<usize> {
 fn lookup_pieces(markup: &str) -> Vec<&str> {
     let bytes = markup.as_bytes();
     let is_segment = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let groups = bracket_groups(bytes);
     let mut pieces = Vec::new();
     let mut at = 0usize;
     while let Some(&byte) = bytes.get(at) {
         let end = if byte == b'[' {
-            bracket_group(bytes, at)
+            groups.get(&at).copied()
         } else if is_segment(byte) {
             let mut end = at.saturating_add(1);
             while bytes.get(end).copied().is_some_and(is_segment) {
@@ -298,17 +302,26 @@ fn parse_lookup(markup: &str, depth: usize) -> Result<Expr, Error> {
 struct FilterCall {
     name: String,
     positional: Vec<Expr>,
-    /// In the order first written. A key written twice keeps its first place and last value.
+    /// In the order first written, each key once: see [`keyword_pairs`].
     keywords: Vec<(String, Expr)>,
 }
 
-impl FilterCall {
-    fn set_keyword(&mut self, key: String, value: Expr) {
-        match self.keywords.iter_mut().find(|(existing, _)| *existing == key) {
-            Some(entry) => entry.1 = value,
-            None => self.keywords.push((key, value)),
+/// Folds `key: value` pairs as written into what a Ruby hash keeps of them: a key written
+/// twice keeps its first place and its last value. A filter's keyword arguments and the
+/// attributes of `include` and `render` go through it, in one pass however many there are.
+pub fn keyword_pairs(written: Vec<(String, Expr)>) -> Vec<(String, Expr)> {
+    let mut places: HashMap<String, usize> = HashMap::with_capacity(written.len());
+    let mut pairs: Vec<(String, Expr)> = Vec::with_capacity(written.len());
+    for (key, value) in written {
+        match places.get(&key).and_then(|&place| pairs.get_mut(place)) {
+            Some(pair) => pair.1 = value,
+            None => {
+                places.insert(key.clone(), pairs.len());
+                pairs.push((key, value));
+            }
         }
     }
+    pairs
 }
 
 /// What `{{ }}`, `echo` and the right side of `assign` hold: an expression and the filters it
@@ -350,6 +363,7 @@ impl Variable {
                     }
                 }
             }
+            call.keywords = keyword_pairs(call.keywords);
             variable.filters.push(call);
         }
         tokens.finish()?;
@@ -382,7 +396,7 @@ fn strict2_argument(tokens: &mut Tokens, call: &mut FilterCall) -> Result<(), Er
         let key = tokens.consume(TokenKind::Id)?;
         tokens.consume(TokenKind::Colon)?;
         let value = Expr::parse(&tokens.expression()?)?;
-        call.set_keyword(key, value);
+        call.keywords.push((key, value));
     } else {
         call.positional.push(Expr::parse(&tokens.expression()?)?);
     }
@@ -400,7 +414,7 @@ fn strict_argument(tokens: &mut Tokens, call: &mut FilterCall) -> Result<(), Err
     }
     text.push_str(&tokens.expression()?);
     match legacy::just_attribute(&text) {
-        Some((key, value)) => call.set_keyword(key.to_string(), Expr::parse(value)?),
+        Some((key, value)) => call.keywords.push((key.to_string(), Expr::parse(value)?)),
         None => call.positional.push(Expr::parse(&text)?),
     }
     Ok(())

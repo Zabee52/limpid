@@ -2,7 +2,7 @@
 //! sets the caller's variables. `render` shares the argument parsing below.
 
 use crate::error::{Error, ErrorKind};
-use crate::syntax::{TokenKind, Tokens, legacy};
+use crate::syntax::{TokenKind, Tokens, keyword_pairs, legacy};
 use crate::value::Value;
 use crate::{Construct, Context, EnvironmentBuilder, Expr, Grammar, Node, Output, TagParser};
 
@@ -23,13 +23,6 @@ pub(super) struct PartialArgs {
     pub attributes: Vec<(String, Expr)>,
 }
 
-fn set_attribute(attributes: &mut Vec<(String, Expr)>, key: String, value: Expr) {
-    match attributes.iter_mut().find(|(existing, _)| *existing == key) {
-        Some(entry) => entry.1 = value,
-        None => attributes.push((key, value)),
-    }
-}
-
 /// Reads the arguments under the token grammar, after the template name, to the end.
 pub(super) fn token_args(tokens: &mut Tokens) -> Result<PartialArgs, Error> {
     let for_loop = tokens.accept_id("for");
@@ -40,11 +33,11 @@ pub(super) fn token_args(tokens: &mut Tokens) -> Result<PartialArgs, Error> {
     while tokens.look(TokenKind::Id) {
         let key = tokens.consume_any();
         tokens.consume(TokenKind::Colon)?;
-        set_attribute(&mut attributes, key, tokens.expr()?);
+        attributes.push((key, tokens.expr()?));
         tokens.accept(TokenKind::Comma);
     }
     tokens.finish()?;
-    Ok(PartialArgs { variable, for_loop, alias, attributes })
+    Ok(PartialArgs { variable, for_loop, alias, attributes: keyword_pairs(attributes) })
 }
 
 /// Reads the arguments under the legacy grammar from what its pattern matched.
@@ -55,13 +48,13 @@ pub(super) fn legacy_args(
     let variable = matched.with.map(|(_, text)| Expr::parse(text)).transpose()?;
     let mut attributes = Vec::new();
     for (key, value) in legacy::attributes(markup) {
-        set_attribute(&mut attributes, key.to_string(), Expr::parse(value)?);
+        attributes.push((key.to_string(), Expr::parse(value)?));
     }
     Ok(PartialArgs {
         variable,
         for_loop: matched.with.is_some_and(|(keyword, _)| keyword == "for"),
         alias: matched.alias.map(str::to_string),
-        attributes,
+        attributes: keyword_pairs(attributes),
     })
 }
 
