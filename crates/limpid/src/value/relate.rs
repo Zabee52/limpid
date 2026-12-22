@@ -6,7 +6,7 @@ use std::hash::{Hash as _, Hasher};
 use std::sync::Arc;
 
 use super::{Int, Value, compare_int_float, float_to_s, to_s};
-use crate::error::Error;
+use crate::error::{Error, comparison_failed};
 use crate::render::Context;
 
 /// How deep the relations follow nested arrays and hashes before they give up.
@@ -130,8 +130,20 @@ fn feed(value: &Value, hasher: &mut impl Hasher, depth: usize) {
             range.exclusive.hash(hasher);
         }
         Value::Array(items) => items.iter().for_each(|item| feed(item, hasher, deeper)),
-        // Entry order does not matter to hash equality, so it must not matter here.
-        Value::Hash(hash) => hash.len().hash(hasher),
+        // Entry order does not matter to hash equality, so it must not matter here: each entry
+        // is hashed on its own and the sum is fed. Hashes that differ must still hash apart,
+        // or `uniq` over many of them compares every pair.
+        Value::Hash(hash) => {
+            let mut entries = 0u64;
+            for (key, value) in hash.iter() {
+                let mut entry = std::collections::hash_map::DefaultHasher::new();
+                feed(key, &mut entry, deeper);
+                feed(value, &mut entry, deeper);
+                entries = entries.wrapping_add(entry.finish());
+            }
+            hash.len().hash(hasher);
+            entries.hash(hasher);
+        }
         Value::Object(object) => (Arc::as_ptr(object) as *const () as usize).hash(hasher),
     }
 }
@@ -213,12 +225,14 @@ pub fn order(left: &Value, right: &Value, op: OrderOp, cx: &mut Context) -> Resu
         None if matches!(left, Value::Object(_)) || matches!(right, Value::Object(_)) => Ok(false),
         // A NaN compares false with everything, and raises nothing.
         None if is_number(left) && is_number(right) => Ok(false),
-        None => Err(Error::argument(format!(
-            "comparison of {} with {} failed",
-            left.class_name(),
-            comparison_operand(right)
-        ))),
+        None => Err(cannot_compare(left, right)),
     }
+}
+
+/// The error Ruby raises when it is asked to order two values that have no order: by `<` and
+/// its relatives in a condition, and by a sort whose block has no answer for two items.
+pub(crate) fn cannot_compare(left: &Value, right: &Value) -> Error {
+    comparison_failed(left.class_name(), &comparison_operand(right))
 }
 
 fn is_number(value: &Value) -> bool {
@@ -337,4 +351,20 @@ pub fn is_blank(value: &Value, cx: &mut Context) -> Result<bool, Error> {
         },
         _ => false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hash_hashes_by_its_entries_in_any_order() {
+        let ab = Value::hash([("a", Value::from(1)), ("b", Value::from(2))]);
+        let ba = Value::hash([("b", Value::from(2)), ("a", Value::from(1))]);
+        let other = Value::hash([("a", Value::from(1)), ("b", Value::from(3))]);
+        assert!(key_eq(&ab, &ba));
+        assert_eq!(key_hash(&ab), key_hash(&ba));
+        assert!(!key_eq(&ab, &other));
+        assert_ne!(key_hash(&ab), key_hash(&other));
+    }
 }
