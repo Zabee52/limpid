@@ -1,10 +1,10 @@
 //! Times as a host uses them, through the public API alone: `Time` and `Date` as values, the
-//! clock and the zone of a render, and `to_time` for a host's own filter.
+//! clock and the zone of a render, and `to_date` for a host's own filter.
 
 // Tests assert with unwrap.
 #![allow(clippy::unwrap_used)]
 
-use limpid::value::{Date, Time, to_time};
+use limpid::value::{Date, Temporal, Time, to_date};
 use limpid::{
     Arity, Environment, ErrorKind, ParseOptions, RenderMode, RenderOptions, Str, Timestamp, Value,
 };
@@ -15,13 +15,16 @@ const NOW: Timestamp = Timestamp { seconds: 1_704_067_318, nanos: 0 };
 fn environment() -> Environment {
     Environment::builder()
         // A host's own filter over anything the `date` filter takes.
-        .filter_fn("iso8601", Arity::exactly(0), |input, _args, cx| match to_time(&input, cx)? {
-            Some(time) => time.strftime(&Str::new("%Y-%m-%dT%H:%M:%S%:z")).map(Value::Str),
+        .filter_fn("iso8601", Arity::exactly(0), |input, _args, cx| match to_date(&input, cx)? {
+            Some(date) => date.strftime(&Str::new("%Y-%m-%dT%H:%M:%S%:z")).map(Value::Str),
             None => Ok(input),
         })
+        // And one that needs the moment, which a date is not.
         .filter_fn("epoch", Arity::exactly(0), |input, _args, cx| {
-            let seconds = to_time(&input, cx)?.and_then(|time| time.unix_seconds());
-            Ok(seconds.map_or(Value::Nil, Value::from))
+            Ok(match to_date(&input, cx)? {
+                Some(Temporal::Time(time)) => time.unix_seconds().into(),
+                Some(Temporal::Date(_)) | None => Value::Nil,
+            })
         })
         .build()
 }
@@ -88,6 +91,85 @@ fn times_compare_by_the_instant_and_dates_by_the_day() {
     assert_eq!(show("{% if day == midnight %}same{% else %}other{% endif %}"), "other");
     let text = "{% if created_at == '2024-01-01 00:01:58 UTC' %}same{% else %}other{% endif %}";
     assert_eq!(show(text), "other");
+}
+
+/// Ruby's Time and Date are `Comparable`: against a value they have no order with they raise,
+/// where a drop answers false. A date reads a number as an astronomical Julian day.
+#[test]
+fn a_time_ordered_against_another_kind_of_value_is_an_error() {
+    let show = |source: &str| render(source, times(), RenderOptions::default());
+    let failed = |left: &str, right: &str| {
+        format!("Liquid error (line 1): comparison of {left} with {right} failed")
+    };
+    assert_eq!(show("{% if created_at < 5 %}y{% endif %}"), failed("Time", "5"));
+    assert_eq!(show("{% if 5 < created_at %}y{% endif %}"), failed("Integer", "Time"));
+    assert_eq!(show("{% if created_at > 'a' %}y{% endif %}"), failed("Time", "String"));
+    assert_eq!(show("{% if created_at >= 1.5 %}y{% endif %}"), failed("Time", "1.5"));
+    assert_eq!(show("{% if created_at < day %}y{% endif %}"), failed("Time", "Date"));
+    assert_eq!(show("{% if day < created_at %}y{% endif %}"), failed("Date", "Time"));
+    assert_eq!(show("{% if day > 'a' %}y{% endif %}"), failed("Date", "String"));
+    assert_eq!(show("{% if 5 < day %}y{% endif %}"), failed("Integer", "Date"));
+    // Nil has no `<` at all, so nothing is compared.
+    assert_eq!(show("{% if created_at > nope %}y{% else %}n{% endif %}"), "n");
+
+    // 2001-02-03 starts at the astronomical Julian day 2451943.5.
+    assert_eq!(show("{% if day > 5 %}later{% endif %}"), "later");
+    assert_eq!(show("{% if day < 2451944 %}earlier{% endif %}"), "earlier");
+    assert_eq!(show("{% if day == 2451943.5 %}same{% endif %}"), "same");
+    assert_eq!(show("{% if 2451943.5 == day %}same{% endif %}"), "same");
+    assert_eq!(show("{% if day == 2451943 %}same{% else %}other{% endif %}"), "other");
+}
+
+/// Ruby's `Time#eql?` and `Date#eql?` go by the instant and by the day, so two equal times
+/// are one hash key, one item to `uniq` and one name to `cycle`.
+#[test]
+fn equal_times_are_one_key() {
+    let noon = || Time::utc(1_704_110_400, 0);
+    let in_seoul = Time::at(1_704_110_400, 0, 32_400);
+    let day = || Value::from(Date::new(2024, 1, 1).unwrap());
+    let by_time: limpid::value::Hash =
+        [(Value::from(noon()), Value::str("found")), (day(), Value::str("day"))]
+            .into_iter()
+            .collect();
+    let globals = Value::hash([
+        ("times", Value::array([noon().into(), noon().into(), in_seoul.clone().into()])),
+        ("days", Value::array([day(), day()])),
+        ("by_time", Value::from(by_time)),
+        ("noon", noon().into()),
+        ("in_seoul", in_seoul.into()),
+        ("day", day()),
+    ]);
+    let show = |source: &str| render(source, globals.clone(), RenderOptions::default());
+    assert_eq!(show("{{ times | uniq | size }}|{{ days | uniq | join: ',' }}"), "1|2024-01-01");
+    assert_eq!(show("{{ by_time[in_seoul] }}|{{ by_time[day] }}"), "found|day");
+    assert_eq!(show("{% if by_time contains in_seoul %}has{% endif %}"), "has");
+    assert_eq!(show("{% cycle noon: 1, 2 %}{% cycle in_seoul: 1, 2 %}"), "12");
+}
+
+/// An array filter given a time iterates Ruby's `Time#to_a`, and one given a date the date.
+#[test]
+fn an_array_filter_reads_a_time_as_its_fields() {
+    let show = |source: &str| render(source, times(), RenderOptions::default());
+    assert_eq!(show("{{ created_at | join: ' ' }}"), "58 1 0 1 1 2024 1 1 false UTC");
+    assert_eq!(show("{{ in_new_york | join: ' ' }}"), "58 1 19 31 12 2023 0 365 false ");
+    assert_eq!(show("{{ in_seoul | reverse | first }}|{{ created_at | sum }}"), "KST|2087");
+    // `first` and `last` ask Ruby's method of that name, which a time does not have.
+    assert_eq!(show("[{{ in_seoul | last }}]"), "[]");
+    assert_eq!(show("{{ day | join: ' ' }}|{{ day | sum }}"), "2001-02-03|0");
+}
+
+/// A time is no drop: under strict variables a property it does not have is an undefined
+/// variable, as it is on a number, and not a drop's undefined method.
+#[test]
+fn a_property_of_a_time_is_an_undefined_variable_when_variables_are_strict() {
+    for source in ["{{ created_at.year }}", "{{ day.year }}"] {
+        let options =
+            RenderOptions { mode: RenderMode::Raise, strict_variables: true, ..at(None, 0) };
+        let template = environment().parse(source, &ParseOptions::default()).unwrap();
+        let error = template.render(&times(), options).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UndefinedVariable, "{source}");
+        assert_eq!(error.message(), "undefined variable year");
+    }
 }
 
 /// Ruby's Time and Date have no `[]`, so a filter that reads a property of each item finds
@@ -171,10 +253,14 @@ fn a_host_filter_reads_a_time_from_whatever_the_date_filter_takes() {
         show("{{ 0 | iso8601 }}|{{ 'now' | iso8601 }}"),
         "1970-01-01T01:00:00+01:00|2024-01-01T01:01:58+01:00"
     );
-    assert_eq!(show("{{ 'never' | iso8601 }}|{{ day | iso8601 }}"), "never|2001-02-03");
+    // A date is formatted as the `date` filter formats one, with Ruby's `Date#strftime`.
     assert_eq!(
-        show("{{ created_at | epoch }}|{{ tea | epoch }}|{{ nil | epoch }}"),
-        "1704067318|981214200|"
+        show("{{ 'never' | iso8601 }}|{{ day | iso8601 }}"),
+        "never|2001-02-03T00:00:00+00:00"
+    );
+    assert_eq!(
+        show("{{ created_at | epoch }}|{{ tea | epoch }}|{{ nil | epoch }}|{{ day | epoch }}"),
+        "1704067318|981214200||"
     );
 
     let time = Time::at(1_704_067_318, 5, 32_400);

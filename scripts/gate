@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --quiet -- -D warnings
 cargo test --workspace --quiet
+# What the reference does beyond what liquid-spec samples: every case must agree with Ruby Liquid.
+TZ=UTC scripts/versus spec/cases/*.rb
 # Exits 1 on a failure that is not listed, and on a listed spec that now passes.
 scripts/spec --known-failures=spec/known_failures.txt >target/gate-spec.log 2>&1 || { tail -40 target/gate-spec.log; exit 1; }
 tail -3 target/gate-spec.log

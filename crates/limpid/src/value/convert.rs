@@ -1,7 +1,7 @@
 //! Conversions: the two Liquid conversion points and the three conversions to a number.
 
 use super::{
-    Decimal, Int, MathError, Number, Str, Time, Value, is_space_byte, strip_checked, to_s,
+    Decimal, Int, MathError, Number, Str, Value, is_space_byte, strip_checked, time_to_i, to_s,
 };
 use crate::error::{Error, invalid_integer, string_contains_null_byte};
 use crate::render::Context;
@@ -88,7 +88,7 @@ pub fn to_i(value: &Value) -> Option<Int> {
         Value::Int(n) => Some(n.clone()),
         Value::Float(f) => Int::from_f64(*f),
         Value::Str(s) => Some(string_to_i(s.as_bytes())),
-        Value::Object(_) => value.downcast::<Time>().map(Time::to_i),
+        Value::Object(_) => time_to_i(value),
         _ => None,
     }
 }

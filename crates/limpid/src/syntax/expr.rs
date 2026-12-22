@@ -97,8 +97,12 @@ impl Expr {
                         None if cx.strict_variables() => {
                             let key = value::to_s(&key, cx)?;
                             let key = key.to_string_lossy();
+                            // Only a drop has methods to miss: a time and a date have
+                            // no `[]`, like the values that are no objects.
                             return Err(match object {
-                                Value::Object(_) => undefined_drop_method(&key),
+                                Value::Object(_) if value::has_subscript(&object) => {
+                                    undefined_drop_method(&key)
+                                }
                                 _ => undefined_variable(&key),
                             });
                         }

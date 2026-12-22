@@ -5,11 +5,16 @@ use std::cmp::Ordering;
 use std::hash::{Hash as _, Hasher};
 use std::sync::Arc;
 
-use super::{Int, Value, compare_int_float, float_to_s, to_s};
-use crate::error::{Error, comparison_failed};
+use super::{
+    Int, Value, compare_int_float, float_to_s, is_temporal, temporal_key_eq, temporal_key_hash,
+    to_s,
+};
+use crate::error::{Error, comparison_failed, nesting_too_deep, unmatchable_string};
 use crate::render::Context;
 
-/// How deep the relations follow nested arrays and hashes before they give up.
+/// How deep `==` and `<=>` follow nested arrays and hashes. Two collections that are not one
+/// object and differ only below this are an error, `Nesting too deep`, where Ruby would go on
+/// until its own stack ran out.
 const MAX_DEPTH: usize = 256;
 
 /// Liquid's truth: everything but nil and false.
@@ -23,9 +28,6 @@ pub fn loose_eq(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
 }
 
 fn loose_eq_at(left: &Value, right: &Value, cx: &mut Context, depth: usize) -> Result<bool, Error> {
-    if depth > MAX_DEPTH {
-        return Ok(false);
-    }
     let deeper = depth.saturating_add(1);
     Ok(match (left, right) {
         (Value::Object(a), _) => match a.equals(right, cx)? {
@@ -46,9 +48,15 @@ fn loose_eq_at(left: &Value, right: &Value, cx: &mut Context, depth: usize) -> R
         (Value::Str(a), Value::Str(b)) => a.equals(b),
         (Value::Symbol(a), Value::Symbol(b)) => a == b,
         (Value::Range(a), Value::Range(b)) => a == b,
+        // Ruby asks whether two collections are one object before it reads either.
+        (Value::Array(a), Value::Array(b)) if Arc::ptr_eq(a, b) => true,
+        (Value::Hash(a), Value::Hash(b)) if Arc::ptr_eq(a, b) => true,
         (Value::Array(a), Value::Array(b)) => {
             if a.len() != b.len() {
                 return Ok(false);
+            }
+            if deeper > MAX_DEPTH {
+                return Err(nesting_too_deep());
             }
             for (x, y) in a.iter().zip(b.iter()) {
                 if !loose_eq_at(x, y, cx, deeper)? {
@@ -60,6 +68,9 @@ fn loose_eq_at(left: &Value, right: &Value, cx: &mut Context, depth: usize) -> R
         (Value::Hash(a), Value::Hash(b)) => {
             if a.len() != b.len() {
                 return Ok(false);
+            }
+            if deeper > MAX_DEPTH {
+                return Err(nesting_too_deep());
             }
             for (key, x) in a.iter() {
                 match b.get(key) {
@@ -73,33 +84,72 @@ fn loose_eq_at(left: &Value, right: &Value, cx: &mut Context, depth: usize) -> R
     })
 }
 
-/// Ruby's `eql?`, which hash keys and `uniq` use. `1`, `1.0` and `"1"` all differ, and an
-/// object equals only itself.
+/// Ruby's `eql?`, which hash keys and `uniq` use. `1`, `1.0` and `"1"` all differ. An object
+/// equals only itself, except a time or a date, which is equal to another of the same instant
+/// or day.
+///
+/// Ruby asks whether the two are one object before it looks inside either, so a value is its
+/// own key however deep it nests, in one step. Two values that are not one object are compared
+/// item by item, without recursion: a list a thousand levels deep is a key like any other.
 pub fn key_eq(left: &Value, right: &Value) -> bool {
     key_eq_at(left, right, 0)
 }
 
-fn key_eq_at(left: &Value, right: &Value, depth: usize) -> bool {
-    if depth > MAX_DEPTH {
-        return false;
+/// [`key_eq`] for a key looked up while two hashes are compared. `depth` counts hashes used as
+/// keys inside hash keys, the one nesting that still recurses, through that lookup. Past the
+/// cap such a key equals only itself.
+pub(super) fn key_eq_at(left: &Value, right: &Value, depth: usize) -> bool {
+    // The pairs still to compare. Most keys are no collection, and then nothing is put here.
+    let mut pending = Vec::new();
+    let mut pair = Some((left, right));
+    while let Some((left, right)) = pair {
+        if !key_eq_step(left, right, depth, &mut pending) {
+            return false;
+        }
+        pair = pending.pop();
     }
-    let deeper = depth.saturating_add(1);
+    true
+}
+
+/// Compares one pair, leaving the items of two collections in `pending`.
+fn key_eq_step<'a>(
+    left: &'a Value,
+    right: &'a Value,
+    depth: usize,
+    pending: &mut Vec<(&'a Value, &'a Value)>,
+) -> bool {
     match (left, right) {
         (Value::Nil, Value::Nil) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
+        // `-0.0` is the key `0.0` is. A NaN equals nothing, itself included, and Ruby finds
+        // one again only as the same object, which here is the same bits.
+        (Value::Float(a), Value::Float(b)) => a == b || a.to_bits() == b.to_bits(),
         (Value::Str(a), Value::Str(b)) => a.equals(b),
         (Value::Symbol(a), Value::Symbol(b)) => a == b,
         (Value::Range(a), Value::Range(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) if Arc::ptr_eq(a, b) => true,
         (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| key_eq_at(x, y, deeper))
+            if a.len() != b.len() {
+                return false;
+            }
+            pending.extend(a.iter().zip(b.iter()));
+            true
         }
+        (Value::Hash(a), Value::Hash(b)) if Arc::ptr_eq(a, b) => true,
         (Value::Hash(a), Value::Hash(b)) => {
-            a.len() == b.len()
-                && a.iter().all(|(key, x)| b.get(key).is_some_and(|y| key_eq_at(x, y, deeper)))
+            if a.len() != b.len() || depth >= MAX_DEPTH {
+                return false;
+            }
+            for (key, x) in a.iter() {
+                match b.get_at(key, depth.saturating_add(1)) {
+                    Some(y) => pending.push((x, y)),
+                    None => return false,
+                }
+            }
+            true
         }
-        (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b),
+        (Value::Object(a), Value::Object(b)) => Arc::ptr_eq(a, b) || temporal_key_eq(left, right),
         _ => false,
     }
 }
@@ -121,7 +171,8 @@ fn feed(value: &Value, hasher: &mut impl Hasher, depth: usize) {
         Value::Nil => {}
         Value::Bool(b) => b.hash(hasher),
         Value::Int(n) => n.hash(hasher),
-        Value::Float(f) => f.to_bits().hash(hasher),
+        // The two zeros are one key.
+        Value::Float(f) => (if *f == 0.0 { 0.0 } else { *f }).to_bits().hash(hasher),
         Value::Str(s) => s.as_bytes().hash(hasher),
         Value::Symbol(name) => name.hash(hasher),
         Value::Range(range) => {
@@ -144,7 +195,11 @@ fn feed(value: &Value, hasher: &mut impl Hasher, depth: usize) {
             hash.len().hash(hasher);
             entries.hash(hasher);
         }
-        Value::Object(object) => (Arc::as_ptr(object) as *const () as usize).hash(hasher),
+        Value::Object(object) => {
+            if !temporal_key_hash(value, hasher) {
+                (Arc::as_ptr(object) as *const () as usize).hash(hasher);
+            }
+        }
     }
 }
 
@@ -160,11 +215,11 @@ fn compare_at(
     cx: &mut Context,
     depth: usize,
 ) -> Result<Option<Ordering>, Error> {
-    if depth > MAX_DEPTH {
-        return Ok(None);
-    }
     Ok(match (left, right) {
         (Value::Object(a), _) => a.compare(right, cx)?,
+        // Ruby's numbers and strings ask an operand they do not know to coerce them, which a
+        // time and a date refuse: `5 <=> date` is nil where `date <=> 5` is not.
+        (_, Value::Object(_)) if is_temporal(right) => None,
         (_, Value::Object(b)) => b.compare(left, cx)?.map(Ordering::reverse),
         (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
         (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
@@ -174,7 +229,11 @@ fn compare_at(
         (Value::Symbol(a), Value::Symbol(b)) => Some(a.cmp(b)),
         (Value::Nil, Value::Nil) => Some(Ordering::Equal),
         (Value::Bool(a), Value::Bool(b)) => (a == b).then_some(Ordering::Equal),
+        (Value::Array(a), Value::Array(b)) if Arc::ptr_eq(a, b) => Some(Ordering::Equal),
         (Value::Array(a), Value::Array(b)) => {
+            if depth >= MAX_DEPTH {
+                return Err(nesting_too_deep());
+            }
             for (x, y) in a.iter().zip(b.iter()) {
                 match compare_at(x, y, cx, depth.saturating_add(1))? {
                     Some(Ordering::Equal) => {}
@@ -212,7 +271,9 @@ impl OrderOp {
 
 /// `<`, `<=`, `>` and `>=` as a condition applies them. Ruby sends the operator only when both
 /// sides have it, which leaves out nil, booleans, arrays and (by Liquid's own rule) hashes:
-/// with one of those the answer is false. A number against a string is an error.
+/// with one of those the answer is false, as it is with a host's object that has no order
+/// with the other side. Numbers, strings, times and dates all have the operator, and two of
+/// them without an order are an error: a number against a string, a time against a number.
 pub fn order(left: &Value, right: &Value, op: OrderOp, cx: &mut Context) -> Result<bool, Error> {
     let comparable = |value: &Value| {
         matches!(value, Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Object(_))
@@ -220,9 +281,10 @@ pub fn order(left: &Value, right: &Value, op: OrderOp, cx: &mut Context) -> Resu
     if !comparable(left) || !comparable(right) {
         return Ok(false);
     }
+    let drop = |value: &Value| matches!(value, Value::Object(_)) && !is_temporal(value);
     match compare(left, right, cx)? {
         Some(ordering) => Ok(op.holds(ordering)),
-        None if matches!(left, Value::Object(_)) || matches!(right, Value::Object(_)) => Ok(false),
+        None if drop(left) || drop(right) => Ok(false),
         // A NaN compares false with everything, and raises nothing.
         None if is_number(left) && is_number(right) => Ok(false),
         None => Err(cannot_compare(left, right)),
@@ -263,6 +325,12 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
     match left {
         Value::Str(haystack) => {
             let needle = to_s(right, cx)?;
+            // Ruby's `include?` looks for no needle that is not text in its encoding. Two
+            // strings whose encodings cannot be joined are searched as bytes, broken or not:
+            // the reference falls back to that.
+            if haystack.compatible(&needle).is_some() && !needle.is_valid() {
+                return Ok(false);
+            }
             Ok(find_bytes(haystack.as_bytes(), needle.as_bytes()).is_some())
         }
         Value::Array(items) => {
@@ -336,13 +404,17 @@ pub fn is_empty(value: &Value, cx: &mut Context) -> Result<bool, Error> {
 
 /// What `== blank` tests: nil, false, a string of only whitespace, an empty array or hash, or
 /// an object that says it is blank or, when it does not say, empty.
+///
+/// The reference matches a string against `/\A\s*\z/`. Ruby's `\s` is ASCII's, so a
+/// no-break space is not blank, and a regular expression refuses a string that is not text in
+/// its encoding with an error no filter stands by to make Liquid's.
 pub fn is_blank(value: &Value, cx: &mut Context) -> Result<bool, Error> {
     Ok(match value {
         Value::Nil | Value::Bool(false) => true,
-        Value::Str(s) => match s.as_str() {
-            Some(text) => text.chars().all(char::is_whitespace),
-            None => s.as_bytes().iter().all(|&b| super::is_space_byte(b)),
-        },
+        Value::Str(s) if !s.is_valid() => {
+            return Err(unmatchable_string(s.encoding().name()));
+        }
+        Value::Str(s) => s.as_bytes().iter().all(|&b| super::is_space_byte(b)),
         Value::Array(items) => items.is_empty(),
         Value::Hash(hash) => hash.is_empty(),
         Value::Object(host) => match host.is_blank(cx)? {
@@ -356,6 +428,74 @@ pub fn is_blank(value: &Value, cx: &mut Context) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Environment, ParseOptions, RenderOptions};
+
+    /// `leaf` wrapped in `levels` arrays, each a new allocation.
+    fn nested(leaf: i64, levels: usize) -> Value {
+        (0..levels).fold(Value::from(leaf), |inner, _| Value::array([inner]))
+    }
+
+    #[test]
+    fn a_key_is_compared_however_deep_it_nests() {
+        let deep = nested(1, 5000);
+        assert!(key_eq(&deep, &deep));
+        assert!(key_eq(&deep, &nested(1, 5000)));
+        assert!(!key_eq(&deep, &nested(2, 5000)));
+        assert!(!key_eq(&deep, &nested(1, 4999)));
+        assert_eq!(key_hash(&deep), key_hash(&nested(1, 5000)));
+        // A hash finds such a key, and keeps one entry for two that are equal.
+        let mut hash = super::super::Hash::new();
+        hash.insert(deep.clone(), Value::from(1));
+        hash.insert(nested(1, 5000), Value::from(2));
+        assert_eq!(hash.len(), 1);
+        assert!(hash.contains_key(&deep));
+        let inside = Value::hash([("k", nested(1, 5000))]);
+        assert!(key_eq(&inside, &Value::hash([("k", nested(1, 5000))])));
+        assert!(!key_eq(&inside, &Value::hash([("k", nested(2, 5000))])));
+    }
+
+    #[test]
+    fn the_two_zeros_are_one_key_and_a_nan_is_its_own() {
+        let (zero, negative) = (Value::from(0.0), Value::from(-0.0));
+        assert!(key_eq(&zero, &negative));
+        assert_eq!(key_hash(&zero), key_hash(&negative));
+        assert!(key_eq(&Value::from(f64::NAN), &Value::from(f64::NAN)));
+        assert!(!key_eq(&zero, &Value::from(0)));
+    }
+
+    #[test]
+    fn equality_and_order_past_the_depth_cap_are_one_object_or_an_error() {
+        let env = Environment::builder().build();
+        let mut cx =
+            Context::new(env, ParseOptions::default(), Value::Nil, RenderOptions::default());
+        let deep = nested(1, MAX_DEPTH + 10);
+        assert!(loose_eq(&deep, &deep, &mut cx).unwrap());
+        assert_eq!(compare(&deep, &deep, &mut cx).unwrap(), Some(Ordering::Equal));
+        let other = nested(1, MAX_DEPTH + 10);
+        assert_eq!(loose_eq(&deep, &other, &mut cx).unwrap_err().message(), "Nesting too deep");
+        assert_eq!(compare(&deep, &other, &mut cx).unwrap_err().message(), "Nesting too deep");
+        // Within the cap two lists are compared item by item.
+        let (a, b) = (nested(1, MAX_DEPTH), nested(1, MAX_DEPTH));
+        assert!(loose_eq(&a, &b, &mut cx).unwrap());
+        assert_eq!(compare(&a, &nested(2, MAX_DEPTH), &mut cx).unwrap(), Some(Ordering::Less));
+    }
+
+    #[test]
+    fn blank_is_ascii_whitespace_and_refuses_what_is_not_text() {
+        let env = Environment::builder().build();
+        let mut cx =
+            Context::new(env, ParseOptions::default(), Value::Nil, RenderOptions::default());
+        assert!(is_blank(&Value::str(" \t\r\n\u{b}\u{c}"), &mut cx).unwrap());
+        for space in ["\u{a0}", "\u{85}", "\u{2028}", "\u{3000}", " \0"] {
+            assert!(!is_blank(&Value::str(space), &mut cx).unwrap(), "{space:?}");
+        }
+        let broken = Value::Str(crate::Str::from_bytes(*b" \xff", crate::Encoding::Utf8));
+        let error = is_blank(&broken, &mut cx).unwrap_err();
+        assert_eq!(error.cause_class(), Some("ArgumentError"));
+        assert_eq!(error.cause(), Some("invalid byte sequence in UTF-8"));
+        let binary = Value::Str(crate::Str::from_bytes(*b" \xff", crate::Encoding::Binary));
+        assert!(!is_blank(&binary, &mut cx).unwrap());
+    }
 
     #[test]
     fn a_hash_hashes_by_its_entries_in_any_order() {

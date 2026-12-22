@@ -164,7 +164,7 @@ impl Value {
             Value::Array(_) => "Array",
             Value::Hash(_) => "Hash",
             Value::Range(_) => "Range",
-            Value::Object(_) => "Liquid::Drop",
+            Value::Object(_) => temporal_class_name(self).unwrap_or("Liquid::Drop"),
         }
     }
 }

@@ -30,6 +30,16 @@ its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](do
 5. Implement the general rule the spec is an instance of.
 6. Run `scripts/gate`. It must pass before you commit.
 
+## The corpus of differences
+
+liquid-spec samples the reference, and probing with `scripts/versus` finds behaviour it does not
+sample. `spec/cases/*.rb` keeps that behaviour: one file of `scripts/versus` cases per filter
+family, tag or construct, each case the smallest template that showed a difference from Ruby
+Liquid, under a comment that states the rule. `scripts/gate` runs them all
+(`TZ=UTC scripts/versus spec/cases/*.rb`) and fails when one differs. A difference found by
+probing is added there in the commit that fixes it. A case that still differs does not go in:
+name it in your report instead.
+
 ## Rules
 
 - **Never special-case a spec.** No matching on spec names, template text or expected output.

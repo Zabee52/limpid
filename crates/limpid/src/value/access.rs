@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use super::{Date, Int, Range, Str, Time, Value, find_bytes, float_to_s, to_liquid, to_s};
+use super::{
+    Int, Range, Str, Value, find_bytes, float_to_s, is_temporal, time_to_a, to_liquid, to_s,
+};
 use crate::error::{
     Error, cannot_select_property, incompatible_encodings, memory_limits, undefined_drop_method,
 };
@@ -11,8 +13,6 @@ use crate::render::{Context, SelfDrop};
 /// The most items a filter may spread a range into. The reference has no such bound, and a
 /// range of a billion would take the process with it.
 const MAX_EXPANSION: usize = 1 << 20;
-/// How deep `flatten` follows nested arrays.
-const MAX_DEPTH: usize = 256;
 
 /// One step of a variable lookup, `object.key` or `object[key]`. `None` means the object has
 /// no such key, which is nil to a template and an error under strict variables.
@@ -122,7 +122,7 @@ pub fn property(item: &Value, key: &Value, cx: &mut Context) -> Result<Option<Va
 pub fn has_subscript(item: &Value) -> bool {
     match item {
         Value::Nil | Value::Bool(_) | Value::Float(_) | Value::Range(_) => false,
-        Value::Object(_) => item.downcast::<Time>().is_none() && item.downcast::<Date>().is_none(),
+        Value::Object(_) => !is_temporal(item),
         _ => true,
     }
 }
@@ -325,39 +325,66 @@ pub fn last(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     })
 }
 
-fn flatten(items: &[Value], out: &mut Vec<Value>, depth: usize) {
-    for item in items {
-        match item {
-            Value::Array(inner) if depth < MAX_DEPTH => {
-                flatten(inner, out, depth.saturating_add(1))
+/// Ruby's `Array#flatten`: every item that is no array, in order, however deep the arrays
+/// nest. Nothing recurses.
+fn flatten(items: &[Value]) -> Vec<Value> {
+    let mut flat = Vec::with_capacity(items.len());
+    // The arrays being read, the innermost last, each where it was left for one inside it.
+    let mut open = vec![items.iter()];
+    while let Some(array) = open.last_mut() {
+        match array.next() {
+            Some(Value::Array(inner)) => open.push(inner.iter()),
+            Some(other) => flat.push(other.clone()),
+            None => {
+                open.pop();
             }
-            other => out.push(other.clone()),
         }
     }
+    flat
 }
 
-/// The items a filter works on. An array is flattened, a hash is one item, a range and a host
-/// collection give their items, nil gives none and anything else is one item. Each item has
-/// been through `to_liquid`.
-pub fn items(value: &Value, cx: &mut Context) -> Result<Vec<Value>, Error> {
-    let raw = match value {
+/// The items a filter works on, before `to_liquid`: the reference's `InputIterator`. An array
+/// is flattened, a hash is one item, a range and a host collection give their items, a time
+/// its ten fields, nil gives none and anything else is one item.
+fn raw_items(value: &Value, cx: &mut Context) -> Result<Vec<Value>, Error> {
+    Ok(match value {
         Value::Nil => Vec::new(),
-        Value::Array(items) => {
-            let mut flat = Vec::with_capacity(items.len());
-            flatten(items, &mut flat, 0);
-            flat
-        }
+        Value::Array(items) => flatten(items),
         Value::Range(range) => {
             let len = range.len().filter(|&len| len <= MAX_EXPANSION).ok_or_else(memory_limits)?;
             (0..len).map(|index| range.at(index)).collect()
         }
         Value::Object(host) => match host.slice(0, None, cx)? {
             Some(items) => items,
-            None => vec![value.clone()],
+            None => time_to_a(value).unwrap_or_else(|| vec![value.clone()]),
         },
         other => vec![other.clone()],
-    };
-    raw.into_iter().map(|item| to_liquid(item, cx)).collect()
+    })
+}
+
+/// The items a filter works on. An array is flattened, a hash is one item, a range and a host
+/// collection give their items, nil gives none and anything else is one item. Each item has
+/// been through `to_liquid`.
+pub fn items(value: &Value, cx: &mut Context) -> Result<Vec<Value>, Error> {
+    raw_items(value, cx)?.into_iter().map(|item| to_liquid(item, cx)).collect()
+}
+
+/// [`items`] one at a time, for a filter that may stop early: `visit` is given each item when
+/// it is reached, converted then and not before, and ends the walk by answering `Some`. That
+/// is how Ruby's `find` and `any?` read an `InputIterator`, so an item after the one that
+/// ends the walk is never converted.
+pub fn find_item<T>(
+    value: &Value,
+    cx: &mut Context,
+    mut visit: impl FnMut(usize, Value, &mut Context) -> Result<Option<T>, Error>,
+) -> Result<Option<T>, Error> {
+    for (index, item) in raw_items(value, cx)?.into_iter().enumerate() {
+        let item = to_liquid(item, cx)?;
+        if let Some(found) = visit(index, item, cx)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
 }
 
 /// What a loop walks: a list, or a stretch of integers that is never built.
@@ -548,8 +575,8 @@ mod tests {
         assert_eq!(show(big(), range(60, 72)), "1024");
         assert_eq!(show(Value::from(5), Value::str("a")), "cannot select the property 'a'");
 
-        let time = Value::from(Time::utc(0, 0));
-        let date = Value::from(Date::new(2001, 2, 3).unwrap());
+        let time = Value::from(crate::value::Time::utc(0, 0));
+        let date = Value::from(crate::value::Date::new(2001, 2, 3).unwrap());
         for item in [Value::Nil, Value::from(true), Value::from(1.5), range(1, 3), time, date] {
             assert!(!has_subscript(&item));
             assert_eq!(show(item, Value::str("a")), "no []");

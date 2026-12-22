@@ -389,6 +389,13 @@ pub fn broken_string(encoding: &str) -> Error {
     )
 }
 
+/// Ruby's `ArgumentError` from a regular expression matched against a string that is not text,
+/// raised where nothing makes it Liquid's own: in a condition, as `== blank` does. Inline mode
+/// prints `internal`. The same refusal inside a filter is [`invalid_byte_sequence`].
+pub fn unmatchable_string(encoding: &str) -> Error {
+    Error::internal_with_class("ArgumentError", format!("invalid byte sequence in {encoding}"))
+}
+
 /// Ruby's `ArgumentError` from reading a number out of a string that holds a NUL, which
 /// Liquid hands on as its own.
 pub fn string_contains_null_byte() -> Error {

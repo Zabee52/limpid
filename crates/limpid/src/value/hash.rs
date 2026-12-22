@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use super::{Str, Value, key_eq, key_hash};
+use super::relate::key_eq_at;
+use super::{Str, Value, key_hash};
 
 /// A Ruby hash. Under key equality `1`, `1.0` and `"1"` are three different keys.
 #[derive(Clone, Debug, Default)]
@@ -17,18 +18,19 @@ impl Hash {
         Hash::default()
     }
 
-    fn position(&self, key: &Value) -> Option<usize> {
+    /// `depth` is how many hashes are being compared around this lookup: 0 for a lookup of
+    /// its own.
+    fn position(&self, key: &Value, depth: usize) -> Option<usize> {
         let candidates = self.index.get(&key_hash(key))?;
-        candidates
-            .iter()
-            .copied()
-            .find(|&at| self.entries.get(at).is_some_and(|(stored, _)| key_eq(stored, key)))
+        candidates.iter().copied().find(|&at| {
+            self.entries.get(at).is_some_and(|(stored, _)| key_eq_at(stored, key, depth))
+        })
     }
 
     /// Sets `key`. A key that is already present keeps its place.
     pub fn insert(&mut self, key: impl Into<Value>, value: Value) {
         let key = key.into();
-        match self.position(&key).and_then(|at| self.entries.get_mut(at)) {
+        match self.position(&key, 0).and_then(|at| self.entries.get_mut(at)) {
             Some(entry) => entry.1 = value,
             None => {
                 self.index.entry(key_hash(&key)).or_default().push(self.entries.len());
@@ -38,7 +40,12 @@ impl Hash {
     }
 
     pub fn get(&self, key: &Value) -> Option<&Value> {
-        self.position(key).and_then(|at| self.entries.get(at)).map(|(_, value)| value)
+        self.get_at(key, 0)
+    }
+
+    /// [`Hash::get`] while two hashes are compared, `depth` hashes down.
+    pub(super) fn get_at(&self, key: &Value, depth: usize) -> Option<&Value> {
+        self.position(key, depth).and_then(|at| self.entries.get(at)).map(|(_, value)| value)
     }
 
     /// The value under a string key.
@@ -47,7 +54,7 @@ impl Hash {
     }
 
     pub fn contains_key(&self, key: &Value) -> bool {
-        self.position(key).is_some()
+        self.position(key, 0).is_some()
     }
 
     pub fn len(&self) -> usize {

@@ -146,13 +146,20 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
 - **Times.** `Time` and `Date` are Ruby's: what a host hands a template as `created_at`, and
   what the `date` filter computes with. They are built-in implementations of `Object`
   (`value/time.rs`), so `Value` has no variant for them and a filter finds one with
-  `value.downcast::<Time>()`. They print, inspect, compare and format as Ruby's do, and have no
-  properties. A host builds one with a plain constructor: `Time::utc(seconds, nanos)`,
+  `value.downcast::<Time>()`. They print, inspect and format as Ruby's do, and have no
+  properties. Where Ruby tells them from a drop the engine does too, by rules that all live in
+  `value/time.rs`: two equal times, or dates, are one hash key and one item to `uniq`; they are
+  `Comparable`, so `<` against another kind of value is an error where a drop makes the
+  condition false, and a date reads a number as an astronomical Julian day; errors name them
+  `Time` and `Date`; an array filter iterates a time as Ruby's `Time#to_a`; and under strict
+  variables a property of one is an undefined variable, not a drop's undefined method.
+  A host builds one with a plain constructor: `Time::utc(seconds, nanos)`,
   `Time::at(seconds, nanos, utc_offset)` and `.with_zone("KST")` for the name `%Z` prints,
   `Date::new(year, month, day)`, and `date.at(..)` or `date.at_utc(..)` for a time of day.
   Inside, seconds and years are integers of any size, as in Ruby, and the calendar is the
-  proleptic Gregorian one, computed here without a dependency. `value::to_time` is Liquid's
-  `Utils.to_date`: what the `date` filter, and a host's own filter, takes for a time.
+  proleptic Gregorian one, computed here without a dependency. `value::to_date` is Liquid's
+  `Utils.to_date`: the `Temporal`, a `Time` or a `Date`, that the `date` filter formats, for a
+  host's own filter to take the same values.
   `strftime` is a port of Ruby's `strftime.c`, and for a `Date` of the date gem's, which
   differs. `Time::parse` is a port of `Date._parse` and of `make_time` in Ruby's `time.rb`, on
   a small matcher for Ruby's own patterns (`value/time/regex.rs`), so that the patterns stay
@@ -162,7 +169,11 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
 - **Relations.** One function each, never one `PartialEq`: truth; loose equality (`==`, for
   conditions, `where` and `contains`); key equality and its hash (`eql?`, for hash keys and
   `uniq`), under which `1`, `1.0` and `"1"` differ; and ordering (`<=>`, for `sort`, `<` and `>`).
-  An object equals only itself and has no order unless its hooks say otherwise. `contains`,
+  An object equals only itself and has no order unless its hooks say otherwise. A value is
+  equal to itself in one step, as in Ruby, which asks whether two collections are one object
+  before it reads them. Key equality and a filter's flattening follow nesting of any depth
+  without recursion. `==` and `<=>` follow 256 levels, and two collections that are not one
+  object and differ only below that are the error `Nesting too deep`. `contains`,
   empty and blank ask an object too, so they take the context: a collection that is an object
   answers `contains` itself or is searched through `slice`, and `== empty`, `== blank` and
   `default` are what its `is_empty` and `is_blank` say.
@@ -263,7 +274,7 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   only inside a `capture`. It is also the string builder of a filter that joins strings, since
   it follows their encodings.
 - **Time.** `RenderOptions` carries the current time and the zone's offset, and `cx.now()` and
-  `cx.utc_offset()` read them. The engine never reads the clock. `value::to_time` turns them
+  `cx.utc_offset()` read them. The engine never reads the clock. `value::to_date` turns them
   into the `Time` that `now` and `today` are, and gives `Time::parse` the parts a text leaves
   out. In a render without a clock `now` is no time, so the `date` filter gives it back, and
   what a text leaves out is 1970-01-01 00:00:00.

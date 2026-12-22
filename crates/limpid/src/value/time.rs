@@ -21,10 +21,11 @@ mod regex;
 mod strftime;
 
 use std::cmp::Ordering;
+use std::hash::{Hash as _, Hasher};
 use std::sync::Arc;
 
 use self::strftime::Moment;
-use super::{Encoding, Int, MathError, Object, Str, Value};
+use super::{Encoding, Int, MathError, Object, Str, Value, compare_int_float};
 use crate::error::Error;
 use crate::render::{Context, Timestamp};
 
@@ -275,25 +276,54 @@ fn local_zone(utc_offset: i32) -> Zone {
     if utc_offset == 0 { Zone::Named(Arc::from("UTC")) } else { Zone::Offset }
 }
 
-/// Liquid's `Utils.to_date`: the time a value stands for, which is what the `date` filter
-/// formats.
+/// What the `date` filter formats: Ruby's `Time` or `Date`, the two values with a `strftime`.
+#[derive(Clone, Debug)]
+pub enum Temporal {
+    Time(Time),
+    Date(Date),
+}
+
+impl Temporal {
+    /// Ruby's `strftime` of the time or of the date, which differ ([`Date::strftime`]).
+    pub fn strftime(&self, format: &Str) -> Result<Str, Error> {
+        match self {
+            Temporal::Time(time) => time.strftime(format),
+            Temporal::Date(date) => date.strftime(format),
+        }
+    }
+}
+
+impl From<Temporal> for Value {
+    fn from(temporal: Temporal) -> Value {
+        match temporal {
+            Temporal::Time(time) => Value::object(time),
+            Temporal::Date(date) => Value::object(date),
+        }
+    }
+}
+
+/// Liquid's `Utils.to_date`: the time or the date a value stands for, which is what the `date`
+/// filter formats and what a host's own filter over times should take.
 ///
-/// A [`Time`] is itself. An integer, and a string of digits, count seconds from the Unix
-/// epoch. `now` and `today` are the render's clock, in any case of letters. Any other string
-/// is read as Ruby's `Time.parse` reads it, with the clock for the parts it leaves out.
-/// Times that come from the clock or from text without a zone are in the render's zone.
+/// A [`Time`] and a [`Date`] are themselves. An integer, and a string of digits, count seconds
+/// from the Unix epoch. `now` and `today` are the render's clock, in any case of letters. Any
+/// other string is read as Ruby's `Time.parse` reads it, with the clock for the parts it
+/// leaves out. Times that come from the clock or from text without a zone are in the render's
+/// zone.
 ///
 /// `None` is a value that is no time: nil, a float, an empty string, text Ruby cannot read,
 /// and `now` in a render that was given no clock.
-pub fn to_time(value: &Value, cx: &mut Context) -> Result<Option<Time>, Error> {
-    if let Some(time) = value.downcast::<Time>() {
-        return Ok(Some(time.clone()));
+pub fn to_date(value: &Value, cx: &mut Context) -> Result<Option<Temporal>, Error> {
+    match view(value) {
+        Some(View::Time(time)) => return Ok(Some(Temporal::Time(time.clone()))),
+        Some(View::Date(date)) => return Ok(Some(Temporal::Date(date.clone()))),
+        None => {}
     }
     let utc_offset = cx.utc_offset();
     // Ruby's `Time.at`. Ruby has a time for every integer, and the engine for every integer
     // it can hold.
     let at = |seconds: Option<Int>| match seconds.and_then(|s| Time::local(s, 0, utc_offset)) {
-        Some(time) => Ok(Some(time)),
+        Some(time) => Ok(Some(Temporal::Time(time))),
         None => Err(Error::from(MathError::TooLarge)),
     };
     if let Some(seconds) = value.as_int() {
@@ -309,16 +339,111 @@ pub fn to_time(value: &Value, cx: &mut Context) -> Result<Option<Time>, Error> {
         }
         _ => text.derive(text.as_bytes().to_ascii_lowercase()),
     };
-    match text.as_bytes() {
+    let time = match text.as_bytes() {
         b"now" | b"today" => {
             let now = cx.now();
-            Ok(now.and_then(|now| Time::local(Int::from(now.seconds), now.nanos, utc_offset)))
+            now.and_then(|now| Time::local(Int::from(now.seconds), now.nanos, utc_offset))
         }
         digits if digits.iter().all(u8::is_ascii_digit) => {
-            at(std::str::from_utf8(digits).ok().and_then(Int::parse))
+            return at(std::str::from_utf8(digits).ok().and_then(Int::parse));
         }
-        _ => Time::parse(&text, cx.now(), utc_offset),
+        _ => Time::parse(&text, cx.now(), utc_offset)?,
+    };
+    Ok(time.map(Temporal::Time))
+}
+
+// What a built-in time or date is where the value model asks after a value's Ruby class. To
+// the engine both are objects, and a host's object is a drop: it is its own hash key, has no
+// order, answers `[]` and is named `Liquid::Drop`. Ruby's `Time` and `Date` are none of that,
+// and each rule that tells them from a drop is one of the functions below, so that no other
+// file downcasts to find out.
+
+/// The built-in time or date behind a value.
+enum View<'a> {
+    Time(&'a Time),
+    Date(&'a Date),
+}
+
+fn view(value: &Value) -> Option<View<'_>> {
+    match value.downcast::<Time>() {
+        Some(time) => Some(View::Time(time)),
+        None => value.downcast::<Date>().map(View::Date),
     }
+}
+
+/// Whether the value is a [`Time`] or a [`Date`]. Neither has a `[]`, a property or a method
+/// a template can call, and both are `Comparable`: ordered against a value they have no order
+/// with, they raise where a drop answers false.
+pub(crate) fn is_temporal(value: &Value) -> bool {
+    view(value).is_some()
+}
+
+/// Ruby's name for the class of a time or a date, as an error message prints it.
+pub(crate) fn temporal_class_name(value: &Value) -> Option<&'static str> {
+    view(value).map(|view| match view {
+        View::Time(_) => "Time",
+        View::Date(_) => "Date",
+    })
+}
+
+/// Ruby's `eql?` between two values that are both times or both dates: the same instant,
+/// whatever the zones, or the same day. So two equal times are one hash key and one item to
+/// `uniq`, where two drops never are.
+pub(crate) fn temporal_key_eq(left: &Value, right: &Value) -> bool {
+    match (view(left), view(right)) {
+        (Some(View::Time(a)), Some(View::Time(b))) => a.instant() == b.instant(),
+        (Some(View::Date(a)), Some(View::Date(b))) => a.days == b.days,
+        _ => false,
+    }
+}
+
+/// Feeds the hash that goes with [`temporal_key_eq`]. False for a value that is no time and no date,
+/// which is then hashed as the object it is.
+pub(crate) fn temporal_key_hash(value: &Value, hasher: &mut impl Hasher) -> bool {
+    match view(value) {
+        Some(View::Time(time)) => {
+            0u8.hash(hasher);
+            time.instant().hash(hasher);
+        }
+        Some(View::Date(date)) => {
+            1u8.hash(hasher);
+            date.days.hash(hasher);
+        }
+        None => return false,
+    }
+    true
+}
+
+/// Ruby's `Time#to_a`, which is what an array filter iterates when it is given a time
+/// (`Array(time)`): seconds, minutes, hour, day, month, year, day of the week, day of the
+/// year, whether daylight saving is on, and the zone's name. A date has no `to_a` and is one
+/// item. The engine has no zone rules, so daylight saving is never on.
+pub(crate) fn time_to_a(value: &Value) -> Option<Vec<Value>> {
+    let time = value.downcast::<Time>()?;
+    let fields = &time.fields;
+    let small = |field: u32| Value::from(i64::from(field));
+    let zone = match &time.zone {
+        Zone::Utc => Value::Str(Str::ascii_or_utf8("UTC")),
+        Zone::Named(name) => Value::Str(Str::ascii_or_utf8(name)),
+        Zone::Offset => Value::Nil,
+    };
+    Some(vec![
+        small(fields.sec),
+        small(fields.min),
+        small(fields.hour),
+        small(fields.mday),
+        small(fields.mon),
+        Value::Int(fields.year.clone()),
+        small(fields.wday),
+        small(fields.yday),
+        Value::Bool(false),
+        zone,
+    ])
+}
+
+/// Ruby's `Time#to_i`. A date has none.
+pub(crate) fn time_to_i(value: &Value) -> Option<Int> {
+    value.downcast::<Time>().map(Time::to_i)
 }
 
 impl Object for Time {
@@ -469,13 +594,26 @@ impl Object for Date {
         Ok(Str::from_bytes(text, Encoding::UsAscii))
     }
 
-    fn equals(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
-        Ok(Some(rhs.downcast::<Date>().is_some_and(|other| self.days == other.days)))
+    /// Ruby's `Date#==` is `<=>` giving zero, so a date equals the number its day is.
+    fn equals(&self, rhs: &Value, cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(Some(self.compare(rhs, cx)? == Some(Ordering::Equal)))
     }
 
-    /// A date has an order among dates only.
+    /// Ruby's `Date#<=>`: a date has an order among dates, and against a number, which it
+    /// reads as an astronomical Julian day. Those count from noon, so the start of a day is
+    /// its Julian day number less one half: 2024-02-29 is 2460369.5.
     fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
-        Ok(rhs.downcast::<Date>().map(|other| self.days.cmp(&other.days)))
+        let two = Int::from(2);
+        // Twice the astronomical Julian day, which is a whole number.
+        let doubled = || {
+            let julian = self.days.add(&Int::from(JULIAN_DAY_OF_EPOCH)).ok()?;
+            julian.mul(&two).ok()?.sub(&Int::ONE).ok()
+        };
+        Ok(match rhs {
+            Value::Int(n) => doubled().zip(n.mul(&two).ok()).map(|(day, n)| day.cmp(&n)),
+            Value::Float(f) => doubled().and_then(|day| compare_int_float(&day, f * 2.0)),
+            _ => rhs.downcast::<Date>().map(|other| self.days.cmp(&other.days)),
+        })
     }
 }
 

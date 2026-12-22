@@ -1,11 +1,11 @@
 //! The date filter: `date`.
 //!
 //! The filter is Liquid's own few lines. What a time is, how Ruby reads one from text and how
-//! `strftime` formats it are `value::Time`'s, and what counts as a time is `value::to_time`'s.
+//! `strftime` formats it are `value::Time`'s, and what counts as a time is `value::to_date`'s.
 
 use crate::error::Error;
 use crate::filters::{Arity, arg};
-use crate::value::{self, Date, Value};
+use crate::value::{self, Value};
 use crate::{Context, EnvironmentBuilder};
 
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -19,11 +19,8 @@ fn date(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> 
     if format.is_empty() {
         return Ok(input);
     }
-    if let Some(date) = input.downcast::<Date>() {
-        return date.strftime(&format).map(Value::Str);
-    }
-    match value::to_time(&input, cx)? {
-        Some(time) => time.strftime(&format).map(Value::Str),
+    match value::to_date(&input, cx)? {
+        Some(date) => date.strftime(&format).map(Value::Str),
         None => Ok(input),
     }
 }

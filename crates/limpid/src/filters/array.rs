@@ -313,22 +313,22 @@ fn reject(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
     select(input, args, cx, false)
 }
 
-/// The first item that matches and its place, reading no item after it. `Step::Next(None)`
-/// when none matches.
+/// The first item that matches and its place. No item after it is read, and none is converted
+/// before it is reached. `Step::Next(None)` when none matches.
 fn first_match(
     input: Value,
     args: &[Value],
     cx: &mut Context,
 ) -> Result<Step<Option<(usize, Value)>>, Error> {
     let (property, target) = (arg(args, 0), arg(args, 1));
-    for (index, item) in value::items(&input, cx)?.into_iter().enumerate() {
-        match matches(&item, property, target, cx)? {
-            Step::Next(true) => return Ok(Step::Next(Some((index, item)))),
-            Step::Next(false) => {}
-            Step::NoSubscript => return Ok(Step::NoSubscript),
-        }
-    }
-    Ok(Step::Next(None))
+    let found = value::find_item(&input, cx, |index, item, cx| {
+        Ok(match matches(&item, property, target, cx)? {
+            Step::Next(true) => Some(Step::Next(Some((index, item)))),
+            Step::Next(false) => None,
+            Step::NoSubscript => Some(Step::NoSubscript),
+        })
+    })?;
+    Ok(found.unwrap_or(Step::Next(None)))
 }
 
 fn has(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {

@@ -621,6 +621,21 @@ fn endless_nesting_and_repetition_return() {
     run(|exercise| stress().iter().for_each(|source| exercise(source)));
 }
 
+/// The globals hold a list nested a thousand levels deep, past every depth the engine stops
+/// at. It is still one value: a cycle named by it finds its place at each turn, where a name
+/// that never equalled itself would add a group per turn and compare against them all.
+#[test]
+fn a_value_nested_past_every_cap_is_still_itself() {
+    let env = Environment::builder().build();
+    let source = "{% for i in (1..20000) %}{% cycle nested: 1, 2 %}{% endfor %}\
+        |{% if nested == nested %}eq{% else %}ne{% endif %}|{{ nested | sum }}";
+    let started = std::time::Instant::now();
+    let template = env.parse(source, &ParseOptions::default()).unwrap();
+    let rendered = template.render(&globals(), RenderOptions::default()).unwrap();
+    assert_eq!(String::from_utf8(rendered.output).unwrap(), "12".repeat(10_000) + "|eq|1");
+    assert!(started.elapsed() < LONG_ENOUGH, "a deeply nested cycle name is slow");
+}
+
 /// How much markup of one shape the tests below parse, and how long it may take. Read once,
 /// it takes milliseconds. Read again from each of its characters, it takes minutes.
 const LONG: usize = 200_000;
