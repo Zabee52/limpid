@@ -9,24 +9,16 @@ use crate::error::{
 };
 use crate::render::Context;
 
-/// How many times an object may answer `to_liquid` with another object before the chain is cut.
-const MAX_CHAIN: usize = 32;
-
 /// Ruby Liquid's `to_liquid`. It applies when a variable is found, at each lookup step, to each
-/// filter result and to each item a filter iterates. A symbol becomes a string here.
+/// filter result and to each item a filter iterates. A symbol becomes a string here. An
+/// object is asked once: when what it answers is an object with a `to_liquid` of its own,
+/// that one is asked at the next of those points, as in Ruby.
 pub fn to_liquid(value: Value, cx: &mut Context) -> Result<Value, Error> {
-    let mut value = value;
-    for _ in 0..MAX_CHAIN {
-        value = match value {
-            Value::Symbol(name) => return Ok(Value::Str(Str::ascii_or_utf8(name))),
-            Value::Object(ref object) => match object.to_liquid(cx)? {
-                Some(replacement) => replacement,
-                None => return Ok(value),
-            },
-            other => return Ok(other),
-        };
+    match value {
+        Value::Symbol(name) => Ok(Value::Str(Str::ascii_or_utf8(name))),
+        Value::Object(ref object) => Ok(object.to_liquid(cx)?.unwrap_or(value)),
+        other => Ok(other),
     }
-    Ok(value)
 }
 
 /// Ruby Liquid's `to_liquid_value`: the plain value an object stands for. It applies in

@@ -222,7 +222,9 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   a range and a symbol with an ASCII name, and UTF-8 for an array or a hash. It shows where a
   filter reads the tag: `{{ 4462 | base64_decode | size }}` is 3, and 1 for the string `'4462'`.
 - **Conversion points.** `to_liquid` applies when a variable is found, at each lookup step, to
-  each filter result and to each item a filter iterates, and nowhere else. `to_liquid_value`
+  each filter result and to each item a filter iterates, and nowhere else. Each point asks
+  once: an object whose `to_liquid` answers another object with its own is replaced by that
+  one, which the next point asks. `to_liquid_value`
   applies in conditions, in `case`, to a lookup key, and in `default` and `uniq`. A filter gets
   its input as it is, so an object arrives as the object.
 

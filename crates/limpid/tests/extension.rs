@@ -615,6 +615,51 @@ impl Object for Standing {
     }
 }
 
+/// An object whose `to_liquid` answers the next of a chain: `Link("ABC")` prints `A` and
+/// answers `Link("BC")`, and the last one answers itself.
+#[derive(Debug)]
+struct Link(&'static str);
+
+impl Object for Link {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new(self.0.get(..1).unwrap_or_default()))
+    }
+
+    fn to_liquid(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(self.0.get(1..).filter(|rest| !rest.is_empty()).map(|rest| Value::object(Link(rest))))
+    }
+}
+
+/// What Ruby Liquid prints for a class whose `to_liquid` is another whose `to_liquid` is a
+/// third: each point that converts asks once.
+#[test]
+fn to_liquid_is_asked_once_at_each_point_that_converts() {
+    let chain = || Value::object(Link("ABC"));
+    let globals = Value::hash([
+        ("a", chain()),
+        ("list", Value::array([chain()])),
+        ("h", Value::hash([("a", chain())])),
+    ]);
+    let show = |source: &str| render(&environment(), source, &globals, RenderOptions::default());
+    // Finding a variable, a lookup step and an item a filter or a loop iterates.
+    assert_eq!(show("{{ a }}|{{ h.a }}|{{ list[0] }}|{{ list.first }}"), "B|B|B|B");
+    assert_eq!(show("{{ list | first }}|{{ list | last }}|{{ list | join: ',' }}"), "B|B|B");
+    assert_eq!(show("{% for x in list %}[{{ x }}]{% endfor %}"), "[B]");
+    assert_eq!(show("{% echo a %}|{% if a %}{{ a }}{% endif %}|{% cycle a, a %}"), "B|B|B");
+    assert_eq!(show("{% capture c %}{{ a }}{% endcapture %}{{ c }}|{{ a | append: '' }}"), "B|B");
+    // An array printed whole is not iterated.
+    assert_eq!(show("{{ list }}"), "A");
+    // A second point asks what the first one answered.
+    assert_eq!(show("{{ list | reverse | join: ',' }}|{{ list | compact | join: ',' }}"), "C|C");
+    assert_eq!(show("{{ list | concat: list | join: ',' }}"), "C,B");
+    assert_eq!(show("{% assign y = a %}{{ y }}|{% assign z = y %}{{ z }}"), "C|C");
+    assert_eq!(show("{% assign y = list | first %}{{ y }}|{{ a | default: 1 }}"), "C|C");
+}
+
 #[test]
 fn an_object_prints_converts_and_compares_through_its_hooks() {
     let price = || Value::object(Price { cents: 1250 });
