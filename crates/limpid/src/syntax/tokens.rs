@@ -159,6 +159,11 @@ fn lex(markup: &str) -> Result<Vec<Token>, Error> {
     Ok(tokens)
 }
 
+/// What the reference says where an expression should start and the markup ends.
+fn no_expression() -> Error {
+    Error::syntax("[:end_of_string] is not a valid expression")
+}
+
 /// The token parser a tag reads its markup with. It mirrors the reference's: an expression
 /// comes back as normalised text, which `Expr` then parses.
 #[derive(Clone, Debug)]
@@ -245,7 +250,7 @@ impl Tokens {
         }
         let deeper = depth.saturating_add(1);
         let Some(token) = self.peek(0).cloned() else {
-            return Err(Error::syntax("[:end_of_string] is not a valid expression"));
+            return Err(no_expression());
         };
         match token.kind {
             TokenKind::Id => {
@@ -274,9 +279,7 @@ impl Tokens {
                 self.consume(TokenKind::CloseRound)?;
                 Ok(format!("({first}..{last})"))
             }
-            TokenKind::EndOfString => {
-                Err(Error::syntax("[:end_of_string] is not a valid expression"))
-            }
+            TokenKind::EndOfString => Err(no_expression()),
             kind => Err(Error::syntax(format!(
                 "[:{kind}, {}] is not a valid expression",
                 inspect_str(&Str::new(&token.text))
