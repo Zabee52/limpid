@@ -619,7 +619,8 @@ fn endless_nesting_and_repetition_return() {
 }
 
 /// How much markup of one shape the tests below parse, and how long it may take. Read once,
-/// it takes milliseconds. Read again from each of its characters, it takes minutes.
+/// it takes milliseconds. Read again from each of its characters, it takes 200,000 times the
+/// steps, which no machine does within the limit.
 const LONG: usize = 200_000;
 const LONG_ENOUGH: Duration = Duration::from_secs(10);
 
