@@ -35,17 +35,18 @@ impl Output {
     /// Appends a value's text the way Ruby's `<<` does. It fails when both sides hold bytes
     /// beyond ASCII in different encodings.
     pub fn write(&mut self, text: &Str) -> Result<(), Error> {
-        self.append(text.as_bytes(), text.encoding())
+        self.write_bytes(text.as_bytes(), text.encoding())
     }
 
     /// Appends text of a template, which is UTF-8, by the same rule as [`Output::write`]: it
     /// fails once a value has turned the output into another encoding and the text holds a
     /// byte beyond ASCII.
     pub fn write_text(&mut self, text: &str) -> Result<(), Error> {
-        self.append(text.as_bytes(), Encoding::Utf8)
+        self.write_bytes(text.as_bytes(), Encoding::Utf8)
     }
 
-    fn append(&mut self, bytes: &[u8], encoding: Encoding) -> Result<(), Error> {
+    /// [`Output::write`] for a part of a string: `bytes` are meant in `encoding`.
+    pub fn write_bytes(&mut self, bytes: &[u8], encoding: Encoding) -> Result<(), Error> {
         if bytes.is_empty() {
             return Ok(());
         }

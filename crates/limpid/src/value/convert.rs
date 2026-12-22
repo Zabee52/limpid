@@ -448,4 +448,22 @@ mod tests {
             );
         }
     }
+
+    /// The cases the string filters brought, for `truncate` and `slice` read their arguments
+    /// with `to_integer`.
+    #[test]
+    fn ruby_integer_ends_a_long_number_at_a_nul() {
+        assert_eq!(parse_integer(b"0_7"), Some(Int::from(7)));
+        assert_eq!(parse_integer(b"0_"), None);
+        let two_to_64 = Int::parse("18446744073709551616");
+        assert_eq!(parse_integer(b"18446744073709551616\0abc"), two_to_64);
+        assert_eq!(parse_integer(b"18446744073709551616\t\0"), two_to_64);
+        assert_eq!(parse_integer(b"18446744073709551616\n\x08\0"), None);
+        assert_eq!(parse_integer(b"18446744073709551615\0"), None);
+        assert_eq!(parse_integer(b"666666\0"), None);
+        assert_eq!(parse_integer(b"1_0\0_3"), Some(Int::from(10)));
+        assert_eq!(parse_integer(b"10\0_3"), None);
+        assert_eq!(parse_integer(b"0_7\0"), None);
+        assert_eq!(parse_integer(b"0\0"), None);
+    }
 }
