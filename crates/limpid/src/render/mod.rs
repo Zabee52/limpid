@@ -157,33 +157,36 @@ impl Context {
         }
     }
 
-    fn find_in(&mut self, depth: usize, key: &Value) -> Result<Value, Error> {
+    /// The variable `key` of the frame at `depth`, or `None` when no scope, no counter and no
+    /// global has the key. The globals are asked once, since an object there may load on `get`.
+    fn resolve(&mut self, depth: usize, key: &Value) -> Result<Option<Value>, Error> {
         let name = key.as_str().and_then(Str::as_str);
         let frame = self.frame(depth);
         if let Some(found) = name.and_then(|name| frame.lookup(name)).cloned() {
-            return to_liquid(found, self);
+            return to_liquid(found, self).map(Some);
         }
         let found = match name.and_then(|name| frame.counters.get(name)).cloned() {
             Some(counter) => Some(Value::Int(counter)),
             None => self.global(key)?,
         };
         match found {
-            Some(found) if !found.is_nil() => to_liquid(found, self),
-            _ if name == Some("self") => Ok(Value::Object(Arc::new(SelfDrop { depth }))),
+            Some(found) if !found.is_nil() => to_liquid(found, self).map(Some),
+            // A `self` that is nil outside the scopes is still Liquid's `self`.
+            Some(_) if name == Some("self") => Ok(Some(self_drop(depth))),
+            found => Ok(found),
+        }
+    }
+
+    fn find_in(&mut self, depth: usize, key: &Value) -> Result<Value, Error> {
+        match self.resolve(depth, key)? {
+            Some(found) => Ok(found),
+            None if key.as_str().and_then(Str::as_str) == Some("self") => Ok(self_drop(depth)),
             None if self.strict_variables => {
                 let key = value::to_s(key, self)?;
                 Err(undefined_variable(&key.to_string_lossy()))
             }
-            _ => Ok(Value::Nil),
+            None => Ok(Value::Nil),
         }
-    }
-
-    fn defined_in(&mut self, depth: usize, key: &Value) -> Result<bool, Error> {
-        let name = key.as_str().and_then(Str::as_str);
-        let frame = self.frame(depth);
-        let local = name
-            .is_some_and(|name| frame.lookup(name).is_some() || frame.counters.contains_key(name));
-        Ok(local || self.global(key)?.is_some())
     }
 
     /// Sets a variable in the frame's outermost scope, as `assign` and `capture` do.
@@ -502,16 +505,20 @@ pub(crate) struct SelfDrop {
 
 impl Object for SelfDrop {
     fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
-        if !cx.defined_in(self.depth, key)? {
-            if cx.strict_variables() {
+        match cx.resolve(self.depth, key)? {
+            None if cx.strict_variables() => {
+fn self_drop(depth: usize) -> Value {
+    Value::Object(Arc::new(SelfDrop { depth }))
+}
+
                 let key = value::to_s(key, cx)?;
-                return Err(undefined_variable(&key.to_string_lossy()));
+    /// One lookup answers both of the reference's questions, whether the key is defined and
+    /// what it holds. The reference turns an undefined-variable error from the second into nil,
+    /// which only its first-environment rule for strict variables can raise, and limpid does
+    /// not have that rule.
+                Err(undefined_variable(&key.to_string_lossy()))
             }
-            return Ok(None);
-        }
-        match cx.find_in(self.depth, key) {
-            Err(error) if error.kind() == ErrorKind::UndefinedVariable => Ok(Some(Value::Nil)),
-            found => found.map(Some),
+            found => Ok(found),
         }
     }
 
