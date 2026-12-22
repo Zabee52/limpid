@@ -364,7 +364,12 @@ impl Context {
         self.meter.assign_score(amount)
     }
 
-    pub(crate) fn charge_write(&mut self, out: &Output) -> Result<(), Error> {
+    /// Holds what has been written to the render's limits: Liquid's `increment_write_score`.
+    /// `Body::render` calls it after each node. A tag that writes on its own between bodies,
+    /// as `tablerow` writes its rows and cells, calls it after what it wrote, so that a limit
+    /// stops the tag there. Outside a `capture` the length of `out` is held to the output
+    /// limit, and inside one its growth counts as assigned bytes.
+    pub fn charge_write(&mut self, out: &Output) -> Result<(), Error> {
         self.meter.write_score(out.len())
     }
 

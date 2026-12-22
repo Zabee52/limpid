@@ -17,9 +17,9 @@ use limpid::syntax::{TokenKind, closing_tag, trims_after};
 use limpid::value::{self, to_integer, to_s, truthy};
 use limpid::{
     Arity, Body, Condition, Construct, Context, Ended, Environment, Error, ErrorKind, Expr, Filter,
-    Grammar, Int, Interrupt, Node, Object, Output, ParseMode, ParseOptions, Partial, Partials,
-    Registers, RenderMode, RenderOptions, Rendered, Str, Tag, TagParser, Template, Timestamp,
-    Value, Variable,
+    Grammar, Int, Interrupt, Limits, Node, Object, Output, ParseMode, ParseOptions, Partial,
+    Partials, Registers, RenderMode, RenderOptions, Rendered, Str, Tag, TagParser, Template,
+    Timestamp, Value, Variable,
 };
 
 // A lazy host object: it resolves one key at a time and records each key it was asked for.
@@ -920,6 +920,27 @@ impl Node for Here {
     }
 }
 
+// A tag that writes on its own, piece by piece, and holds each piece to the render's limits
+// as `tablerow` does: `{% dashes 5 %}`. It counts the pieces it wrote.
+
+#[derive(Debug)]
+struct Dashes {
+    count: Expr,
+    written: Arc<Mutex<usize>>,
+}
+
+impl Node for Dashes {
+    fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        let count = cx.evaluate(&self.count)?;
+        for _ in 0..to_integer(&count, cx)?.as_usize().unwrap_or(0) {
+            out.push_str("-");
+            *self.written.lock().unwrap() += 1;
+            cx.charge_write(out)?;
+        }
+        Ok(())
+    }
+}
+
 fn tag_environment() -> limpid::EnvironmentBuilder {
     Environment::builder()
         .tag("here", parse_here)
@@ -982,6 +1003,36 @@ fn a_tag_reads_branches_conditions_and_filtered_expressions() {
         error("{% say a | %}"),
         "Liquid syntax error (line 1): Expected id but found end_of_string in \"{{a | }}\""
     );
+}
+
+#[test]
+fn a_tag_that_writes_on_its_own_is_held_to_the_limits_where_it_writes() {
+    let written = Arc::new(Mutex::new(0));
+    let counter = written.clone();
+    let env = Environment::builder()
+        .tag("dashes", move |parser: &mut TagParser| {
+            let count = parser.expr(parser.markup().trim())?;
+            Ok(Box::new(Dashes { count, written: counter.clone() }) as Box<dyn Node>)
+        })
+        .build();
+    let limited = |limits: Limits| RenderOptions { limits, ..RenderOptions::default() };
+    let unlimited = RenderOptions::default();
+    assert_eq!(render(&env, "{% dashes 5 %}|", &Value::Nil, unlimited), "-----|");
+
+    // The output limit stops the tag at the piece that crosses it, not after the thousandth.
+    *written.lock().unwrap() = 0;
+    let output = Limits { render_length: Some(10), ..Limits::default() };
+    let stopped = render(&env, "{% dashes 1000 %}", &Value::Nil, limited(output));
+    assert_eq!(stopped, "Liquid error: Memory limits exceeded");
+    assert_eq!(*written.lock().unwrap(), 11);
+
+    // Inside a capture the pieces count as assigned bytes.
+    *written.lock().unwrap() = 0;
+    let assigned = Limits { assign_score: Some(10), ..Limits::default() };
+    let source = "{% capture all %}{% dashes 1000 %}{% endcapture %}";
+    let stopped = render(&env, source, &Value::Nil, limited(assigned));
+    assert_eq!(stopped, "Liquid error: Memory limits exceeded");
+    assert_eq!(*written.lock().unwrap(), 11);
 }
 
 #[test]
