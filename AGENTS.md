@@ -147,9 +147,9 @@ function in that file. No other file changes. A tag takes one of three shapes:
 
 | Shape | Read | Shows |
 |---|---|---|
-| No body | `assign.rs`, `increment.rs`, `break_.rs` | markup parsing, `cx.set`, `cx.counter`, `cx.push_interrupt` |
-| Bodies | `capture.rs`, `if_.rs`, `case.rs`, `for_.rs` | `parser.block()`, `parser.body()` with `else` and `when`, `cx.scoped`, `cx.set_local`, `ForLoop`, interrupts |
-| Unparsed body | `raw.rs`, `comment.rs` | `parser.next_token()`, `closing_tag`, `trims_after`, `parser.trim_next_text` |
+| No body | `assign.rs`, `increment.rs`, `break_.rs`, `cycle.rs` | markup parsing in both grammars, `cx.set`, `cx.counter`, `cx.push_interrupt`, `cx.state` keyed by a value or by `parser.id()` |
+| Bodies | `capture.rs`, `if_.rs`, `case.rs`, `for_.rs`, `ifchanged.rs` | `parser.block()`, `parser.body()` with `else` and `when`, `cx.scoped`, `cx.set_local`, `ForLoop`, interrupts, a body rendered aside |
+| Unparsed body | `raw.rs`, `comment.rs`, `doc.rs` | `parser.next_token()`, `closing_tag`, `trims_after`, `parser.trim_next_text` |
 
 `include.rs` and `render.rs` show partials, and `crates/limpid/tests/extension.rs` shows each
 shape from a host's side: branches, a condition, a filtered expression, state per frame, a slot,
@@ -159,10 +159,7 @@ The tags that are not written have their parts waiting:
 
 | Tag | Already there |
 |---|---|
-| `cycle` | In the legacy grammar `syntax::legacy::named_cycle` splits `name: values`, `starts_with_fragment` is the test of the unnamed form and `first_fragment` reads each value between commas. `syntax::literal_list_key` is the key that unnamed cycles with the same literal values share, `parser.id()` the key of every other unnamed one, and `cx.state::<T>()` holds the positions |
 | `tablerow` | `syntax::legacy::tablerow_markup` and `legacy::attributes` read the legacy markup, `value::for_items` gives the window as in `for_.rs` (with `allow_endless` on), and `value::to_i` converts `cols`, `limit` and `offset`, where `None` is `error::invalid_integer()` |
-| `ifchanged` | `cx.capture(..)` renders the body aside and `cx.state::<T>()` remembers the last output |
-| `doc` | `raw.rs` and `comment.rs` read a body without parsing it |
 
 ```rust
 pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -204,7 +201,7 @@ impl Node for Capture {
   (`truthy`, `to_s`, `write`, `for_items`), as for a filter.
 - **A node is immutable.** What a tag remembers during a render is `cx.state::<T>()`, a type of
   your own, per frame: empty inside `render`, shared with `include`. `parser.id()` tells two
-  instances of a tag apart. `cycle` and `ifchanged` need both.
+  instances of a tag apart. `cycle.rs` uses both, and `ifchanged.rs` the first.
 - **Blank.** `blank()` is true for a tag a reader never sees. A block is blank when its bodies
   are (`body.blank()`), and then drops their whitespace text with `body.remove_blank_text()`.
 - **Errors.** As for a filter: a tag's own `Syntax Error in 'cycle' - ...` is written in its

@@ -78,7 +78,19 @@ impl Meter {
         match self.captured {
             Some(charged) => {
                 self.captured = Some(length);
-                self.assign_score(length.saturating_sub(charged))
+                match length.checked_sub(charged) {
+                    Some(growth) => self.assign_score(growth),
+                    // A tag that renders its body into a buffer of its own without capturing,
+                    // as `ifchanged` does, hands over a shorter one. The reference takes the
+                    // difference off, and the outer buffer puts it back at its next node.
+                    None => {
+                        let shorter = charged.saturating_sub(length);
+                        self.assign_score = self.assign_score.saturating_sub(shorter);
+                        self.cumulative_assign_score =
+                            self.cumulative_assign_score.saturating_sub(shorter);
+                        Ok(())
+                    }
+                }
             }
             None if over(length, self.limits.render_length) => Err(memory_limits()),
             None => Ok(()),
@@ -134,5 +146,17 @@ mod tests {
         assert!(meter.write_score(5).is_err());
         meter.end_capture(previous);
         assert!(meter.write_score(1_000).is_ok());
+    }
+
+    #[test]
+    fn a_buffer_rendered_aside_in_a_capture_is_charged_once() {
+        let mut meter = Meter::new(Limits { assign_score: Some(12), ..Limits::default() });
+        let previous = meter.begin_capture();
+        assert!(meter.write_score(10).is_ok());
+        // Two bytes written aside, then appended to the captured ten.
+        assert!(meter.write_score(2).is_ok());
+        assert!(meter.write_score(12).is_ok());
+        assert!(meter.write_score(13).is_err());
+        meter.end_capture(previous);
     }
 }

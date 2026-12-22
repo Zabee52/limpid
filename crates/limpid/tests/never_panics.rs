@@ -50,6 +50,9 @@ const CORPUS: &[&str] = &[
     "{{ name | default: 'x', allow_false: true }}{{ items | join: ', ' }}{{ name | escape }}{{ x | nope: 1 }}",
     "{% cycle 'a', 'b' %}{% tablerow i in items cols: 2 %}{{ i }}{% endtablerow %}{% ifchanged %}x{% endifchanged %}",
     "{% doc %}text{% enddoc %}{% render 'self' %}{% include 'self' %}",
+    "{% cycle name: items, hash, (1..n) %}{% cycle (1..n), 'a' %}{% cycle x, nil, 1.5 %}{% cycle 'a': %}",
+    "{% for i in items %}{% ifchanged %}{{ i }}{% ifchanged %}{% break %}{% endifchanged %}{% endifchanged %}{% endfor %}",
+    "{% doc %}{% if %}{{ {% raw %}{% enddoc %}{% doc %}{% doc %}{% enddoc %}",
 ];
 
 /// Pieces a random template is made of.
@@ -662,6 +665,8 @@ fn long_templates() -> Vec<String> {
     templates.push(format!("{{% include 'a' {} %}}", numbered(|n| format!("k{n}: 1, "))));
     templates.push(format!("{{% render 'a', {} %}}", numbered(|n| format!("k{n}: 1, "))));
     templates.push(format!("{{% cycle {} 1 %}}", repeated("1, ")));
+    templates.push(format!("{{% cycle a: {} 1 %}}", repeated("(1..n), ")));
+    templates.push(format!("{{% doc %}}{}", repeated("{% enddo")));
     templates.push(format!("{{% case x %}}{{% when {} 1 %}}{{% endcase %}}", repeated("1, ")));
     templates.push(format!("{{% case x %}}{}{{% endcase %}}", repeated("{% when 1 %}")));
     templates.push(format!("{{% liquid\n{}%}}", repeated("echo a\n")));
