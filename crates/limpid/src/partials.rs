@@ -12,7 +12,8 @@ pub enum Partial {
     /// `name` is what errors print, as in `Liquid error (snippets/card line 3)`.
     Source { name: String, source: String },
     /// A template the host parsed itself, with `cx.environment()` and the options `load` was
-    /// given, and may keep across renders. Errors print the name it was parsed under.
+    /// given, and may keep across renders. Errors print the name it was parsed under, and so
+    /// does the error of a parse that failed, which `load` hands on as it is.
     ///
     /// Parse it with the environment of the context and not with one the host holds: the
     /// context's has no source of partials, so a cache of such templates may live in the very

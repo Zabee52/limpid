@@ -338,10 +338,8 @@ impl Context {
         let template = match partials.load(name, &options, self)? {
             Partial::Template(template) => template,
             Partial::Source { name, source } => {
-                let options = ParseOptions { name: Some(name.clone()), ..options };
-                self.env
-                    .parse_after(&source, &options, &mut self.parser_trims)
-                    .map_err(|error| error.named(&name))?
+                let options = ParseOptions { name: Some(name), ..options };
+                self.env.parse_after(&source, &options, &mut self.parser_trims)?
             }
         };
         self.partial_cache.insert(key, template.clone());

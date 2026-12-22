@@ -1193,6 +1193,52 @@ fn an_environment_keeps_parsed_partials_and_is_freed_with_them() {
 }
 
 #[test]
+fn a_parse_error_carries_the_name_the_options_give() {
+    // A partial the host parsed itself fails under its own name and its own line, as one the
+    // engine parsed does, and not under the name of the template that includes it.
+    let broken = "line one\n{% if %}";
+    let theme = Theme {
+        sources: sources(&[("bad-syntax", broken)]),
+        parsed: Mutex::default(),
+        loaded: Asked::default(),
+        _alive: Arc::new(()),
+    };
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("templates/index".to_string()),
+        ..ParseOptions::default()
+    };
+    let expected = "a\n\n\nLiquid syntax error (bad-syntax line 2): \
+                    [:end_of_string] is not a valid expression in \"\"";
+    let source = "a\n\n\n{% render 'bad-syntax' %}";
+    for partials in [
+        Arc::new(theme) as Arc<dyn Partials>,
+        Arc::new(sources(&[("bad-syntax", broken)])) as Arc<dyn Partials>,
+    ] {
+        let env = Environment::builder().build();
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template
+            .render(&Value::Nil, RenderOptions { partials: Some(partials), ..Default::default() })
+            .unwrap();
+        assert_eq!(String::from_utf8(rendered.output).unwrap(), expected);
+        let error = rendered.errors.first().unwrap();
+        assert_eq!((error.template_name(), error.line()), (Some("bad-syntax"), Some(2)));
+    }
+
+    // The template a host parses first is named the same way, and a template without a name
+    // prints none.
+    let env = Environment::builder().build();
+    let error = env.parse("\n{% if %}", &options).unwrap_err();
+    assert_eq!((error.template_name(), error.line()), (Some("templates/index"), Some(2)));
+    let unnamed = ParseOptions { name: None, ..options };
+    let error = env.parse("\n{% if %}", &unnamed).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Liquid syntax error (line 2): [:end_of_string] is not a valid expression in \"\""
+    );
+}
+
+#[test]
 fn a_standard_filter_can_be_replaced() {
     let env = Environment::builder()
         .filter_fn("upcase", Arity::exactly(0), |input, _args, cx| {

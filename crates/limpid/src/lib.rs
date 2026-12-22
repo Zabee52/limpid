@@ -63,7 +63,8 @@ impl Environment {
         filters::standard(tags::standard(EnvironmentBuilder::empty()))
     }
 
-    /// Parses a template. Its partials are parsed with the same options during a render.
+    /// Parses a template. Its partials are parsed with the same options during a render. A
+    /// parse error carries the name `options` gives the template.
     pub fn parse(&self, source: &str, options: &ParseOptions) -> Result<Template, Error> {
         self.parse_after(source, options, &mut false)
     }
@@ -77,13 +78,15 @@ impl Environment {
         options: &ParseOptions,
         trim: &mut bool,
     ) -> Result<Template, Error> {
-        let (root, slots) = syntax::parse_document(self, source, options, trim)?;
+        let name: Option<Arc<str>> = options.name.as_deref().map(Arc::from);
+        let (root, slots) = syntax::parse_document(self, source, options, trim)
+            .map_err(|error| error.in_template(name.as_ref()))?;
         Ok(Template {
             inner: Arc::new(Parsed {
                 env: self.clone(),
                 root,
                 options: options.clone(),
-                name: options.name.as_deref().map(Arc::from),
+                name,
                 slots,
                 trims_next: *trim,
             }),

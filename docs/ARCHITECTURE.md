@@ -413,7 +413,7 @@ pub enum Partial {
     /// `name` is what errors print, as in `Liquid error (snippets/card line 3)`.
     Source { name: String, source: String },
     /// A template the host parsed with `cx.environment()` and `options`, and may keep across
-    /// renders. Errors print the name it was parsed under.
+    /// renders. Errors print the name it was parsed under, the error of a failed parse too.
     Template(Template),
 }
 ```
@@ -453,8 +453,9 @@ let rendered = template.render(&globals, RenderOptions { registers, ..Default::d
 
 `EnvironmentBuilder::empty()` starts with nothing registered. A later registration under a name
 replaces the earlier one, the standard ones included. `ParseOptions` is the mode (`strict2` by
-default), `line_numbers` and the template's `name`, which errors print. It is `Eq` and `Hash`,
-so a host can key a cache of templates by it.
+default), `line_numbers` and the template's `name`, which errors print: the errors of its
+render, and the error `parse` returns. It is `Eq` and `Hash`, so a host can key a cache of
+templates by it.
 
 `rendered.output` is bytes, `rendered.encoding` their encoding, and `rendered.errors` every error
 the render recorded. In raise mode the first error is the `Err` of `render` instead. `globals` is
