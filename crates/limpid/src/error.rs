@@ -323,6 +323,18 @@ pub fn invalid_integer() -> Error {
     Error::argument("invalid integer")
 }
 
+/// What `for` and `tablerow` say when no `in` follows the loop variable.
+pub fn for_invalid_in() -> Error {
+    Error::syntax("For loops require an 'in' clause")
+}
+
+/// Ruby's `FloatDomainError`, from a float with no integer part where an integer is needed:
+/// `float` is NaN or an infinity as Ruby prints it. It is not a Liquid error, so inline mode
+/// prints `internal`.
+pub fn float_domain(float: &str) -> Error {
+    Error::internal_with_class("FloatDomainError", float)
+}
+
 pub fn undefined_variable(key: &str) -> Error {
     Error::new(ErrorKind::UndefinedVariable, format!("undefined variable {key}"))
 }
