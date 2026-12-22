@@ -160,7 +160,6 @@ The tags that are not written have their parts waiting:
 | Tag | Already there |
 |---|---|
 | `cycle` | In the legacy grammar `syntax::legacy::named_cycle` splits `name: values`, `starts_with_fragment` is the test of the unnamed form and `first_fragment` reads each value between commas. `syntax::literal_list_key` is the key that unnamed cycles with the same literal values share, `parser.id()` the key of every other unnamed one, and `cx.state::<T>()` holds the positions |
-| `tablerow` | `syntax::legacy::tablerow_markup` and `legacy::attributes` read the legacy markup, `value::for_items` gives the window as in `for_.rs` (with `allow_endless` on), and `value::to_i` converts `cols`, `limit` and `offset`, where `None` is `error::invalid_integer()` |
 | `ifchanged` | `cx.capture(..)` renders the body aside and `cx.state::<T>()` remembers the last output |
 | `doc` | `raw.rs` and `comment.rs` read a body without parsing it |
 

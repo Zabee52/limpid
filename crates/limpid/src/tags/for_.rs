@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::error::Error;
+use crate::error::{self, Error};
 use crate::syntax::TokenKind;
 use crate::value::{self, Int, Items, Value};
 use crate::{
@@ -56,7 +56,7 @@ fn parse_markup(parser: &TagParser) -> Result<Markup, Error> {
     let mut tokens = parser.tokens(parser.markup())?;
     let variable = tokens.consume(TokenKind::Id)?;
     if !tokens.accept_id("in") {
-        return Err(Error::syntax("For loops require an 'in' clause"));
+        return Err(error::for_invalid_in());
     }
     let collection_text = tokens.expression()?;
     let collection = parser.expr(&collection_text)?;
@@ -128,6 +128,29 @@ fn as_index(bound: &Int) -> usize {
     if bound.is_negative() { 0 } else { bound.as_usize().unwrap_or(usize::MAX) }
 }
 
+/// The items `from..to` of a collection that a loop walks: `for` here, and `tablerow`, which
+/// alone passes `allow_endless`. The bounds are the integers the tag computed, of any size and
+/// sign, and `value::for_items` says what each kind of collection gives.
+pub(super) fn window(
+    collection: &Value,
+    from: &Int,
+    to: Option<&Int>,
+    allow_endless: bool,
+    cx: &mut Context,
+) -> Result<Items, Error> {
+    value::for_items(collection, as_index(from), to.map(as_index), allow_endless, cx)
+}
+
+/// The item a loop has reached, or `None` past the last one. An item of a range costs one
+/// point of render score when the loop reaches it, and not before.
+pub(super) fn reach(items: &Items, index: usize, cx: &mut Context) -> Result<Option<Value>, Error> {
+    let Some(item) = items.get(index) else { return Ok(None) };
+    if items.is_span() {
+        cx.charge_render(1)?;
+    }
+    Ok(Some(item))
+}
+
 impl For {
     /// The items the loop walks, after `offset`, `limit` and `reversed`.
     fn items(&self, cx: &mut Context) -> Result<Items, Error> {
@@ -149,8 +172,7 @@ impl For {
             },
             None => None,
         };
-        let mut items =
-            value::for_items(&collection, as_index(&from), to.as_ref().map(as_index), false, cx)?;
+        let mut items = window(&collection, &from, to.as_ref(), false, cx)?;
         if self.reversed {
             items.reverse();
         }
@@ -167,10 +189,7 @@ impl For {
         out: &mut Output,
     ) -> Result<(), Error> {
         for index in 0..items.len() {
-            let Some(item) = items.get(index) else { break };
-            if items.is_span() {
-                cx.charge_render(1)?;
-            }
+            let Some(item) = reach(items, index, cx)? else { break };
             cx.set_local(&self.variable, item);
             self.body.render(cx, out)?;
             forloop.increment();

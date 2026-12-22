@@ -648,6 +648,7 @@ fn long_templates() -> Vec<String> {
         templates.push(format!("{{% for i in x {long} %}}{{% endfor %}}"));
         templates.push(format!("{{% if {long} %}}{{% endif %}}"));
         templates.push(format!("{{% tablerow {long} %}}{{% endtablerow %}}"));
+        templates.push(format!("{{% tablerow i in x {long} %}}{{% endtablerow %}}"));
         templates.push(format!("{{% echo {long} %}}"));
         templates.push(format!("{{{{ {long} }}}}"));
         templates.push(format!("{{{{ x | f: {long} }}}}"));
@@ -661,6 +662,7 @@ fn long_templates() -> Vec<String> {
     templates.push(format!("{{{{ a | f: {} }}}}", numbered(|n| format!("k{n}: 1, "))));
     templates.push(format!("{{% include 'a' {} %}}", numbered(|n| format!("k{n}: 1, "))));
     templates.push(format!("{{% render 'a', {} %}}", numbered(|n| format!("k{n}: 1, "))));
+    templates.push(format!("{{% tablerow i in x {} %}}{{% endtablerow %}}", repeated("cols: 1, ")));
     templates.push(format!("{{% cycle {} 1 %}}", repeated("1, ")));
     templates.push(format!("{{% case x %}}{{% when {} 1 %}}{{% endcase %}}", repeated("1, ")));
     templates.push(format!("{{% case x %}}{}{{% endcase %}}", repeated("{% when 1 %}")));

@@ -153,7 +153,7 @@ fn out_of_range(message: &str) -> Error {
 
 /// Ruby's `FloatDomainError` from a float that has no integer part.
 fn not_a_number(f: f64) -> Error {
-    Error::internal_with_class("FloatDomainError", float_to_s(f))
+    crate::error::float_domain(&float_to_s(f))
 }
 
 /// A float as C's `%.10g` prints one that is too large for an integer.
@@ -351,7 +351,15 @@ pub fn items(value: &Value, cx: &mut Context) -> Result<Vec<Value>, Error> {
 #[derive(Clone, Debug)]
 pub enum Items {
     List(Vec<Value>),
-    Span { first: Int, len: usize, descending: bool },
+    /// `paid` is set for a stretch of a range without an end: the reference reads such a
+    /// stretch into a list before the loop starts, so its render score was charged in whole
+    /// when it was cut, and walking it costs nothing more.
+    Span {
+        first: Int,
+        len: usize,
+        descending: bool,
+        paid: bool,
+    },
 }
 
 impl Items {
@@ -366,10 +374,10 @@ impl Items {
         self.len() == 0
     }
 
-    /// Whether the items come from a range, each of which costs one point of render score
-    /// when a loop reaches it.
+    /// Whether the items come from a range and are not paid for yet: each then costs one
+    /// point of render score when a loop reaches it.
     pub fn is_span(&self) -> bool {
-        matches!(self, Items::Span { .. })
+        matches!(self, Items::Span { paid: false, .. })
     }
 
     pub fn get(&self, index: usize) -> Option<Value> {
@@ -387,7 +395,7 @@ impl Items {
     pub fn reverse(&mut self) {
         match self {
             Items::List(items) => items.reverse(),
-            Items::Span { first, len, descending } => {
+            Items::Span { first, len, descending, .. } => {
                 if let Some(steps) = len.checked_sub(1) {
                     let steps = Int::from(steps);
                     let end = if *descending { first.sub(&steps) } else { first.add(&steps) };
@@ -409,7 +417,8 @@ fn window(items: &[Value], from: usize, to: Option<usize>) -> Vec<Value> {
 /// The items `from..to` that `for` or `tablerow` walks. A range is not built, a string is one
 /// item whatever the window, a hash gives its pairs, and what is not a collection gives none.
 ///
-/// Only `tablerow` may walk an endless range, and then only with a limit.
+/// Only `tablerow` may walk an endless range, and then only with a limit. Its stretch is paid
+/// for here, skipped items included, unless the window is empty.
 pub fn for_items(
     value: &Value,
     from: usize,
@@ -431,8 +440,12 @@ pub fn for_items(
                 None => usize::MAX,
             };
             let finish = to.unwrap_or(total).min(total);
+            let paid = range.end.is_none();
+            if paid && finish > from {
+                cx.charge_render(finish)?;
+            }
             let first = range.begin.add(&Int::from(from)).map_err(Error::from)?;
-            Items::Span { first, len: finish.saturating_sub(from), descending: false }
+            Items::Span { first, len: finish.saturating_sub(from), descending: false, paid }
         }
         Value::Array(items) => Items::List(window(items, from, to)),
         Value::Hash(hash) => {

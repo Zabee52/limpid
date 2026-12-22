@@ -116,7 +116,7 @@ every extension point. When an extension point changes, that test changes with i
 `register(env: EnvironmentBuilder) -> EnvironmentBuilder`, that adds what the file defines through
 the builder's public methods. `tags::standard` and `filters::standard` call every file's function,
 and `Environment::builder()` starts from them. A file that defines nothing yet (`cycle`, `doc`,
-`ifchanged`, `tablerow`, and the `date`, `encoding` and `url` families) registers nothing, and its
+`ifchanged`, and the `date`, `encoding` and `url` families) registers nothing, and its
 line in the registry is already there. The `liquid` tag has no file: its lines become statements
 of the enclosing body, so it belongs to the block parser.
 
