@@ -8,8 +8,10 @@ its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](do
 ## The loop
 
 1. `scripts/known-failures` prints the score. `spec/known_failures.txt` is the queue of work.
-2. Take failing specs in your area, lowest complexity first: `scripts/spec -n some_spec_name` or
-   `scripts/spec -n /regex/`.
+2. Take failing specs in your area, lowest complexity first. `scripts/queue` lists them in that
+   order with their file and template: `scripts/queue --filter truncate`, `--tag tablerow`,
+   `--match REGEX`, and `--summary` for the counts by file, tag and filter. Run one with
+   `scripts/spec -n some_spec_name` or `scripts/spec -n /regex/`.
 3. Read the failing spec whole, starting with its `hint:`. Then read the guide it points to:
    `scripts/liquid-spec docs` lists them, `scripts/liquid-spec docs filters` prints one.
 4. When the behaviour is unclear, ask the reference instead of guessing:
@@ -232,16 +234,11 @@ spec passes once both sides have landed, and the merger's prune takes it off the
 
 ## Working in parallel
 
-Each task runs in its own git worktree on its own branch, cut from `foundation`, the branch
-this engine is on:
+Each task runs in its own git worktree on its own branch, cut from `dev`:
 
 ```sh
-git worktree add ../limpid-wt/<task> -b <task> foundation
+git worktree add ../limpid-wt/<task> -b <task> dev
 ```
-
-`dev` holds the engine that came before, until the coordinator moves it to `foundation`. From
-then on the two are the same commit and either name works. A worktree with no
-`crates/limpid/src/tags/` was cut from the old engine: remove it and cut again.
 
 The worktree builds into its own `target/` and borrows the installed gems from the main checkout,
 so `scripts/spec` and `scripts/gate` work there unchanged.
@@ -264,4 +261,4 @@ scripts/gate                       # a spec only one side fixed must pass in the
 After a merge the merger runs `scripts/known-failures --prune` once more, because a spec that
 needed two branches passes only now.
 
-Commit on your branch. Do not push, and do not merge into `foundation` or `dev` yourself.
+Commit on your branch. Do not push, and do not merge into `dev` yourself.

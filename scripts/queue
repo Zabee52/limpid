@@ -1,0 +1,17 @@
+#!/bin/sh
+# Lists the specs limpid does not pass yet, lowest complexity first: the queue of work.
+#   scripts/queue                      every failing spec
+#   scripts/queue --filter date        those whose template uses the filter
+#   scripts/queue --tag tablerow       those whose template uses the tag
+#   scripts/queue --match 'forloop'    those whose name, file or template matches the regex
+#   scripts/queue --summary            how many failing specs use each tag and filter
+# Options combine. --names prints names only, one per line.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+[ -d /opt/homebrew/opt/ruby/bin ] && PATH=/opt/homebrew/opt/ruby/bin:$PATH
+gemfile=${LIMPID_SPEC_GEMFILE:-$root/spec/Gemfile}
+if [ ! -d "$(dirname "$gemfile")/vendor" ]; then
+  main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")
+  [ -d "$main/spec/vendor" ] && gemfile=$main/spec/Gemfile
+fi
+BUNDLE_GEMFILE=$gemfile exec bundle exec ruby "$root/scripts/queue.rb" "$root/spec/known_failures.txt" "$@"
