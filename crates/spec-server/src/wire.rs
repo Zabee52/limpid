@@ -11,6 +11,8 @@
 //! | `String` | `base64`, `encoding` | a string that is not valid UTF-8 text |
 //! | `Hash` | `pairs`: `[[key, value], ...]` | a hash, in its order, with keys of any type |
 //! | `Range` | `begin`, `end`, `exclude_end` | a range |
+//! | `Time` | `iso8601`: to the nanosecond, `utc_offset`: seconds | a time and its zone |
+//! | `Date` | `iso8601` | a day of the calendar |
 //! | `Object` | `class`, `ivars`, `base` | any other object: [`crate::drops`] rebuilds it |
 //! | `Class` | `name` | a class or module itself, such as `Liquid::Drop` |
 //! | `BigDecimal` | `value`: `to_s`, `plain`: `to_s("F")` | a `BigDecimal` |
@@ -29,6 +31,7 @@
 
 use std::sync::Arc;
 
+use limpid::value::Date;
 use limpid::{Encoding, Error, ErrorKind, Hash, Int, Range, Str, Value};
 use serde_json::{Map, Value as Json, json};
 
@@ -105,6 +108,8 @@ fn marked(kind: &str, fields: &Map<String, Json>, open: &mut Open) -> Value {
         "String" => string(field("base64"), field("encoding")),
         "Hash" => Some(enclosing(open, |open| hash(field("pairs"), open))),
         "Range" => range(field("begin"), field("end"), field("exclude_end")),
+        "Time" => time(field("iso8601"), field("utc_offset")),
+        "Date" => date(field("iso8601")),
         "Object" => {
             let class = field("class").as_str().unwrap_or("Object");
             let base = fields.get("base");
@@ -200,6 +205,39 @@ fn range(begin: &Json, end: &Json, exclude_end: &Json) -> Option<Value> {
     };
     let exclusive = exclude_end.as_bool().unwrap_or(false);
     Some(Value::from(Range { begin, end, exclusive }))
+}
+
+/// A time as Ruby's `iso8601(9)` writes it, `2006-07-05T10:00:00.000000000-04:00`, with its
+/// zone's offset to the second beside it.
+///
+/// Ruby writes `Z` for a time in UTC and an offset for every other. An offset says nothing of
+/// whether the zone has a name, so one of zero is read as the zone the specs run in, UTC, which
+/// `%Z` prints, and any other as an offset alone, for which `%Z` prints nothing.
+fn time(iso8601: &Json, utc_offset: &Json) -> Option<Value> {
+    let (day, clock) = iso8601.as_str()?.split_once('T')?;
+    let day = calendar_day(day)?;
+    let (clock, zone) = clock.split_at(clock.find(['Z', '+', '-'])?);
+    let (clock, fraction) = clock.split_once('.').unwrap_or((clock, ""));
+    let mut parts = clock.splitn(3, ':').map(|part| part.parse::<u32>().ok());
+    let (hour, minute, second) = (parts.next()??, parts.next()??, parts.next()??);
+    let nanos = format!("{fraction:0<9}").get(..9)?.parse().ok()?;
+    if zone == "Z" {
+        return day.at_utc(hour, minute, second, nanos).map(Value::object);
+    }
+    let offset = i32::try_from(utc_offset.as_i64()?).ok()?;
+    let time = day.at(hour, minute, second, nanos, offset)?;
+    Some(Value::object(if offset == 0 { time.with_zone("UTC") } else { time }))
+}
+
+/// A date as Ruby's `iso8601` writes it: `2001-02-03`, and `-0044-03-15` for a year before 0.
+fn date(iso8601: &Json) -> Option<Value> {
+    calendar_day(iso8601.as_str()?).map(Value::object)
+}
+
+fn calendar_day(text: &str) -> Option<Date> {
+    let mut parts = text.rsplitn(3, '-');
+    let (day, month, year) = (parts.next()?, parts.next()?, parts.next()?);
+    Date::new(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)
 }
 
 /// The fields a render's output travels in.
@@ -311,6 +349,46 @@ mod tests {
             big.as_int().map(ToString::to_string).as_deref(),
             Some("123456789012345678901234567890")
         );
+    }
+
+    /// What `{{ value }}` prints.
+    fn printed(value: Value) -> String {
+        let env = limpid::Environment::builder().build();
+        let template = env.parse("{{ value }}", &Default::default()).expect("a template");
+        let globals = Value::hash([("value", value)]);
+        let rendered = template.render(&globals, Default::default()).expect("a render");
+        String::from_utf8(rendered.output).expect("text")
+    }
+
+    #[test]
+    fn times_and_dates_are_rebuilt() {
+        let time = |iso8601: &str, utc_offset: i64| {
+            printed(value(
+                &json!({ "_ruby_type": "Time", "iso8601": iso8601, "utc_offset": utc_offset }),
+            ))
+        };
+        assert_eq!(
+            time("2006-07-05T10:00:00.000000000-04:00", -14400),
+            "2006-07-05 10:00:00 -0400"
+        );
+        assert_eq!(time("2024-01-01T00:01:58.500000000Z", 0), "2024-01-01 00:01:58 UTC");
+        assert_eq!(time("2024-01-01T00:01:58.000000000+00:00", 0), "2024-01-01 00:01:58 +0000");
+        // Ruby writes an offset to the minute, and the seconds are in the other field.
+        assert_eq!(time("2024-01-01T09:30:15.000000000+09:30", 34215), "2024-01-01 09:30:15 +0930");
+
+        let date =
+            |iso8601: &str| printed(value(&json!({ "_ruby_type": "Date", "iso8601": iso8601 })));
+        assert_eq!(date("2001-02-03"), "2001-02-03");
+        assert_eq!(date("-0044-03-15"), "-0044-03-15");
+        assert_eq!(time("-0005-02-03T04:05:06.000000000Z", 0), "-0005-02-03 04:05:06 UTC");
+        assert_eq!(
+            time("12345-06-07T08:09:10.000000000+09:00", 32400),
+            "12345-06-07 08:09:10 +0900"
+        );
+        assert!(matches!(
+            value(&json!({ "_ruby_type": "Date", "iso8601": "2001-02-30" })),
+            Value::Object(_)
+        ));
     }
 
     #[test]
