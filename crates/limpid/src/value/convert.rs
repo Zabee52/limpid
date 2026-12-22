@@ -13,7 +13,7 @@ pub fn to_liquid(value: Value, cx: &mut Context) -> Result<Value, Error> {
     let mut value = value;
     for _ in 0..MAX_CHAIN {
         value = match value {
-            Value::Symbol(name) => return Ok(Value::Str(Str::new(name))),
+            Value::Symbol(name) => return Ok(Value::Str(Str::ascii_or_utf8(name))),
             Value::Object(ref object) => match object.to_liquid(cx)? {
                 Some(replacement) => replacement,
                 None => return Ok(value),

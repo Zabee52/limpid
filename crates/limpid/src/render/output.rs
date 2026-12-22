@@ -25,7 +25,8 @@ impl Output {
         Output { bytes: Vec::new(), encoding: Encoding::Utf8, non_ascii: false }
     }
 
-    /// Appends text of the template or of the engine itself.
+    /// Appends text the engine itself wrote, such as a counter's digits, without looking at
+    /// encodings. Text that came from a template goes through [`Output::write_text`].
     pub fn push_str(&mut self, text: &str) {
         self.non_ascii |= !text.is_ascii();
         self.bytes.extend_from_slice(text.as_bytes());
@@ -34,18 +35,29 @@ impl Output {
     /// Appends a value's text the way Ruby's `<<` does. It fails when both sides hold bytes
     /// beyond ASCII in different encodings.
     pub fn write(&mut self, text: &Str) -> Result<(), Error> {
-        if text.is_empty() {
+        self.append(text.as_bytes(), text.encoding())
+    }
+
+    /// Appends text of a template, which is UTF-8, by the same rule as [`Output::write`]: it
+    /// fails once a value has turned the output into another encoding and the text holds a
+    /// byte beyond ASCII.
+    pub fn write_text(&mut self, text: &str) -> Result<(), Error> {
+        self.append(text.as_bytes(), Encoding::Utf8)
+    }
+
+    fn append(&mut self, bytes: &[u8], encoding: Encoding) -> Result<(), Error> {
+        if bytes.is_empty() {
             return Ok(());
         }
-        let ascii = text.is_ascii();
-        if self.encoding != text.encoding() && !ascii {
+        let ascii = bytes.is_ascii();
+        if self.encoding != encoding && !ascii {
             if self.non_ascii {
-                return Err(incompatible_encodings(self.encoding.name(), text.encoding().name()));
+                return Err(incompatible_encodings(self.encoding.name(), encoding.name()));
             }
-            self.encoding = text.encoding();
+            self.encoding = encoding;
         }
         self.non_ascii |= !ascii;
-        self.bytes.extend_from_slice(text.as_bytes());
+        self.bytes.extend_from_slice(bytes);
         Ok(())
     }
 
@@ -92,5 +104,18 @@ mod tests {
             Some("incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8")
         );
         assert_eq!(out.as_bytes(), b"abc\xff");
+    }
+
+    #[test]
+    fn template_text_follows_the_same_rule() {
+        let mut out = Output::new();
+        out.write(&Str::from_bytes(vec![0xff], Encoding::Binary)).unwrap();
+        out.write_text("plain").unwrap();
+        let error = out.write_text("né").unwrap_err();
+        assert_eq!(
+            error.cause(),
+            Some("incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8")
+        );
+        assert_eq!(out.as_bytes(), b"\xffplain");
     }
 }

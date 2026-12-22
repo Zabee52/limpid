@@ -35,8 +35,7 @@ fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
 
 impl Node for Raw {
     fn render(&self, _cx: &mut Context, out: &mut Output) -> Result<(), Error> {
-        out.push_str(&self.body);
-        Ok(())
+        out.write_text(&self.body)
     }
 
     fn blank(&self) -> bool {
