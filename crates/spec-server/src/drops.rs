@@ -24,9 +24,10 @@ pub fn build(class: &str, ivars: Hash, base: Option<Value>) -> Value {
         return Instance::build(known, ivars);
     }
     match (class, base) {
-        // liquid-spec's stand-in for ActiveSupport's SafeBuffer, and a hash subclass that
-        // overrides nothing: Liquid treats both as the string and the hash they are.
-        ("SafeString" | "HashWithoutCustomToS", Some(base)) => base,
+        // ActiveSupport's SafeBuffer, liquid-spec's stand-in for it where ActiveSupport is not
+        // loaded, and a hash subclass that overrides nothing: Liquid treats them as the string
+        // and the hash they are.
+        ("ActiveSupport::SafeBuffer" | "SafeString" | "HashWithoutCustomToS", Some(base)) => base,
         ("HashWithCustomToS", Some(hash @ Value::Hash(_))) => HashSubclass::build(hash, "kewl"),
         _ => unbuildable(class),
     }

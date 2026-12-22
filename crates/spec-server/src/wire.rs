@@ -15,7 +15,7 @@
 //! | `Date` | `iso8601` | a day of the calendar |
 //! | `Object` | `class`, `ivars`, `base` | any other object: [`crate::drops`] rebuilds it |
 //! | `Class` | `name` | a class or module itself, such as `Liquid::Drop` |
-//! | `BigDecimal` | `value`: `to_s`, `plain`: `to_s("F")` | a `BigDecimal` |
+//! | `BigDecimal` | `value`: `to_s("E")`, `plain`: `to_s("F")` | a `BigDecimal` |
 //! | `Circular` | `up` | the array, hash or object that many levels around the marker |
 //!
 //! `ivars` holds `[name, value]` pairs without the `@`, and `base` the plain value of a subclass

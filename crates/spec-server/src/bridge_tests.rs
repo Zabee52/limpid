@@ -133,11 +133,28 @@ fn a_hash_subclass_prints_its_own_to_s_and_is_a_hash_otherwise() {
         "d": { "_ruby_type": "Object", "class": "HashWithCustomToS", "ivars": [], "base": base },
         "plain": { "_ruby_type": "Object", "class": "HashWithoutCustomToS", "ivars": [], "base": base },
         "safe": { "_ruby_type": "Object", "class": "SafeString", "ivars": [], "base": "<b>" },
+        "buffer": { "_ruby_type": "Object", "class": "ActiveSupport::SafeBuffer", "ivars": [["html_safe", true]], "base": "<i>" },
     });
     assert_eq!(output(&env, "{{ d }}|{{ d.a }}|{{ d.size }}|{{ d | size }}"), "kewl|1|9|2");
     assert_eq!(output(&env, "{% for pair in d %}{{ pair[0] }}{% endfor %}"), "asize");
     assert_eq!(output(&env, "{{ plain }}"), "{\"a\"=>1, \"size\"=>9}");
     assert_eq!(output(&env, "{{ safe | size }}{{ safe | upcase }}"), "3<B>");
+    // The class the stand-in stands for, which a process that loaded ActiveSupport sends.
+    assert_eq!(output(&env, "{{ buffer | size }}{{ buffer | upcase }}"), "3<I>");
+
+    // Ruby's own `inspect`, which a test filter interpolates with, prints the hash underneath
+    // wherever the object is nested, since its class defines `to_s` alone.
+    let pairs = json!([["a", 1], [{ "_ruby_type": "Symbol", "value": "b" }, 2]]);
+    let base = json!({ "_ruby_type": "Hash", "pairs": pairs });
+    let kewl =
+        json!({ "_ruby_type": "Object", "class": "HashWithCustomToS", "ivars": [], "base": base });
+    let pairs = json!([["top", kewl], ["in_array", [kewl]], ["in_hash", { "k": kewl }]]);
+    let env = json!({ "h": { "_ruby_type": "Hash", "pairs": pairs } });
+    assert_eq!(
+        output(&env, "{{ 'x' | args_to_s: h }}"),
+        "primary: x\n\"top\" => {\"a\" => 1, b: 2}, \"in_array\" => [{\"a\" => 1, b: 2}], \
+         \"in_hash\" => {\"k\" => {\"a\" => 1, b: 2}}, "
+    );
 }
 
 #[test]
