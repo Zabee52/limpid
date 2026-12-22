@@ -7,11 +7,13 @@ Correctness is judged by [liquid-spec](https://github.com/Shopify/liquid-spec), 
 ## Run the specs
 
 ```sh
-cargo build --release -p limpid-spec-server
-cd spec && bundle install && bundle exec liquid-spec run adapter.rb
+(cd spec && bundle config set --local path vendor/bundle && bundle install)
+scripts/known-failures    # the score
+scripts/gate              # what a change must pass
 ```
 
-Needs Ruby 3 or later. `spec/adapter.rb` lists the features the engine does not claim yet.
+Needs Ruby 3 or later. [AGENTS.md](AGENTS.md) describes how work is done here, and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) the design.
 
 ## Layout
 

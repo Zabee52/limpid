@@ -1,0 +1,10 @@
+#!/bin/sh
+# Everything a change must pass before it merges.
+set -eu
+cd "$(dirname "$0")/.."
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --quiet -- -D warnings
+cargo test --workspace --quiet
+# Exits 1 on a failure that is not listed, and on a listed spec that now passes.
+scripts/spec --known-failures=spec/known_failures.txt >target/gate-spec.log 2>&1 || { tail -40 target/gate-spec.log; exit 1; }
+tail -3 target/gate-spec.log

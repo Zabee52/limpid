@@ -1,0 +1,8 @@
+#!/bin/sh
+# Builds the bridge and runs the acceptance suite against it. Arguments go to `liquid-spec run`.
+#   scripts/spec                  the whole suite
+#   scripts/spec -n /date/        specs whose name matches
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+cargo build --quiet --manifest-path "$root/Cargo.toml" -p limpid-spec-server
+exec "$root/scripts/liquid-spec" run "$root/spec/adapter.rb" --timeout=10 "$@"
