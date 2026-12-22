@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use super::{Int, Range, Str, Value, float_to_s, is_temporal, time_to_a, to_liquid, to_s};
+use super::{
+    Int, Range, Str, Value, c_long, c_long_from_float, float_to_s, is_temporal, time_to_a,
+    to_liquid, to_s,
+};
 use crate::error::{Error, cannot_select_property, memory_limits, undefined_drop_method};
 use crate::render::{Context, SelfDrop};
 
@@ -133,16 +136,9 @@ enum Subscript<'a> {
 
 impl Subscript<'_> {
     fn of<'a>(key: &'a Value, cx: &mut Context) -> Result<Subscript<'a>, Error> {
-        let fits = |n: &Int| n.as_i64().is_some();
         match key {
-            Value::Int(n) if fits(n) => Ok(Subscript::Index(n.clone())),
-            Value::Int(_) => Err(out_of_range("bignum too big to convert into 'long'")),
-            Value::Float(f) => match Int::from_f64(*f).filter(fits) {
-                Some(index) => Ok(Subscript::Index(index)),
-                None => {
-                    Err(out_of_range(&format!("float {} out of range of integer", c_float(*f))))
-                }
-            },
+            Value::Int(n) => c_long(n).map(|_| Subscript::Index(n.clone())),
+            Value::Float(f) => Ok(Subscript::Index(Int::from(c_long_from_float(*f)?))),
             Value::Range(range) => Ok(Subscript::Span(range)),
             Value::Str(text) => Ok(Subscript::Text(text)),
             _ => Err(refused(key, cx)?),
@@ -155,29 +151,9 @@ fn refused(key: &Value, cx: &mut Context) -> Result<Error, Error> {
     Ok(cannot_select_property(&to_s(key, cx)?.to_string_lossy()))
 }
 
-/// Ruby's `RangeError`, which is no Liquid error.
-fn out_of_range(message: &str) -> Error {
-    Error::internal_with_class("RangeError", message)
-}
-
 /// Ruby's `FloatDomainError` from a float that has no integer part.
 fn not_a_number(f: f64) -> Error {
     crate::error::float_domain(&float_to_s(f))
-}
-
-/// A float as C's `%.10g` prints one that is too large for an integer.
-fn c_float(f: f64) -> String {
-    if f.is_nan() {
-        return "NaN".to_string();
-    }
-    if f.is_infinite() {
-        return if f > 0.0 { "Inf" } else { "-Inf" }.to_string();
-    }
-    let scientific = format!("{f:.9e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    format!("{mantissa}e{exponent:+03}")
 }
 
 /// Ruby's `String#[]`: the character at an index, the characters of a range, or the argument
@@ -205,10 +181,8 @@ fn str_subscript(text: &Str, key: &Value, cx: &mut Context) -> Result<Value, Err
 /// Where a range used as a subscript starts in a sequence of `len` items and how many items
 /// it covers, as Ruby's `rb_range_beg_len` works it out. `None` when it starts outside.
 fn span(range: &Range, len: usize) -> Result<Option<(usize, usize)>, Error> {
-    let long =
-        |n: &Int| n.as_i64().ok_or_else(|| out_of_range("bignum too big to convert into 'long'"));
     let len = i64::try_from(len).unwrap_or(i64::MAX);
-    let mut begin = long(&range.begin)?;
+    let mut begin = c_long(&range.begin)?;
     if begin < 0 {
         begin = begin.saturating_add(len);
     }
@@ -218,7 +192,7 @@ fn span(range: &Range, len: usize) -> Result<Option<(usize, usize)>, Error> {
     let end = match &range.end {
         None => len,
         Some(end) => {
-            let end = long(end)?;
+            let end = c_long(end)?;
             let end = if end < 0 { end.saturating_add(len) } else { end };
             if range.exclusive { end } else { end.saturating_add(1) }
         }

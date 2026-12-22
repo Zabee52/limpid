@@ -82,47 +82,11 @@ fn round(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error>
 /// part, when an `int` holds it. The failure is Ruby's `RangeError`, not a Liquid error. Only
 /// a BigDecimal that is NaN or an infinity fails as those do everywhere else.
 fn c_int(places: &Number) -> Result<i32, Error> {
-    // A `long` holds every float from -2^63 up to, but not including, 2^63.
-    const LONG_LIMIT: f64 = 9_223_372_036_854_775_808.0;
-    let long = match places {
+    value::c_int(match places {
         // The machine cuts a Float, so one no `long` holds is refused as a float.
-        Number::Float(f) if (-LONG_LIMIT..LONG_LIMIT).contains(f) => f.trunc() as i64,
-        Number::Float(f) => {
-            return Err(range_error(format!("float {} out of range of integer", general(*f))));
-        }
-        other => other
-            .truncate()?
-            .as_i64()
-            .ok_or_else(|| range_error("bignum too big to convert into 'long'".to_string()))?,
-    };
-    i32::try_from(long).map_err(|_| {
-        let side = if long < 0 { "small" } else { "big" };
-        range_error(format!("integer {long} too {side} to convert to 'int'"))
+        Number::Float(f) => value::c_long_from_float(*f)?,
+        other => value::c_long(&other.truncate()?)?,
     })
-}
-
-fn range_error(message: String) -> Error {
-    Error::internal_with_class("RangeError", message)
-}
-
-/// C's `%.10g` as Ruby prints it, for a float no `long` holds. Such a float always takes the
-/// exponent form: up to ten digits without the zeros at their end, a sign on the exponent
-/// and two digits in it at least.
-fn general(f: f64) -> String {
-    if f.is_nan() {
-        return "NaN".to_string();
-    }
-    if f.is_infinite() {
-        return if f < 0.0 { "-Inf" } else { "Inf" }.to_string();
-    }
-    let scientific = format!("{f:.9e}");
-    let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits = digits.trim_end_matches('0').trim_end_matches('.');
-    let (sign, exponent) = match exponent.strip_prefix('-') {
-        Some(exponent) => ('-', exponent),
-        None => ('+', exponent),
-    };
-    format!("{digits}e{sign}{exponent:0>2}")
 }
 
 /// `at_least` and `at_most`: the argument when it lies on the `beyond` side of the input, and

@@ -3,7 +3,10 @@
 use super::{
     Decimal, Int, MathError, Number, Str, Value, is_space_byte, strip_checked, time_to_i, to_s,
 };
-use crate::error::{Error, invalid_integer, string_contains_null_byte};
+use crate::error::{
+    Error, bignum_too_big, float_out_of_range, integer_out_of_int, invalid_integer,
+    string_contains_null_byte,
+};
 use crate::render::Context;
 
 /// How many times an object may answer `to_liquid` with another object before the chain is cut.
@@ -91,6 +94,47 @@ pub fn to_i(value: &Value) -> Option<Int> {
         Value::Object(_) => time_to_i(value),
         _ => None,
     }
+}
+
+/// Ruby's `NUM2LONG` of an integer: the integer, when a C `long` holds it.
+pub(crate) fn c_long(value: &Int) -> Result<i64, Error> {
+    value.as_i64().ok_or_else(bignum_too_big)
+}
+
+/// Ruby's `NUM2LONG` of a float: its integer part, when a C `long` holds that.
+pub(crate) fn c_long_from_float(float: f64) -> Result<i64, Error> {
+    // A `long` holds every float from -2^63 up to, but not including, 2^63.
+    const LONG_LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if (-LONG_LIMIT..LONG_LIMIT).contains(&float) {
+        Ok(float.trunc() as i64)
+    } else {
+        Err(float_out_of_range(&c_general(float)))
+    }
+}
+
+/// Ruby's `NUM2INT`: a `long` as a C `int`.
+pub(crate) fn c_int(long: i64) -> Result<i32, Error> {
+    i32::try_from(long).map_err(|_| integer_out_of_int(long))
+}
+
+/// C's `%.10g` as Ruby prints it, for a float no `long` holds. Such a float always takes the
+/// exponent form: up to ten digits without the zeros at their end, a sign on the exponent
+/// and two digits in it at least.
+fn c_general(float: f64) -> String {
+    if float.is_nan() {
+        return "NaN".to_string();
+    }
+    if float.is_infinite() {
+        return if float < 0.0 { "-Inf" } else { "Inf" }.to_string();
+    }
+    let scientific = format!("{float:.9e}");
+    let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    let (sign, exponent) = match exponent.strip_prefix('-') {
+        Some(exponent) => ('-', exponent),
+        None => ('+', exponent),
+    };
+    format!("{digits}e{sign}{exponent:0>2}")
 }
 
 /// Splits `digits` into the leading run Ruby reads as one number: digits, each `_` between two

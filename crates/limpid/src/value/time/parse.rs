@@ -1093,14 +1093,7 @@ fn argument(value: &Int, max: u32) -> Result<Option<u32>, Error> {
 
 /// Ruby's `NUM2INT`, with the `RangeError` it raises for a number that is no C `int`.
 fn c_int(value: &Int) -> Result<i32, Error> {
-    let range_error = |message: String| Error::internal_with_class("RangeError", message);
-    let Some(long) = value.as_i64() else {
-        return Err(range_error("bignum too big to convert into 'long'".to_string()));
-    };
-    i32::try_from(long).map_err(|_| {
-        let size = if long < 0 { "small" } else { "big" };
-        range_error(format!("integer {long} too {size} to convert to 'int'"))
-    })
+    crate::value::c_int(crate::value::c_long(value)?)
 }
 
 #[cfg(test)]

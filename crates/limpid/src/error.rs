@@ -335,6 +335,29 @@ pub fn float_domain(float: &str) -> Error {
     Error::internal_with_class("FloatDomainError", float)
 }
 
+// Ruby's `RangeError` from a number that a C integer does not hold, where a method takes one:
+// a subscript, the places of `round`, a field of a time. None is a Liquid error.
+
+fn range_error(message: String) -> Error {
+    Error::internal_with_class("RangeError", message)
+}
+
+/// An integer no C `long` holds.
+pub fn bignum_too_big() -> Error {
+    range_error("bignum too big to convert into 'long'".to_string())
+}
+
+/// A float no C `long` holds: `float` is the number as C's `%.10g` prints it.
+pub fn float_out_of_range(float: &str) -> Error {
+    range_error(format!("float {float} out of range of integer"))
+}
+
+/// A `long` no C `int` holds.
+pub fn integer_out_of_int(long: i64) -> Error {
+    let side = if long < 0 { "small" } else { "big" };
+    range_error(format!("integer {long} too {side} to convert to 'int'"))
+}
+
 pub fn undefined_variable(key: &str) -> Error {
     Error::new(ErrorKind::UndefinedVariable, format!("undefined variable {key}"))
 }
