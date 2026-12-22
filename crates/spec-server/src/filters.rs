@@ -10,8 +10,9 @@
 //!
 //! - `append` is not listed, because the source repeats the standard filter.
 //! - `sleepy` names a variable that does not exist, so it fails before it sleeps.
-//! - `handleize` needs ActiveSupport, which liquid-spec does not load: it fails in the
-//!   reference too.
+//! - `handleize` needs ActiveSupport. The process that runs the specs against this server and
+//!   `scripts/versus` do not load it, and there the source fails with the `NameError` written
+//!   here. liquid-spec's own Ruby adapter loads it, where the filter works. No spec uses it.
 //! - `html_safe_in_ruby?` asks a string whether it is a `SafeBuffer`. One crosses the wire as
 //!   the plain string it holds, so the filter answers every input as Ruby answers a plain one.
 

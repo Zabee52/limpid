@@ -34,7 +34,7 @@ pub use partials::{Partial, Partials};
 pub use render::{Body, Context, ForLoop, Interrupt, Limits, Output, Registers, Timestamp};
 pub use syntax::{Condition, Construct, Ended, Expr, Grammar, ParseMode, TagParser, Variable};
 pub use tags::{Node, Tag};
-pub use value::{Encoding, Hash, Int, Object, Range, Str, Value};
+pub use value::{Date, Encoding, Hash, Int, Object, Range, Str, Time, Value};
 
 use syntax::Slots;
 

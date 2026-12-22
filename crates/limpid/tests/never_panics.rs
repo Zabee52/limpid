@@ -24,10 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use limpid::value::{Date, Time};
 use limpid::{
-    Context, Encoding, Environment, Error, Limits, Object, ParseMode, ParseOptions, RenderMode,
-    RenderOptions, Str, Value,
+    Context, Date, Encoding, Environment, Error, Limits, Object, ParseMode, ParseOptions,
+    RenderMode, RenderOptions, Str, Time, Value,
 };
 
 /// Templates that use every standard tag and the edges of the value model.
