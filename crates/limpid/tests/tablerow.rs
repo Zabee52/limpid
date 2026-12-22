@@ -4,8 +4,13 @@
 // Tests assert with unwrap what they just built.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::{Arc, Mutex};
+
 use limpid::value::Range;
-use limpid::{Environment, Int, Limits, ParseMode, ParseOptions, RenderMode, RenderOptions, Value};
+use limpid::{
+    Context, Environment, Error, Int, Limits, Object, ParseMode, ParseOptions, RenderMode,
+    RenderOptions, Str, Value,
+};
 
 const BOTH: [ParseMode; 2] = [ParseMode::Strict2, ParseMode::Strict];
 
@@ -339,4 +344,74 @@ fn it_is_a_block_with_one_body() {
         "{% tablerow i in (1..3) %}",
         "Liquid syntax error (line 1): 'tablerow' tag was never closed",
     );
+}
+
+/// A collection of the host: the numbers from 1, handed out a window at a time.
+#[derive(Debug)]
+struct Numbers {
+    count: usize,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Object for Numbers {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("Numbers"))
+    }
+
+    fn slice(
+        &self,
+        from: usize,
+        to: Option<usize>,
+        _cx: &mut Context,
+    ) -> Result<Option<Vec<Value>>, Error> {
+        self.asked.lock().unwrap().push(format!("{from}..{to:?}"));
+        let end = to.unwrap_or(self.count).min(self.count);
+        Ok(Some((from..end).map(|index| Value::from(index.saturating_add(1))).collect()))
+    }
+}
+
+/// Renders with six numbers of the host and gives the output and the windows it was asked for.
+fn with_numbers(source: &str, mode: ParseMode) -> (String, Vec<String>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let numbers = Value::object(Numbers { count: 6, asked: asked.clone() });
+    let env = Environment::builder().build();
+    let options = ParseOptions { mode, line_numbers: true, name: None };
+    let template = env.parse(source, &options).unwrap();
+    let globals = Value::hash([("numbers", numbers)]);
+    let rendered = template.render(&globals, RenderOptions::default()).unwrap();
+    let windows = asked.lock().unwrap().clone();
+    (String::from_utf8(rendered.output).unwrap(), windows)
+}
+
+#[test]
+fn a_collection_of_the_host_is_asked_for_its_window_once() {
+    for mode in BOTH {
+        let (output, asked) =
+            with_numbers("{% tablerow n in numbers cols:3%} {{n}} {% endtablerow %}", mode);
+        assert_eq!(
+            output,
+            "<tr class=\"row1\">\n<td class=\"col1\"> 1 </td><td class=\"col2\"> 2 </td><td class=\"col3\"> 3 </td></tr>\n\
+             <tr class=\"row2\"><td class=\"col1\"> 4 </td><td class=\"col2\"> 5 </td><td class=\"col3\"> 6 </td></tr>\n"
+        );
+        assert_eq!(asked, ["0..None"]);
+
+        let (output, asked) = with_numbers(
+            "{% tablerow n in numbers offset: 1 limit: 2 %}{{ n }}{{ tablerowloop.length }}{% endtablerow %}",
+            mode,
+        );
+        assert_eq!(output, row(&cells(&["22", "32"])));
+        assert_eq!(asked, ["1..Some(3)"]);
+
+        // A bound below zero is zero, and the limit still counts from the offset as written.
+        let (output, asked) = with_numbers(
+            "{% tablerow n in numbers offset: -1 limit: 3 %}{{ n }}{% endtablerow %}",
+            mode,
+        );
+        assert_eq!(output, row(&cells(&["1", "2"])));
+        assert_eq!(asked, ["0..Some(2)"]);
+    }
 }
