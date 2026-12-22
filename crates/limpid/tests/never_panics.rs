@@ -876,6 +876,59 @@ fn the_string_filters_read_long_text_once() {
     }
 }
 
+/// The `date` filter over `LONG` bytes of one piece, as the format and as the text it reads a
+/// time from.
+#[test]
+fn the_date_filter_reads_long_text_once() {
+    let env = Environment::builder().build();
+    let moment: Value = Time::at(1_704_067_318, 500_000_000, 32_400).with_zone("KST").into();
+    let formats = [
+        "%", "%Y", "%-", "%0", "%^", "%#", "%:", "%::", "%:::z", "%E", "%O", "%1", "%-1", "a", " ",
+        "%%", "%3N", "%c", "%+", "%Z", "%z", "%s", "é", "%é",
+    ];
+    for run in formats {
+        let globals =
+            Value::hash([("moment", moment.clone()), ("format", Value::str(repeated(run)))]);
+        let what = format!("a format of {run:?}");
+        render_in_time(&env, "{{ moment | date: format | size }}", &globals, &what);
+    }
+    let texts = [
+        "1",
+        "0",
+        " ",
+        "a",
+        "-",
+        ":",
+        "/",
+        ".",
+        ",",
+        "+",
+        "T",
+        "Z",
+        "1 ",
+        "1-",
+        "1:",
+        "1/",
+        "1.",
+        "12:",
+        "jan ",
+        "mon ",
+        "am ",
+        "utc ",
+        "+09",
+        "2024-01-01 ",
+        "é",
+        "th ",
+        "bc ",
+        "h1.",
+    ];
+    for run in texts {
+        let globals = Value::hash([("text", Value::str(repeated(run)))]);
+        let what = format!("a text of {run:?}");
+        render_in_time(&env, "{{ text | date: '%Y-%m-%d %H:%M:%S %z' | size }}", &globals, &what);
+    }
+}
+
 /// An integer as long as integers get, read from text in each radix and divided by one half
 /// its length, a hundred times each: the work of a turn is the digits, not their square
 /// times a word.
