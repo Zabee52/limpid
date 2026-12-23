@@ -261,19 +261,17 @@ branch, pull request, review, report. A step waits for the one before it.
 4. **Review.** A reader who did not write the change reads the whole diff of the open pull
    request: what is wrong, and what could be simpler. Each finding is then checked against the
    code (true, partly true or false) and weighed (fix now, file for later, or not worth it and
-   why). The review reads the pull request, so that it reads what will merge. A check made on
-   the branch before that does not replace it.
+   why). Reading the branch before its pull request is open does not replace the review.
 5. **Report.** The result goes to the maintainer as one report: the gate and score lines, and
    every finding with its check and what is proposed for it. Nothing is fixed, merged or closed
    between the review and the report.
 
-A fix made after the report is a new commit on the branch, and the gate runs again on the new
-tip. The pull request is **squashed and merged** once the gate passes on the tip and every
-finding of the review is fixed, filed as an issue, or declined with its reason in the pull
-request. `dev` gets one commit per pull request: its subject is the pull request's title, so the
-title says what changed, and its body lists the branch's commits, which stay readable on the
-pull request. Refer to a change by its issue or pull request number. A branch commit's SHA is
-not in `dev`'s history. Nothing is pushed to `dev` directly.
+**Squash and merge** once the gate passes on the tip and every finding of the review is fixed,
+filed as an issue, or declined with its reason in the pull request. `dev` gets one commit per
+pull request: its subject is the pull request's title, so the title says what changed, and its
+body lists the branch's commits, which stay readable on the pull request. Refer to a change by
+its issue or pull request number. A branch commit's SHA is not in `dev`'s history. Nothing is
+pushed to `dev` directly.
 
 **Judgment goes on the record.** What was chosen over what and why, what was left out and what
 was not verified are written in the issue or the pull request, not only in a commit message. A
