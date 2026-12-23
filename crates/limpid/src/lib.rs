@@ -240,9 +240,13 @@ pub type ErrorRenderer = Arc<dyn Fn(&Error) -> String + Send + Sync>;
 pub struct RenderOptions {
     /// Whether the first error ends the render or each is written where it happened.
     pub mode: RenderMode,
-    /// A variable nobody set is an error instead of nil.
+    /// A variable nobody set is an error instead of nil. Not inside a partial that `render`
+    /// renders: Ruby Liquid builds that partial's context anew and does not carry this
+    /// option, `strict_filters` or `global_filter` into it, so there a missing variable is nil
+    /// again. A partial that `include` renders shares its caller's context and keeps all three.
     pub strict_variables: bool,
-    /// A filter nobody registered is an error instead of passing its input on.
+    /// A filter nobody registered is an error instead of passing its input on. Not inside a
+    /// partial that `render` renders, as for `strict_variables`.
     pub strict_filters: bool,
     pub limits: Limits,
     /// Host values for filters, tags and objects, which templates cannot read.
@@ -262,7 +266,10 @@ pub struct RenderOptions {
     /// Ruby Liquid's `global_filter`, which is how a host escapes HTML: the value of every
     /// `{{ }}`, `echo` and `assign` passes through it after its own filters, before it is
     /// written or stored. So a value that is assigned and then written passes twice, as in
-    /// Ruby. An error it returns is the error of the tag it ran for.
+    /// Ruby. An error it returns is the error of the tag it ran for. As in Ruby too, it does
+    /// not reach into a partial that `render` renders, whose output is written as it is: a
+    /// host that escapes with it escapes there by other means, such as an `escape` in the
+    /// partial. A partial that `include` renders passes through it.
     pub global_filter: Option<GlobalFilter>,
     /// Ruby Liquid's `exception_renderer`, for inline mode: called with each error the render
     /// records, it gives the text that is written where the error happened, in place of

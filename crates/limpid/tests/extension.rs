@@ -1507,6 +1507,198 @@ fn a_global_filter_sees_every_value_after_its_own_filters() {
     );
 }
 
+/// A drop with one method, for what strict variables make of a method it does not have.
+#[derive(Debug)]
+struct Titled;
+
+impl Object for Titled {
+    fn get(&self, key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok((key_name(key) == Some("title")).then(|| Value::str("T")))
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("Titled"))
+    }
+}
+
+/// What Ruby Liquid answers for each of these. It builds the context of a partial that
+/// `render` renders anew (`Context#new_isolated_subcontext`) and carries the registers, the
+/// filters, the errors and the exception renderer into it, and not `global_filter`,
+/// `strict_variables` or `strict_filters`. `include` shares its caller's context.
+#[test]
+fn a_render_partial_keeps_the_registers_and_the_renderer_and_not_the_other_options() {
+    let partials: HashMap<String, String> = [
+        ("p", "{{ v }}{% assign w = v %}{{ w }}"),
+        ("q", "{{ a }}"),
+        ("nest", "{{ v }}<{% render 'p', v: v %}>"),
+        ("cap", "{% capture c %}{{ v }}{% endcapture %}{{ c }}"),
+        ("svi", "[{{ missing }}]"),
+        ("sfi", "[{{ 1 | nofilter }}]"),
+        ("sv", "[{{ d.title }}{{ d.nothing }}{{ missing }}{{ 1 | nofilter }}]"),
+        ("sd", "[{{ d.title }}{{ d.nothing }}]"),
+        ("bad", "x{{ 1 | divided_by: 0 }}y"),
+        ("reg", "{{ 1 | register }}{{ 'a' | shout }}"),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name.to_string(), source.to_string()))
+    .collect();
+    let env = Environment::builder()
+        .filter_fn("register", Arity::exactly(0), |_input, _args, cx| {
+            Ok(Value::str(cx.register::<Locale>().map_or("", |locale| locale.currency)))
+        })
+        .filter_fn("shout", Arity::exactly(0), |input, _args, cx| {
+            Ok(Value::str(format!("{}!", to_s(&input, cx)?.to_string_lossy())))
+        })
+        .partials(partials)
+        .build();
+    let globals = Value::hash([
+        ("a", Value::str("<b>")),
+        ("l", Value::array([Value::str("<"), Value::str(">")])),
+        ("d", Value::object(Titled)),
+    ]);
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("index".to_string()),
+        ..ParseOptions::default()
+    };
+    // The output, and every error the render recorded.
+    let run = |source: &str, options_of: &dyn Fn() -> RenderOptions| {
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template.render(&globals, options_of()).unwrap();
+        let errors: Vec<String> = rendered.errors.iter().map(Error::to_string).collect();
+        (String::from_utf8(rendered.output).unwrap(), errors.join(" ; "))
+    };
+    let clean = |text: &str| (text.to_string(), String::new());
+
+    // The global filter: on in the template and in what it includes, off in what it renders,
+    // and on again after it.
+    let escape: limpid::GlobalFilter = Arc::new(|value, cx| cx.invoke("escape", value, &[]));
+    let wrap: limpid::GlobalFilter =
+        Arc::new(|value, cx| Ok(Value::str(format!("[{}]", to_s(&value, cx)?.to_string_lossy()))));
+    let with = |filter: &limpid::GlobalFilter| {
+        let filter = filter.clone();
+        move || RenderOptions { global_filter: Some(filter.clone()), ..Default::default() }
+    };
+    let source = "{{ a }}|{% render 'p', v: a %}|{% include 'q' %}|{% render 'p' for l %}\
+        |{% render 'p' with a as v %}";
+    assert_eq!(run(source, &with(&escape)), clean("&lt;b&gt;|<b><b>|&lt;b&gt;||<b><b>"));
+    assert_eq!(run(source, &with(&wrap)), clean("[<b>]|<b><b>|[<b>]||<b><b>"));
+    assert_eq!(
+        run("{% render 'nest', v: a %}|{% include 'p', v: a %}|{{ a }}", &with(&wrap)),
+        clean("<b><<b><b>>|[<b>][[<b>]]|[<b>]")
+    );
+    assert_eq!(
+        run("{% render 'cap', v: a %}|{% include 'cap', v: a %}", &with(&wrap)),
+        clean("<b>|[[<b>]]")
+    );
+    assert_eq!(
+        run("{% render 'p', v: a %}{{ a }}{% assign z = a %}{{ z }}", &with(&wrap)),
+        clean("<b><b>[<b>][[<b>]]")
+    );
+    assert_eq!(
+        run("{% for i in l %}{% include 'q' %}{% render 'q' %}{% endfor %}", &with(&wrap)),
+        clean("[<b>]<b>[<b>]<b>")
+    );
+
+    // Strict variables and strict filters, the same way.
+    let strict = |variables: bool, filters: bool| {
+        move || RenderOptions {
+            strict_variables: variables,
+            strict_filters: filters,
+            ..Default::default()
+        }
+    };
+    let both = strict(true, true);
+    let missing = |name: &str| format!("Liquid error ({name} line 1): undefined variable missing");
+    let nofilter = |name: &str| format!("Liquid error ({name} line 1): undefined filter nofilter");
+    let nothing = |name: &str| format!("Liquid error ({name} line 1): undefined method nothing");
+    let two = |first: String, second: String| format!("{first} ; {second}");
+    assert_eq!(
+        run("[{{ missing }}{{ 1 | nofilter }}]", &both),
+        ("[]".to_string(), two(missing("index"), nofilter("index")))
+    );
+    assert_eq!(run("{% render 'svi' %}{% render 'sfi' %}", &both), clean("[][1]"));
+    assert_eq!(
+        run("{% include 'svi' %}{% include 'sfi' %}", &both),
+        ("[][]".to_string(), two(missing("svi"), nofilter("sfi")))
+    );
+    // An argument of `render` is evaluated where it was written, which is strict.
+    assert_eq!(
+        run("{% render 'p', v: missing %}|ok", &both),
+        ("|ok".to_string(), missing("index"))
+    );
+    assert_eq!(
+        run("{% render 'svi' %}[{{ missing }}{{ 1 | nofilter }}]", &both),
+        ("[][]".to_string(), two(missing("index"), nofilter("index")))
+    );
+    assert_eq!(run("{% render 'nest', v: 1 %}{% render 'svi' %}", &both), clean("1<11>[]"));
+    assert_eq!(
+        run("{% render 'svi' %}{% render 'sfi' %}[{{ 1 | nofilter }}]", &strict(true, false)),
+        clean("[][1][1]")
+    );
+    assert_eq!(
+        run("{% render 'svi' %}{% render 'sfi' %}[{{ missing }}]", &strict(false, true)),
+        clean("[][1][]")
+    );
+    // A method a drop does not have is an error by the frame that asks for it.
+    assert_eq!(
+        run("{{ d.title }}{{ d.nothing }}|ok", &both),
+        ("T|ok".to_string(), nothing("index"))
+    );
+    assert_eq!(run("{% render 'sv', d: d %}|ok", &both), clean("[T1]|ok"));
+    assert_eq!(run("{% include 'sd' %}|ok", &both), ("[T]|ok".to_string(), nothing("sd")));
+    assert_eq!(
+        run("{% assign e = d %}{% render 'sd', d: e %}{{ e.nothing }}|ok", &both),
+        ("[T]|ok".to_string(), nothing("index"))
+    );
+
+    // Raise mode: what a render partial does not raise, an included one does.
+    let raised = |source: &str| {
+        let template = env.parse(source, &options).unwrap();
+        let options = RenderOptions { mode: RenderMode::Raise, ..both() };
+        match template.render(&globals, options) {
+            Ok(rendered) => String::from_utf8(rendered.output).unwrap(),
+            Err(error) => format!("RAISED {error}"),
+        }
+    };
+    assert_eq!(raised("{% render 'svi' %}{% render 'sfi' %}|ok"), "[][1]|ok");
+    assert_eq!(raised("{% render 'sv', d: d %}|ok"), "[T1]|ok");
+    assert_eq!(raised("{% include 'svi' %}|ok"), format!("RAISED {}", missing("svi")));
+    assert_eq!(raised("{% include 'sfi' %}|ok"), format!("RAISED {}", nofilter("sfi")));
+    assert_eq!(raised("{% include 'sd' %}|ok"), format!("RAISED {}", nothing("sd")));
+
+    // The registers and the filters reach a partial either way.
+    let registers = || RenderOptions {
+        registers: Registers::new().with(Locale { currency: "S" }),
+        ..Default::default()
+    };
+    assert_eq!(
+        run("{% render 'reg' %}|{% include 'reg' %}|{{ 1 | register }}", &registers),
+        clean("Sa!|Sa!|S")
+    );
+
+    // So does the exception renderer.
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let renderer = || -> RenderOptions {
+        let seen = seen.clone();
+        let renderer: limpid::ErrorRenderer = Arc::new(move |error: &Error| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(error.to_string());
+            format!("<!-- {} -->", seen.len())
+        });
+        RenderOptions { exception_renderer: Some(renderer), ..Default::default() }
+    };
+    let bad = "Liquid error (bad line 1): divided by 0";
+    assert_eq!(
+        run("{% render 'bad' %}|{% include 'bad' %}|{{ 1 | divided_by: 0 }}", &renderer),
+        (
+            "x<!-- 1 -->y|x<!-- 2 -->y|<!-- 3 -->".to_string(),
+            format!("{bad} ; {bad} ; Liquid error (index line 1): divided by 0")
+        )
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
 #[test]
 fn an_error_renderer_decides_what_an_inline_error_writes() {
     let env = Environment::builder().build();

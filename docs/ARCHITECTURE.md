@@ -97,7 +97,8 @@ error, and the filter is unknown to the engine.
    only, and limpid looks in every scope, the counters and the globals. liquid-spec does not
    exercise it. `global_filter` is how a host escapes HTML: a function the value of every
    `{{ }}`, `echo` and `assign` passes through after its own filters. `exception_renderer`
-   gives the text an error writes in inline mode.
+   gives the text an error writes in inline mode. Of these four, a partial that `render`
+   renders keeps only the last, as in Ruby Liquid ([Rendering](#rendering)).
 9. **No input can crash or hang the process.** No panics and no `unsafe`: the workspace lints in
    `Cargo.toml` forbid `unsafe` and deny `unwrap`, `expect`, `panic!`, indexing and unchecked
    integer arithmetic outside tests. Arithmetic never overflows: integers promote. Nesting is
@@ -285,7 +286,16 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 
 | Per frame | Shared by all frames |
 |---|---|
-| Scope stack, counters, interrupt stack, tag state | Globals, registers, partials and their cache, the resource meter, recorded errors, disabled-tag counts, the nesting count, the `Environment` |
+| Scope stack, counters, interrupt stack, tag state, strict variables, strict filters, the global filter | Globals, registers, partials and their cache, the resource meter, recorded errors, disabled-tag counts, the nesting count, the `Environment`, the render mode, the exception renderer, the clock and the zone |
+
+The frame of the template has the three options the render was given, and the frame `render`
+pushes has none of them: the reference builds a partial's context anew
+(`Context#new_isolated_subcontext`) and carries over the registers, the resource limits, the
+errors, the disabled tags, the filters, the static environments and the exception renderer,
+and not `strict_variables`, `strict_filters` or `global_filter`. So inside `{% render %}` a
+missing variable is nil, an unknown filter passes its input on and output is not passed
+through the global filter, whatever the render was given, and all three hold again in the
+caller and in what `include` renders.
 
 - **Variables.** Lookup goes through the frame's scopes from the top, then its counters, then the
   globals. `cx.set` writes the bottom scope (`assign`, `capture`), `cx.set_local` the top scope

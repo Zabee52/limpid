@@ -64,6 +64,13 @@ struct Frame {
     /// How many `render` frames are below this one.
     base_depth: usize,
     template_name: Option<Arc<str>>,
+    /// Ruby Liquid's `strict_variables`, `strict_filters` and `global_filter`. A render sets
+    /// them on its context, and the context `render` builds for a partial starts without
+    /// them: `Context#new_isolated_subcontext` carries the exception renderer and leaves
+    /// these three behind.
+    strict_variables: bool,
+    strict_filters: bool,
+    global_filter: Option<GlobalFilter>,
 }
 
 impl Frame {
@@ -96,11 +103,8 @@ pub struct Context {
     disabled_tags: HashMap<String, usize>,
     nesting: usize,
     mode: RenderMode,
-    strict_variables: bool,
-    strict_filters: bool,
     now: Option<Timestamp>,
     zone: LocalZone,
-    global_filter: Option<GlobalFilter>,
     exception_renderer: Option<ErrorRenderer>,
 }
 
@@ -116,7 +120,12 @@ impl Context {
             env: env.without_partials(),
             parse_options,
             globals,
-            current: Frame::default(),
+            current: Frame {
+                strict_variables: options.strict_variables,
+                strict_filters: options.strict_filters,
+                global_filter: options.global_filter,
+                ..Frame::default()
+            },
             parents: Vec::new(),
             registers: options.registers,
             partial_cache: HashMap::new(),
@@ -126,14 +135,11 @@ impl Context {
             disabled_tags: HashMap::new(),
             nesting: 0,
             mode: options.mode,
-            strict_variables: options.strict_variables,
-            strict_filters: options.strict_filters,
             now: options.now,
             zone: match options.zone {
                 Some(rules) => LocalZone::Rules(rules),
                 None => LocalZone::Fixed(options.utc_offset),
             },
-            global_filter: options.global_filter,
             exception_renderer: options.exception_renderer,
         }
     }
@@ -198,7 +204,7 @@ impl Context {
         match self.resolve(depth, key)? {
             Some(found) => Ok(found),
             None if key.as_str().and_then(Str::as_str) == Some("self") => Ok(self_drop(depth)),
-            None if self.strict_variables => {
+            None if self.frame(depth).strict_variables => {
                 let key = value::to_s(key, self)?;
                 Err(undefined_variable(&key.to_string_lossy()))
             }
@@ -238,8 +244,10 @@ impl Context {
     }
 
     /// Runs `body` in a new frame, which `render` does: no variables but the globals, its own
-    /// counters, interrupts and tag state. Registers, partials, limits, recorded errors and
-    /// disabled tags stay shared.
+    /// counters, interrupts and tag state. Registers, partials, limits, recorded errors,
+    /// disabled tags and the exception renderer stay shared. Strict variables, strict filters
+    /// and the global filter are off in the new frame, whatever the render was given: the
+    /// reference builds a partial's context without them.
     pub fn isolated<T>(
         &mut self,
         body: impl FnOnce(&mut Context) -> Result<T, Error>,
@@ -311,7 +319,7 @@ impl Context {
     /// The `to_liquid` of the result is asked after that, and its error stays what it is.
     pub fn invoke(&mut self, name: &str, input: Value, args: &[Value]) -> Result<Value, Error> {
         let Some(filter) = self.env.filter(name) else {
-            return if self.strict_filters {
+            return if self.current.strict_filters {
                 Err(undefined_filter(name))
             } else {
                 to_liquid(input, self)
@@ -323,9 +331,10 @@ impl Context {
     }
 
     /// Passes a value that has been through its own filters through the render's
-    /// `global_filter`, as `{{ }}`, `echo` and `assign` do. Without one the value is itself.
+    /// `global_filter`, as `{{ }}`, `echo` and `assign` do. Without one the value is itself,
+    /// and the frame of a `render` partial has none.
     pub(crate) fn apply_global_filter(&mut self, value: Value) -> Result<Value, Error> {
-        match self.global_filter.clone() {
+        match self.current.global_filter.clone() {
             Some(filter) => filter(value, self),
             None => Ok(value),
         }
@@ -470,12 +479,16 @@ impl Context {
         self.mode
     }
 
+    /// Whether a variable nobody set, or a method an object does not have, is an error here:
+    /// the render's option, and false inside a partial that `render` renders.
     pub fn strict_variables(&self) -> bool {
-        self.strict_variables
+        self.current.strict_variables
     }
 
+    /// Whether a filter nobody registered is an error here: the render's option, and false
+    /// inside a partial that `render` renders.
     pub fn strict_filters(&self) -> bool {
-        self.strict_filters
+        self.current.strict_filters
     }
 
     /// The time the host gave as "now", for `now` and `today` in the date filter.
@@ -586,7 +599,7 @@ impl Object for SelfDrop {
     /// not have that rule.
     fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
         match cx.resolve(self.depth, key)? {
-            None if cx.strict_variables() => {
+            None if cx.frame(self.depth).strict_variables => {
                 let key = value::to_s(key, cx)?;
                 Err(undefined_variable(&key.to_string_lossy()))
             }
