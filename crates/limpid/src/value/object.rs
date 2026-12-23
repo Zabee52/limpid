@@ -10,8 +10,10 @@ use crate::render::Context;
 
 /// Host data, resolved one step at a time. Liquid's "drop". `Any` lets a host filter downcast.
 ///
-/// The engine calls a hook exactly when Ruby Liquid calls its counterpart: never early, never
-/// twice, never from a cache. Every hook may fail.
+/// The engine calls a hook that resolves one thing when Ruby Liquid calls its counterpart:
+/// never early, never twice, never from a cache. [`Object::slice`] is the exception: an array
+/// filter asks once for every item, also where Ruby would stop at the first match (`find`,
+/// `has`, `find_index`) or walk the collection more than once. Every hook may fail.
 pub trait Object: Any + Send + Sync + fmt::Debug {
     /// A property or index. `None` means there is no such key. `size`, `first` and `last` come
     /// here too when a lookup names them.
@@ -61,7 +63,7 @@ pub trait Object: Any + Send + Sync + fmt::Debug {
     }
 
     /// Items `from..to` of a collection, to the end when `to` is `None`. `None`: not a collection.
-    /// `for` and `tablerow` pass their window, and filters ask for everything.
+    /// `for` and `tablerow` pass their window, and a filter asks for everything, once.
     fn slice(
         &self,
         _from: usize,

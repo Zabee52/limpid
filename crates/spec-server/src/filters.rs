@@ -6,22 +6,22 @@
 //! write its function here and add its line to [`register`]. A filter that is not listed is
 //! unknown to the engine, so only the specs that use it fail.
 //!
-//! Four of the source's filters are not what they are for Shopify:
+//! Three of the source's filters are not what they are for Shopify:
 //!
 //! - `append` is not listed, because the source repeats the standard filter.
 //! - `sleepy` names a variable that does not exist, so it fails before it sleeps.
-//! - `handleize` needs ActiveSupport. The process that runs the specs against this server and
-//!   `scripts/versus` do not load it, and there the source fails with the `NameError` written
-//!   here. liquid-spec's own Ruby adapter loads it, where the filter works. No spec uses it.
-//! - `html_safe_in_ruby?` asks a string whether it is a `SafeBuffer`. One crosses the wire as
-//!   the plain string it holds, so the filter answers every input as Ruby answers a plain one.
+//! - `handleize` is not ported. In the reference, which loads ActiveSupport, it makes a handle
+//!   out of the text, with Unicode's NFC form and Ruby's `\p{Word}`, which this server has no
+//!   tables for. It fails here with the `NameError` the source raises where ActiveSupport is
+//!   not loaded, so `scripts/versus` shows the difference. No spec that runs uses it.
 
 use limpid::filters::arg;
 use limpid::value::{concat, to_s, truthy};
 use limpid::{Arity, Context, EnvironmentBuilder, Error, Str, Value};
 
 use crate::json::json;
-use crate::ruby::{as_hash, each_pair, index, no_method, ruby_inspect, ruby_to_s};
+use crate::markers::BigDecimal;
+use crate::ruby::{as_hash, each_pair, index, ruby_inspect, ruby_to_s};
 
 /// Adds the test filters to an environment.
 pub fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -134,9 +134,14 @@ fn raisy(_input: Value, _args: &[Value], _cx: &mut Context) -> Result<Value, Err
     Err(Error::internal_with_class("RuntimeError", "Error"))
 }
 
-/// `text.html_safe?`, a method only a `SafeBuffer` has.
+/// `text.html_safe?`, which ActiveSupport gives every object: true for a `SafeBuffer` and for
+/// a number, false for everything else.
 fn html_safe_in_ruby(input: Value, _args: &[Value], _cx: &mut Context) -> Result<Value, Error> {
-    Err(no_method("html_safe?", &input))
+    Ok(Value::Bool(match &input {
+        Value::Str(text) => text.is_html_safe(),
+        Value::Int(_) | Value::Float(_) => true,
+        other => other.downcast::<BigDecimal>().is_some(),
+    }))
 }
 
 /// `"primary: #{text}\n"`, then `"#{key.inspect} => #{value.inspect}, "` for each option.

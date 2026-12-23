@@ -50,6 +50,11 @@ pub fn lookup(
     Ok(match (name, object) {
         (b"size", Value::Float(_) | Value::Nil | Value::Bool(_)) => None,
         (b"size", _) => Some(size(object, cx)?),
+        // Liquid's lookup answers `first` and `last` on a string with a character. In the
+        // reference ActiveSupport's `String#first` and `last` answer before it, with the same
+        // characters: they cut the string, so the empty string gives itself, html safe mark
+        // and all, where the filters give a new one.
+        (b"first" | b"last", Value::Str(text)) if text.is_empty() => Some(object.clone()),
         (b"first", Value::Array(_) | Value::Hash(_) | Value::Str(_) | Value::Range(_)) => {
             Some(first(object, cx)?)
         }
@@ -77,12 +82,17 @@ fn position(len: usize, index: i64) -> Option<usize> {
 /// Ruby's `item[key]`, which `map`, `where`, `sort`, `uniq`, `compact` and `sum` read an item's
 /// property with. It is the `[]` of the item's Ruby class and not a variable lookup: a hash
 /// and an object look the key up, a string answers with a character or with the substring it
-/// was asked for, an array with an item and an integer with a bit.
+/// was asked for, an array with an item and an integer with a bit. Liquid's `self` has a `[]`
+/// of its own, which finds a variable and is nil for a name nobody set, also under strict
+/// variables, where an object's missing method is an error.
 ///
 /// `Ok(None)` is an item that has no `[]` at all: nil, a boolean, a float, a range, a time or
 /// a date. Each of the reference's filters answers that in its own way. A key the item's `[]`
 /// refuses, such as a name on an integer, is the error `cannot select the property`.
 pub fn property(item: &Value, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
+    if let Some(this) = item.downcast::<SelfDrop>() {
+        return this.subscript(key, cx).map(Some);
+    }
     Ok(Some(match item {
         Value::Nil | Value::Bool(_) | Value::Float(_) | Value::Range(_) => return Ok(None),
         Value::Object(_) if !has_subscript(item) => return Ok(None),
@@ -263,10 +273,11 @@ pub fn size(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     })
 }
 
-/// What the `first` filter gives. A string gives its first character, a hash its first pair.
+/// What the `first` filter gives. A string gives its first character, cut out of it as Ruby's
+/// `[]` does, or a new empty string. A hash gives its first pair.
 pub fn first(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     Ok(match value {
-        Value::Str(s) => Value::Str(s.chars().first().map_or_else(Str::empty, |c| s.derive(*c))),
+        Value::Str(s) => Value::Str(s.first_char().map_or_else(Str::empty, |c| s.piece(c))),
         Value::Array(items) => items.first().cloned().unwrap_or(Value::Nil),
         Value::Hash(hash) => match hash.first() {
             Some((key, value)) => Value::array([key.clone(), value.clone()]),
@@ -282,7 +293,7 @@ pub fn first(value: &Value, cx: &mut Context) -> Result<Value, Error> {
 /// What the `last` filter gives. A hash has no last.
 pub fn last(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     Ok(match value {
-        Value::Str(s) => Value::Str(s.chars().last().map_or_else(Str::empty, |c| s.derive(*c))),
+        Value::Str(s) => Value::Str(s.last_char().map_or_else(Str::empty, |c| s.piece(c))),
         Value::Array(items) => items.last().cloned().unwrap_or(Value::Nil),
         Value::Range(range) => range.end.clone().map_or(Value::Nil, Value::Int),
         Value::Object(_) if is_self(value) => Value::Nil,

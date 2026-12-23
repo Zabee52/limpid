@@ -17,7 +17,8 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 /// Ruby's `CGI.escape`: letters, digits and `-._~` stay, a space becomes `+`, and every other
 /// byte becomes `%XX`. It works on bytes, so a string that is not valid text is taken too,
-/// and the result keeps the input's encoding.
+/// and the result keeps the input's encoding. A string in which nothing changes comes back as
+/// it is, html safe when it was.
 fn url_encode(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     if input.is_nil() {
         return Ok(Value::Nil);
@@ -37,6 +38,9 @@ fn url_encode(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, 
                 encoded.extend(digit(byte & 0x0f));
             }
         }
+    }
+    if encoded == text.as_bytes() {
+        return Ok(Value::Str(text));
     }
     Ok(Value::Str(text.derive(encoded)))
 }
@@ -83,7 +87,8 @@ fn unescape(bytes: &[u8]) -> Vec<u8> {
 
 /// `CGI.unescape` and the reference's check after it. The result is UTF-8 when its bytes are
 /// valid UTF-8, whatever the input's encoding was, and keeps the input's encoding otherwise.
-/// A result that is not valid in the encoding it ends up with is refused.
+/// A result that is not valid in the encoding it ends up with is refused. A string in which
+/// nothing was decoded is a copy of the input, html safe when the input was.
 fn url_decode(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     if input.is_nil() {
         return Ok(Value::Nil);
@@ -95,7 +100,8 @@ fn url_decode(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, 
     if !decoded.is_valid() {
         return Err(invalid_byte_sequence(decoded.encoding().name()));
     }
-    Ok(Value::Str(decoded))
+    let untouched = text.is_html_safe() && decoded.as_bytes() == text.as_bytes();
+    Ok(Value::Str(if untouched { decoded.html_safe() } else { decoded }))
 }
 
 #[cfg(test)]

@@ -28,8 +28,6 @@ use limpid::error::undefined_variable;
 use limpid::value;
 use limpid::{Context, Error, Hash, Object, Str, Value};
 
-use crate::markers::BigDecimal;
-
 /// A Ruby method that takes no argument and gives a `T`.
 pub type Getter<T> = fn(&Instance, &mut Context) -> Result<T, Error>;
 
@@ -137,6 +135,11 @@ impl Instance {
     pub fn ivar(&self, name: &str) -> Value {
         let ivars = self.ivars.lock().unwrap_or_else(PoisonError::into_inner);
         ivars.get_str(name).cloned().unwrap_or(Value::Nil)
+    }
+
+    /// The instance variables as they are now, under their names without the `@`.
+    pub fn ivars(&self) -> Hash {
+        self.ivars.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn set_ivar(&self, name: &str, value: Value) {
@@ -433,20 +436,43 @@ pub fn no_method_for(name: &str, receiver: &str) -> Error {
     Error::internal_with_class("NoMethodError", format!("undefined method '{name}' for {receiver}"))
 }
 
-/// Ruby's own `to_s`, which string interpolation calls: the engine's, and for a `BigDecimal`
-/// the scientific notation that Liquid's `to_s` replaces with the plain one.
+/// Ruby's own `to_s`, which string interpolation calls: the engine's. An array and a hash
+/// print as they inspect. A `BigDecimal` is in plain notation here too, which ActiveSupport
+/// makes the default of its `to_s`, and in scientific notation only where it is inspected.
 pub fn ruby_to_s(value: &Value, cx: &mut Context) -> Result<Str, Error> {
-    match value.downcast::<BigDecimal>() {
-        Some(_) => value::inspect(value, cx),
-        None => value::ruby_to_s(value, cx),
+    match value {
+        Value::Array(_) | Value::Hash(_) => value::ruby_inspect(&as_ruby_inspects(value, 0), cx),
+        other => value::ruby_to_s(other, cx),
     }
 }
 
-/// Ruby's own `inspect`: the engine's. An object of a subclass of Hash is inspected as the
-/// hash underneath, since the subclass defines `to_s` alone.
+/// Ruby's own `inspect`: the engine's, over what [`as_ruby_inspects`] gives.
 pub fn ruby_inspect(value: &Value, cx: &mut Context) -> Result<String, Error> {
-    let value = value.downcast::<HashSubclass>().map_or(value, |sub| &sub.hash);
-    Ok(value::ruby_inspect(value, cx)?.to_string_lossy().into_owned())
+    Ok(value::ruby_inspect(&as_ruby_inspects(value, 0), cx)?.to_string_lossy().into_owned())
+}
+
+/// How deep [`as_ruby_inspects`] follows nested arrays and hashes, as deep as the engine prints.
+const MAX_DEPTH: usize = 256;
+
+/// The value Ruby's own `inspect` walks. An object of a subclass of Hash defines `to_s` alone,
+/// so `Hash#inspect` prints it as the hash underneath wherever it is nested. The engine asks
+/// a nested object for the form Liquid prints a hash in, which is the older one.
+fn as_ruby_inspects(value: &Value, depth: usize) -> Value {
+    let deeper = depth.saturating_add(1);
+    match value {
+        _ if depth > MAX_DEPTH => value.clone(),
+        Value::Array(items) => {
+            Value::array(items.iter().map(|item| as_ruby_inspects(item, deeper)))
+        }
+        Value::Hash(hash) => Value::hash(
+            hash.iter()
+                .map(|(key, item)| (as_ruby_inspects(key, deeper), as_ruby_inspects(item, deeper))),
+        ),
+        other => match other.downcast::<HashSubclass>() {
+            Some(sub) => as_ruby_inspects(&sub.hash, deeper),
+            None => other.clone(),
+        },
+    }
 }
 
 /// Ruby's `receiver[key]` with a string for the key, which each class answers in its own way:

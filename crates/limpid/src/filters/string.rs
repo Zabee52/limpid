@@ -54,9 +54,9 @@ fn char_offset(text: &Str, index: usize) -> usize {
     }
 }
 
-/// A part of the string, in the string's encoding.
+/// A part of the string, in the string's encoding: Ruby's `[]`.
 fn part(text: &Str, range: Range<usize>) -> Str {
-    text.derive(text.as_bytes().get(range).unwrap_or_default())
+    text.piece(text.as_bytes().get(range).unwrap_or_default())
 }
 
 // Case.
@@ -227,7 +227,7 @@ fn replace_line_ends(input: &Value, cx: &mut Context, with: &[u8]) -> Result<Val
     let text = value::to_s(input, cx)?;
     text.text()?;
     if !text.as_bytes().contains(&b'\n') {
-        return Ok(Value::Str(text));
+        return Ok(Value::Str(text.rewritten()));
     }
     let mut replaced = Vec::with_capacity(text.byte_len());
     let mut bytes = text.as_bytes().iter().copied().peekable();
@@ -458,7 +458,7 @@ fn replace(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Erro
         any = true;
     }
     if !any {
-        return Ok(Value::Str(text));
+        return Ok(Value::Str(text.rewritten()));
     }
     replaced.write_bytes(bytes.get(copied..).unwrap_or_default(), text.encoding())?;
     Ok(Value::Str(built(replaced, &text)))
@@ -470,7 +470,7 @@ fn replace_first(input: Value, args: &[Value], cx: &mut Context) -> Result<Value
     let replacement = value::to_s(arg(args, 1), cx)?;
     let text = value::to_s(&input, cx)?;
     let Some(found) = matches(&text, &pattern)?.next() else {
-        return Ok(Value::Str(text));
+        return Ok(Value::Str(text.rewritten()));
     };
     let with = expand(&replacement, &text, &found)?;
     let bytes = text.as_bytes();
@@ -489,7 +489,9 @@ fn replace_first(input: Value, args: &[Value], cx: &mut Context) -> Result<Value
 
 /// `{{ text | replace_last: 'a', 'b' }}`: the reference finds the place with Ruby's `rindex`
 /// and assigns the replacement there. So a backslash in it means nothing, a pattern that is
-/// not text is found nowhere, and the whole string must take the replacement's encoding.
+/// not text is found nowhere, and the whole string must take the replacement's encoding. The
+/// input comes back as it is when the pattern is not in it, and an html safe input stays so:
+/// see [`Str::html_safe`].
 fn replace_last(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     let text = value::to_s(&input, cx)?;
     let pattern = value::to_s(arg(args, 0), cx)?;
@@ -506,12 +508,10 @@ fn replace_last(input: Value, args: &[Value], cx: &mut Context) -> Result<Value,
     let Some(start) = start else {
         return Ok(Value::Str(text));
     };
-    let Some(encoding) = text.compatible(&replacement) else {
-        return Err(incompatible_encodings(text.encoding().name(), replacement.encoding().name()));
-    };
     let before = bytes.get(..start).unwrap_or_default();
     let after = bytes.get(start.saturating_add(pattern.byte_len())..).unwrap_or_default();
-    Ok(Value::Str(Str::from_bytes([before, replacement.as_bytes(), after].concat(), encoding)))
+    let inserted = text.insertable(&replacement);
+    text.rebuilt([before, &inserted, after].concat(), &replacement).map(Value::Str)
 }
 
 // Cutting.
@@ -534,7 +534,8 @@ fn window(len: usize, offset: &Int, length: &Int) -> Option<Range<usize>> {
 
 /// `{{ text | slice: 1, 3 }}` and `{{ array | slice: 1, 3 }}`: characters of a string or items
 /// of an array, one when no length is given. Anything that is not an array is sliced as the
-/// string it prints as.
+/// string it prints as. What is cut out of an html safe string is html safe, and the empty
+/// string that stands for nothing found is not.
 fn slice(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     let offset = value::to_integer(arg(args, 0), cx)?;
     let length = match arg(args, 1) {
@@ -554,7 +555,9 @@ fn slice(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error>
 }
 
 /// `{{ text | truncate: 20, '...' }}`: at most that many characters, the ellipsis counted
-/// among them. Nil stays nil.
+/// among them. Nil stays nil. The reference cuts the string and joins the ellipsis to the
+/// piece, so an html safe input gives an html safe result with the ellipsis escaped, and its
+/// length is counted before that.
 fn truncate(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     if input.is_nil() {
         return Ok(Value::Nil);

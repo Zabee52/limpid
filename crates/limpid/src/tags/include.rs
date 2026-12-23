@@ -23,10 +23,21 @@ pub(super) struct PartialArgs {
     pub attributes: Vec<(String, Expr)>,
 }
 
+/// The expression after `with` or `for`, as the reference keeps it: it tests what it parsed
+/// for truth, and the literals `nil`, `null` and `false` parse to Ruby's nil and false. So one
+/// of them there is a clause that was not written, though a variable that holds nil is not.
+fn written(variable: Expr) -> Option<Expr> {
+    match variable.as_literal() {
+        Some(Value::Nil | Value::Bool(false)) => None,
+        _ => Some(variable),
+    }
+}
+
 /// Reads the arguments under the token grammar, after the template name, to the end.
 pub(super) fn token_args(tokens: &mut Tokens) -> Result<PartialArgs, Error> {
     let for_loop = tokens.accept_id("for");
-    let variable = if for_loop || tokens.accept_id("with") { Some(tokens.expr()?) } else { None };
+    let variable =
+        if for_loop || tokens.accept_id("with") { written(tokens.expr()?) } else { None };
     let alias = if tokens.accept_id("as") { Some(tokens.consume(TokenKind::Id)?) } else { None };
     tokens.accept(TokenKind::Comma);
     let mut attributes = Vec::new();
@@ -45,7 +56,7 @@ pub(super) fn legacy_args(
     matched: &legacy::PartialMarkup,
     markup: &str,
 ) -> Result<PartialArgs, Error> {
-    let variable = matched.with.map(|(_, text)| Expr::parse(text)).transpose()?;
+    let variable = matched.with.map(|(_, text)| Expr::parse(text)).transpose()?.and_then(written);
     let mut attributes = Vec::new();
     for (key, value) in legacy::attributes(markup) {
         attributes.push((key.to_string(), Expr::parse(value)?));

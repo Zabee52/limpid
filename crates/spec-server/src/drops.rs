@@ -24,9 +24,18 @@ pub fn build(class: &str, ivars: Hash, base: Option<Value>) -> Value {
         return Instance::build(known, ivars);
     }
     match (class, base) {
-        // liquid-spec's stand-in for ActiveSupport's SafeBuffer, and a hash subclass that
-        // overrides nothing: Liquid treats both as the string and the hash they are.
-        ("SafeString" | "HashWithoutCustomToS", Some(base)) => base,
+        // ActiveSupport's SafeBuffer is the string it holds, marked html safe unless it has
+        // an `@html_unsafe`, which is how one says that it stopped being safe. liquid-spec's
+        // stand-in for it, which the process that runs the specs sends because it has not
+        // loaded ActiveSupport, stands for one that is safe: the reference of those specs
+        // built a SafeBuffer.
+        ("ActiveSupport::SafeBuffer", Some(Value::Str(text))) => {
+            let unsafe_now = ivars.get(&Value::from("html_unsafe")).is_some_and(|v| !v.is_nil());
+            Value::Str(if unsafe_now { text } else { text.html_safe() })
+        }
+        ("SafeString", Some(Value::Str(text))) => Value::Str(text.html_safe()),
+        // A hash subclass that overrides nothing: Liquid treats it as the hash it is.
+        ("HashWithoutCustomToS", Some(base)) => base,
         ("HashWithCustomToS", Some(hash @ Value::Hash(_))) => HashSubclass::build(hash, "kewl"),
         _ => unbuildable(class),
     }

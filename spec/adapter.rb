@@ -73,7 +73,8 @@ module LimpidWire
     when Module then { MARK => "Class", "name" => obj.name.to_s }
     else
       if defined?(BigDecimal) && obj.is_a?(BigDecimal)
-        { MARK => "BigDecimal", "value" => obj.to_s, "plain" => obj.to_s("F") }
+        # ActiveSupport makes "F" the default of `to_s`, so both notations are asked for by name.
+        { MARK => "BigDecimal", "value" => obj.to_s("E"), "plain" => obj.to_s("F") }
       else
         nested(obj, seen) { object(obj, seen) }
       end

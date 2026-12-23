@@ -1541,18 +1541,31 @@ mod tests {
         assert_eq!(mag_divrem(&dividend, &divisor), divrem_by_bisection(&dividend, &divisor));
     }
 
+    /// The division in use against the bisection it replaced, on the longest operands. Each
+    /// is timed several times in turn and the quickest run counts, so a machine that is busy,
+    /// or the tests running beside this one, slow neither answer: a limit in seconds failed
+    /// the gate on a loaded machine, and would pass a division several times slower on a
+    /// fast one.
     #[test]
     fn long_division_of_the_longest_numbers_is_quick() {
         let mut sequence = Sequence(7);
         let dividend = sequence.magnitude(MAX_LIMBS);
         let divisor = sequence.magnitude(MAX_LIMBS / 2);
-        let started = std::time::Instant::now();
-        for _ in 0..200 {
-            let (quotient, rest) = mag_divrem(&dividend, &divisor);
-            assert_eq!(mag_add(&mag_mul(&quotient, &divisor), &rest), dividend);
-            assert_eq!(mag_cmp(&rest, &divisor), Ordering::Less);
+        let (mut plain, mut quick) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..4 {
+            let started = std::time::Instant::now();
+            let by_bisection = divrem_by_bisection(&dividend, &divisor);
+            plain = plain.min(started.elapsed());
+            for _ in 0..8 {
+                let started = std::time::Instant::now();
+                let (quotient, rest) = mag_divrem(&dividend, &divisor);
+                quick = quick.min(started.elapsed());
+                assert_eq!(mag_add(&mag_mul(&quotient, &divisor), &rest), dividend);
+                assert_eq!(mag_cmp(&rest, &divisor), Ordering::Less);
+                assert_eq!((quotient, rest), by_bisection);
+            }
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(quick * 8 < plain, "{quick:?} against {plain:?} by bisection");
     }
 
     #[test]

@@ -251,6 +251,63 @@ fn a_lazy_object_is_asked_only_for_what_the_template_reads() {
 }
 
 #[test]
+fn a_tag_that_reads_its_own_body_can_count_as_a_block() {
+    // A `note` that skips to its end tag, as `comment` does, and asks for the depth error a
+    // parsed body would give.
+    fn parse_note(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
+        parser.check_depth()?;
+        while let Some(token) = parser.next_token() {
+            if closing_tag(&token).is_some_and(|(_, name)| name == "endnote") {
+                break;
+            }
+        }
+        Ok(Box::new(Nothing))
+    }
+    #[derive(Debug)]
+    struct Nothing;
+    impl Node for Nothing {
+        fn render(&self, _cx: &mut Context, _out: &mut Output) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    let env = Environment::builder().tag("note", parse_note).build();
+    let nested = |depth: usize| {
+        let source = format!(
+            "{}{{% note %}}x{{% endnote %}}ok{}",
+            "{% if true %}".repeat(depth),
+            "{% endif %}".repeat(depth)
+        );
+        env.parse(&source, &ParseOptions::default()).map(|_| ())
+    };
+    assert!(nested(99).is_ok());
+    assert_eq!(nested(100).unwrap_err().kind(), ErrorKind::StackLevel);
+
+    // An integer literal longer than the engine holds fails the parse as the same digits
+    // fail a conversion: with the memory error.
+    let long = |digits: usize| {
+        env.parse(&format!("{{{{ {} }}}}", "7".repeat(digits)), &ParseOptions::default())
+    };
+    assert!(long(10_799).is_ok());
+    assert_eq!(long(10_800).unwrap_err().kind(), ErrorKind::Memory);
+}
+
+#[test]
+fn a_host_hands_in_a_string_that_is_html_already() {
+    // What a Rails host has as a SafeBuffer: text joined to it is escaped, a piece of it is
+    // html safe too, and a filter that rewrites it gives an ordinary string.
+    let markup = Value::Str(Str::new("<b>&amp;</b>").html_safe());
+    let globals = Value::hash([(Value::str("markup"), markup)]);
+    let source = "{{ markup | append: '<&>' }}|{{ markup | truncate: 6, '>' }}|{{ markup | upcase | append: '<' }}";
+    let out = render(&environment(), source, &globals, RenderOptions::default());
+    assert_eq!(out, "<b>&amp;</b>&lt;&amp;&gt;|<b>&a&gt;|<B>&AMP;</B><");
+
+    let piece = Str::new("<i>").html_safe().piece(&b"<"[..]);
+    assert!(piece.is_html_safe() && !piece.rewritten().is_html_safe());
+    assert!(!Str::new("<i>").is_html_safe());
+    assert_eq!(value::concat(&piece, &Str::new("<")).unwrap().as_bytes(), b"<&lt;");
+}
+
+#[test]
 fn a_host_filter_takes_positional_and_keyword_arguments() {
     assert_eq!(plain("{{ 1250 | money }}"), "12.50 USD");
     assert_eq!(plain("{{ 1250 | money: 'EUR' }}"), "12.50 EUR");
@@ -278,6 +335,109 @@ fn a_host_filter_fails_like_a_standard_one() {
     let inline = template.render(&Value::Nil, RenderOptions::default()).unwrap();
     assert_eq!(inline.errors.len(), 1);
     assert_eq!(inline.errors[0].to_string(), "Liquid error: a price cannot be negative");
+}
+
+/// An object that fails with Ruby's `ArgumentError` wherever it is asked.
+#[derive(Debug)]
+struct Refuses(&'static str);
+
+impl Refuses {
+    fn error(&self) -> Error {
+        Error::internal_with_class("ArgumentError", self.0)
+    }
+}
+
+impl Object for Refuses {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Err(self.error())
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Err(self.error())
+    }
+
+    fn to_liquid(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        match self.0 {
+            "late" => Err(self.error()),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// A filter that fails with the Ruby class and the message it was given.
+struct Raises(&'static str, &'static str);
+
+impl Filter for Raises {
+    fn arity(&self) -> Arity {
+        Arity::exactly(0)
+    }
+
+    fn call(&self, _input: Value, _args: &[Value], _cx: &mut Context) -> Result<Value, Error> {
+        Err(Error::internal_with_class(self.0, self.1))
+    }
+}
+
+/// What Ruby Liquid prints for a filter that raises each of these: its strainer rescues
+/// `::ArgumentError` around the filter and raises Liquid's with the message, and the
+/// `to_liquid` of what the filter returned is asked outside that.
+#[test]
+fn rubys_argument_error_inside_a_filter_is_liquids() {
+    let env = Environment::builder()
+        .filter("ruby_argument", Raises("ArgumentError", "bad"))
+        .filter("date_error", Raises("Date::Error", "invalid date"))
+        .filter("uncaught", Raises("UncaughtThrowError", "uncaught throw :nothing"))
+        .filter("ruby_range", Raises("RangeError", "far"))
+        .filter_fn("ruby_runtime", Arity::exactly(0), |_, _, _| Err(Error::internal("boom")))
+        .filter_fn("liquid_argument", Arity::exactly(0), |_, _, _| Err(Error::argument("mine")))
+        .filter_fn("late", Arity::exactly(0), |_, _, _| Ok(Value::object(Refuses("late"))))
+        .filter_fn("text", Arity::exactly(0), |input, _, cx| to_s(&input, cx).map(Value::Str))
+        .partials(HashMap::from([("arg".to_string(), "{{ 1 | ruby_argument }}".to_string())]))
+        .build();
+    let globals = Value::hash([("refuses", Value::object(Refuses("no")))]);
+    let show = |source: &str| render(&env, source, &globals, RenderOptions::default());
+    assert_eq!(show("a{{ 1 | ruby_argument }}b"), "aLiquid error (line 1): badb");
+    assert_eq!(show("a{{ 1 | date_error }}b"), "aLiquid error (line 1): invalid dateb");
+    assert_eq!(show("a{{ 1 | uncaught }}b"), "aLiquid error (line 1): uncaught throw :nothingb");
+    assert_eq!(show("a{{ 1 | liquid_argument }}b"), "aLiquid error (line 1): mineb");
+    // Another class of Ruby's, and a failure that names none, stay what they are.
+    assert_eq!(show("a{{ 1 | ruby_range }}b"), "aLiquid error (line 1): internalb");
+    assert_eq!(show("a{{ 1 | ruby_runtime }}b"), "aLiquid error (line 1): internalb");
+    // The filter returned, and the error is its result's.
+    assert_eq!(show("a{{ 1 | late }}b"), "aLiquid error (line 1): internalb");
+    // Whatever raises it while the filter runs: here the object the filter prints, which
+    // printed by `{{ }}` itself is no filter's.
+    assert_eq!(
+        show("{{ refuses | text }}|{{ refuses }}"),
+        "Liquid error (line 1): no|Liquid error (line 1): internal"
+    );
+    assert_eq!(show("{{ refuses | text | upcase }}"), "Liquid error (line 1): no");
+    // From a tag as from `{{ }}`, and in a partial under its name.
+    assert_eq!(show("a{% assign x = 1 | ruby_argument %}b[{{ x }}]"), "ab[]");
+    assert_eq!(
+        show("{% render 'arg' %}|{% include 'arg' %}"),
+        "Liquid error (arg line 1): bad|Liquid error (arg line 1): bad"
+    );
+
+    let raised = |source: &str| {
+        let template = env.parse(source, &ParseOptions::default()).unwrap();
+        let options = RenderOptions { mode: RenderMode::Raise, ..RenderOptions::default() };
+        let error = template.render(&globals, options).unwrap_err();
+        (error.kind(), error.message().to_string(), error.cause_class().map(str::to_string))
+    };
+    let liquid = |message: &str| (ErrorKind::Argument, message.to_string(), None);
+    let ruby = |class: &str| (ErrorKind::Internal, "internal".to_string(), Some(class.to_string()));
+    assert_eq!(raised("{{ 1 | ruby_argument }}"), liquid("bad"));
+    assert_eq!(raised("{{ 1 | date_error }}"), liquid("invalid date"));
+    assert_eq!(raised("{% assign x = 1 | ruby_argument %}"), liquid("bad"));
+    assert_eq!(raised("{{ refuses | text }}"), liquid("no"));
+    assert_eq!(raised("{{ 1 | ruby_range }}"), ruby("RangeError"));
+    assert_eq!(raised("{{ 1 | late }}"), ruby("ArgumentError"));
+    assert_eq!(raised("{{ refuses }}"), ruby("ArgumentError"));
+
+    let inline = env.parse("{{ 1 | ruby_argument }}", &ParseOptions::default()).unwrap();
+    let errors = inline.render(&globals, RenderOptions::default()).unwrap().errors;
+    assert_eq!(errors.len(), 1);
+    assert_eq!((errors[0].kind(), errors[0].cause_class()), (ErrorKind::Argument, None));
 }
 
 #[test]
@@ -486,6 +646,30 @@ fn a_lazy_collection_is_asked_for_the_window_a_loop_walks() {
     );
 }
 
+/// An array filter asks for every item, once: also one that stops at the first match in Ruby,
+/// and one that walks the collection two or three times there.
+#[test]
+fn an_array_filter_asks_a_lazy_collection_for_everything_once() {
+    let everything = vec!["slice(0,None)".to_string()];
+    for (filter, output) in [
+        // The items are strings, which have no property.
+        ("find: 'size', 2", ""),
+        ("has: 'size', 2", "false"),
+        ("find_index: 'size', 2", ""),
+        ("where: 'size', 2 | join", ""),
+        ("uniq: 'size' | join", "p0"),
+        ("compact: 'size' | join", ""),
+        ("sum: 'size'", "0"),
+        ("map: 'size' | join", "  "),
+        ("sort | join", "p0 p1 p2"),
+        ("sort_natural | join", "p0 p1 p2"),
+        ("reverse | join", "p2 p1 p0"),
+    ] {
+        let asked = with_products(3, &format!("{{{{ products | {filter} }}}}"));
+        assert_eq!(asked, (output.to_string(), everything.clone()), "{filter}");
+    }
+}
+
 #[test]
 fn a_collection_answers_contains_empty_and_default() {
     // Without a `contains` hook the items are searched, as Ruby's `Enumerable#include?` does.
@@ -613,6 +797,51 @@ impl Object for Standing {
     fn is_blank(&self, _cx: &mut Context) -> Result<Option<bool>, Error> {
         Ok(self.blank)
     }
+}
+
+/// An object whose `to_liquid` answers the next of a chain: `Link("ABC")` prints `A` and
+/// answers `Link("BC")`, and the last one answers itself.
+#[derive(Debug)]
+struct Link(&'static str);
+
+impl Object for Link {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(None)
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new(self.0.get(..1).unwrap_or_default()))
+    }
+
+    fn to_liquid(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok(self.0.get(1..).filter(|rest| !rest.is_empty()).map(|rest| Value::object(Link(rest))))
+    }
+}
+
+/// What Ruby Liquid prints for a class whose `to_liquid` is another whose `to_liquid` is a
+/// third: each point that converts asks once.
+#[test]
+fn to_liquid_is_asked_once_at_each_point_that_converts() {
+    let chain = || Value::object(Link("ABC"));
+    let globals = Value::hash([
+        ("a", chain()),
+        ("list", Value::array([chain()])),
+        ("h", Value::hash([("a", chain())])),
+    ]);
+    let show = |source: &str| render(&environment(), source, &globals, RenderOptions::default());
+    // Finding a variable, a lookup step and an item a filter or a loop iterates.
+    assert_eq!(show("{{ a }}|{{ h.a }}|{{ list[0] }}|{{ list.first }}"), "B|B|B|B");
+    assert_eq!(show("{{ list | first }}|{{ list | last }}|{{ list | join: ',' }}"), "B|B|B");
+    assert_eq!(show("{% for x in list %}[{{ x }}]{% endfor %}"), "[B]");
+    assert_eq!(show("{% echo a %}|{% if a %}{{ a }}{% endif %}|{% cycle a, a %}"), "B|B|B");
+    assert_eq!(show("{% capture c %}{{ a }}{% endcapture %}{{ c }}|{{ a | append: '' }}"), "B|B");
+    // An array printed whole is not iterated.
+    assert_eq!(show("{{ list }}"), "A");
+    // A second point asks what the first one answered.
+    assert_eq!(show("{{ list | reverse | join: ',' }}|{{ list | compact | join: ',' }}"), "C|C");
+    assert_eq!(show("{{ list | concat: list | join: ',' }}"), "C,B");
+    assert_eq!(show("{% assign y = a %}{{ y }}|{% assign z = y %}{{ z }}"), "C|C");
+    assert_eq!(show("{% assign y = list | first %}{{ y }}|{{ a | default: 1 }}"), "C|C");
 }
 
 #[test]
@@ -1190,6 +1419,670 @@ fn an_environment_keeps_parsed_partials_and_is_freed_with_them() {
     drop(template);
     drop(env);
     assert!(freed.upgrade().is_none(), "the partials were not freed with their environment");
+}
+
+#[test]
+fn a_parse_error_carries_the_name_the_options_give() {
+    // A partial the host parsed itself fails under its own name and its own line, as one the
+    // engine parsed does, and not under the name of the template that includes it.
+    let broken = "line one\n{% if %}";
+    let theme = Theme {
+        sources: sources(&[("bad-syntax", broken)]),
+        parsed: Mutex::default(),
+        loaded: Asked::default(),
+        _alive: Arc::new(()),
+    };
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("templates/index".to_string()),
+        ..ParseOptions::default()
+    };
+    let expected = "a\n\n\nLiquid syntax error (bad-syntax line 2): \
+                    [:end_of_string] is not a valid expression in \"\"";
+    let source = "a\n\n\n{% render 'bad-syntax' %}";
+    for partials in [
+        Arc::new(theme) as Arc<dyn Partials>,
+        Arc::new(sources(&[("bad-syntax", broken)])) as Arc<dyn Partials>,
+    ] {
+        let env = Environment::builder().build();
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template
+            .render(&Value::Nil, RenderOptions { partials: Some(partials), ..Default::default() })
+            .unwrap();
+        assert_eq!(String::from_utf8(rendered.output).unwrap(), expected);
+        let error = rendered.errors.first().unwrap();
+        assert_eq!((error.template_name(), error.line()), (Some("bad-syntax"), Some(2)));
+    }
+
+    // The template a host parses first is named the same way, and a template without a name
+    // prints none.
+    let env = Environment::builder().build();
+    let error = env.parse("\n{% if %}", &options).unwrap_err();
+    assert_eq!((error.template_name(), error.line()), (Some("templates/index"), Some(2)));
+    let unnamed = ParseOptions { name: None, ..options };
+    let error = env.parse("\n{% if %}", &unnamed).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Liquid syntax error (line 2): [:end_of_string] is not a valid expression in \"\""
+    );
+}
+
+// Ruby Liquid's `global_filter` and `exception_renderer`. The expectations are what Ruby
+// Liquid rendered for the same templates with the same two functions.
+
+#[test]
+fn a_global_filter_sees_every_value_after_its_own_filters() {
+    let env = Environment::builder().build();
+    let globals = Value::hash([
+        ("a", Value::str("<b>")),
+        ("list", Value::array([Value::str("<"), Value::str(">")])),
+    ]);
+    // How a host escapes HTML: every output, `echo` and `assign` goes through the function,
+    // so what is assigned or captured and then written is escaped twice, as in Ruby. A
+    // condition and `cycle` read the value as it is.
+    let escape: limpid::GlobalFilter = Arc::new(|value, cx| cx.invoke("escape", value, &[]));
+    let options = || RenderOptions { global_filter: Some(escape.clone()), ..Default::default() };
+    let source = "{{ a }}|{{ a | upcase }}|{% echo a %}|{% assign x = a %}{{ x }}\
+        |{% capture c %}{{ a }}{% endcapture %}{{ c }}|{{ 1 | divided_by: 0 }}\
+        |{% for i in list %}{{ i }}{% endfor %}|{{ list }}|[{{ nothing }}]\
+        |{% if a == '<b>' %}same{% endif %}|{% cycle a, a %}";
+    assert_eq!(
+        render(&env, source, &globals, options()),
+        "&lt;b&gt;|&lt;B&gt;|&lt;b&gt;|&amp;lt;b&amp;gt;|&amp;lt;b&amp;gt;\
+         |Liquid error (line 1): divided by 0|&lt;&gt;|[&quot;&lt;&quot;, &quot;&gt;&quot;]|[]\
+         |same|<b>"
+    );
+    // Without one, output is Liquid's.
+    assert_eq!(render(&env, "{{ a }}", &globals, RenderOptions::default()), "<b>");
+
+    // Its error is the error of the tag it ran for: written by `{{ }}`, dropped by `assign`.
+    let refuse: limpid::GlobalFilter = Arc::new(|value, _cx| match value.as_int() {
+        Some(two) if *two == Int::from(2) => Err(Error::argument("no")),
+        _ => Ok(value),
+    });
+    let options = RenderOptions { global_filter: Some(refuse), ..Default::default() };
+    assert_eq!(
+        render(&env, "{{ 1 }}{{ 2 }}{% assign q = 2 %}[{{ q }}]{{ 3 }}", &globals, options),
+        "1Liquid error (line 1): no[]3"
+    );
+}
+
+/// A drop with one method, for what strict variables make of a method it does not have.
+#[derive(Debug)]
+struct Titled;
+
+impl Object for Titled {
+    fn get(&self, key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Ok((key_name(key) == Some("title")).then(|| Value::str("T")))
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Ok(Str::new("Titled"))
+    }
+}
+
+/// What Ruby Liquid answers for each of these. It builds the context of a partial that
+/// `render` renders anew (`Context#new_isolated_subcontext`) and carries the registers, the
+/// filters, the errors and the exception renderer into it, and not `global_filter`,
+/// `strict_variables` or `strict_filters`. `include` shares its caller's context.
+#[test]
+fn a_render_partial_keeps_the_registers_and_the_renderer_and_not_the_other_options() {
+    let partials: HashMap<String, String> = [
+        ("p", "{{ v }}{% assign w = v %}{{ w }}"),
+        ("q", "{{ a }}"),
+        ("nest", "{{ v }}<{% render 'p', v: v %}>"),
+        ("cap", "{% capture c %}{{ v }}{% endcapture %}{{ c }}"),
+        ("svi", "[{{ missing }}]"),
+        ("sfi", "[{{ 1 | nofilter }}]"),
+        ("sv", "[{{ d.title }}{{ d.nothing }}{{ missing }}{{ 1 | nofilter }}]"),
+        ("sd", "[{{ d.title }}{{ d.nothing }}]"),
+        ("bad", "x{{ 1 | divided_by: 0 }}y"),
+        ("reg", "{{ 1 | register }}{{ 'a' | shout }}"),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name.to_string(), source.to_string()))
+    .collect();
+    let env = Environment::builder()
+        .filter_fn("register", Arity::exactly(0), |_input, _args, cx| {
+            Ok(Value::str(cx.register::<Locale>().map_or("", |locale| locale.currency)))
+        })
+        .filter_fn("shout", Arity::exactly(0), |input, _args, cx| {
+            Ok(Value::str(format!("{}!", to_s(&input, cx)?.to_string_lossy())))
+        })
+        .partials(partials)
+        .build();
+    let globals = Value::hash([
+        ("a", Value::str("<b>")),
+        ("l", Value::array([Value::str("<"), Value::str(">")])),
+        ("d", Value::object(Titled)),
+    ]);
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("index".to_string()),
+        ..ParseOptions::default()
+    };
+    // The output, and every error the render recorded.
+    let run = |source: &str, options_of: &dyn Fn() -> RenderOptions| {
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template.render(&globals, options_of()).unwrap();
+        let errors: Vec<String> = rendered.errors.iter().map(Error::to_string).collect();
+        (String::from_utf8(rendered.output).unwrap(), errors.join(" ; "))
+    };
+    let clean = |text: &str| (text.to_string(), String::new());
+
+    // The global filter: on in the template and in what it includes, off in what it renders,
+    // and on again after it.
+    let escape: limpid::GlobalFilter = Arc::new(|value, cx| cx.invoke("escape", value, &[]));
+    let wrap: limpid::GlobalFilter =
+        Arc::new(|value, cx| Ok(Value::str(format!("[{}]", to_s(&value, cx)?.to_string_lossy()))));
+    let with = |filter: &limpid::GlobalFilter| {
+        let filter = filter.clone();
+        move || RenderOptions { global_filter: Some(filter.clone()), ..Default::default() }
+    };
+    let source = "{{ a }}|{% render 'p', v: a %}|{% include 'q' %}|{% render 'p' for l %}\
+        |{% render 'p' with a as v %}";
+    assert_eq!(run(source, &with(&escape)), clean("&lt;b&gt;|<b><b>|&lt;b&gt;||<b><b>"));
+    assert_eq!(run(source, &with(&wrap)), clean("[<b>]|<b><b>|[<b>]||<b><b>"));
+    assert_eq!(
+        run("{% render 'nest', v: a %}|{% include 'p', v: a %}|{{ a }}", &with(&wrap)),
+        clean("<b><<b><b>>|[<b>][[<b>]]|[<b>]")
+    );
+    assert_eq!(
+        run("{% render 'cap', v: a %}|{% include 'cap', v: a %}", &with(&wrap)),
+        clean("<b>|[[<b>]]")
+    );
+    assert_eq!(
+        run("{% render 'p', v: a %}{{ a }}{% assign z = a %}{{ z }}", &with(&wrap)),
+        clean("<b><b>[<b>][[<b>]]")
+    );
+    assert_eq!(
+        run("{% for i in l %}{% include 'q' %}{% render 'q' %}{% endfor %}", &with(&wrap)),
+        clean("[<b>]<b>[<b>]<b>")
+    );
+
+    // Strict variables and strict filters, the same way.
+    let strict = |variables: bool, filters: bool| {
+        move || RenderOptions {
+            strict_variables: variables,
+            strict_filters: filters,
+            ..Default::default()
+        }
+    };
+    let both = strict(true, true);
+    let missing = |name: &str| format!("Liquid error ({name} line 1): undefined variable missing");
+    let nofilter = |name: &str| format!("Liquid error ({name} line 1): undefined filter nofilter");
+    let nothing = |name: &str| format!("Liquid error ({name} line 1): undefined method nothing");
+    let two = |first: String, second: String| format!("{first} ; {second}");
+    assert_eq!(
+        run("[{{ missing }}{{ 1 | nofilter }}]", &both),
+        ("[]".to_string(), two(missing("index"), nofilter("index")))
+    );
+    assert_eq!(run("{% render 'svi' %}{% render 'sfi' %}", &both), clean("[][1]"));
+    assert_eq!(
+        run("{% include 'svi' %}{% include 'sfi' %}", &both),
+        ("[][]".to_string(), two(missing("svi"), nofilter("sfi")))
+    );
+    // An argument of `render` is evaluated where it was written, which is strict.
+    assert_eq!(
+        run("{% render 'p', v: missing %}|ok", &both),
+        ("|ok".to_string(), missing("index"))
+    );
+    assert_eq!(
+        run("{% render 'svi' %}[{{ missing }}{{ 1 | nofilter }}]", &both),
+        ("[][]".to_string(), two(missing("index"), nofilter("index")))
+    );
+    assert_eq!(run("{% render 'nest', v: 1 %}{% render 'svi' %}", &both), clean("1<11>[]"));
+    assert_eq!(
+        run("{% render 'svi' %}{% render 'sfi' %}[{{ 1 | nofilter }}]", &strict(true, false)),
+        clean("[][1][1]")
+    );
+    assert_eq!(
+        run("{% render 'svi' %}{% render 'sfi' %}[{{ missing }}]", &strict(false, true)),
+        clean("[][1][]")
+    );
+    // A method a drop does not have is an error by the frame that asks for it.
+    assert_eq!(
+        run("{{ d.title }}{{ d.nothing }}|ok", &both),
+        ("T|ok".to_string(), nothing("index"))
+    );
+    assert_eq!(run("{% render 'sv', d: d %}|ok", &both), clean("[T1]|ok"));
+    assert_eq!(run("{% include 'sd' %}|ok", &both), ("[T]|ok".to_string(), nothing("sd")));
+    assert_eq!(
+        run("{% assign e = d %}{% render 'sd', d: e %}{{ e.nothing }}|ok", &both),
+        ("[T]|ok".to_string(), nothing("index"))
+    );
+
+    // Raise mode: what a render partial does not raise, an included one does.
+    let raised = |source: &str| {
+        let template = env.parse(source, &options).unwrap();
+        let options = RenderOptions { mode: RenderMode::Raise, ..both() };
+        match template.render(&globals, options) {
+            Ok(rendered) => String::from_utf8(rendered.output).unwrap(),
+            Err(error) => format!("RAISED {error}"),
+        }
+    };
+    assert_eq!(raised("{% render 'svi' %}{% render 'sfi' %}|ok"), "[][1]|ok");
+    assert_eq!(raised("{% render 'sv', d: d %}|ok"), "[T1]|ok");
+    assert_eq!(raised("{% include 'svi' %}|ok"), format!("RAISED {}", missing("svi")));
+    assert_eq!(raised("{% include 'sfi' %}|ok"), format!("RAISED {}", nofilter("sfi")));
+    assert_eq!(raised("{% include 'sd' %}|ok"), format!("RAISED {}", nothing("sd")));
+
+    // The registers and the filters reach a partial either way.
+    let registers = || RenderOptions {
+        registers: Registers::new().with(Locale { currency: "S" }),
+        ..Default::default()
+    };
+    assert_eq!(
+        run("{% render 'reg' %}|{% include 'reg' %}|{{ 1 | register }}", &registers),
+        clean("Sa!|Sa!|S")
+    );
+
+    // So does the exception renderer.
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let renderer = || -> RenderOptions {
+        let seen = seen.clone();
+        let renderer: limpid::ErrorRenderer = Arc::new(move |error: &Error| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(error.to_string());
+            format!("<!-- {} -->", seen.len())
+        });
+        RenderOptions { exception_renderer: Some(renderer), ..Default::default() }
+    };
+    let bad = "Liquid error (bad line 1): divided by 0";
+    assert_eq!(
+        run("{% render 'bad' %}|{% include 'bad' %}|{{ 1 | divided_by: 0 }}", &renderer),
+        (
+            "x<!-- 1 -->y|x<!-- 2 -->y|<!-- 3 -->".to_string(),
+            format!("{bad} ; {bad} ; Liquid error (index line 1): divided by 0")
+        )
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+/// What Ruby Liquid answers for `self` under strict variables. `self` keeps the variables of
+/// the context it was made in, and whether a name it does not have is an error is asked of
+/// the context that looks the name up (`VariableLookup#evaluate`): the caller's `self` handed
+/// to a partial that `render` renders is not strict there, and it is in an included one.
+#[test]
+fn self_is_strict_by_the_frame_that_looks_a_name_up_on_it() {
+    let partials: HashMap<String, String> = [
+        ("sp", "[{{ s.missing }}{{ s.a }}{{ s['nope'] }}]"),
+        ("own", "[{{ self.missing }}{{ missing }}{{ self.a }}]"),
+        ("deep", "<{% render 'sp', s: s %}>"),
+        ("mk", "{% assign v = 'V' %}{% render 'sp2', s: self %}"),
+        ("sp2", "[{{ s.v }}{{ s.missing }}{{ s.a }}]"),
+        ("dn", "[{{ s.d.title }}{{ s.d.nothing }}]"),
+        ("chain", "[{{ s.a.missing }}]"),
+        ("cmd", "[{{ s.size }}{{ s.first }}]"),
+        ("isp", "({% include 'sp' %})"),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name.to_string(), source.to_string()))
+    .collect();
+    let env = Environment::builder().partials(partials).build();
+    let globals = Value::hash([
+        ("a", Value::str("A")),
+        ("n", Value::Nil),
+        ("d", Value::object(Titled)),
+        ("size", Value::str("SZ")),
+    ]);
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("index".to_string()),
+        ..ParseOptions::default()
+    };
+    let strict = |mode| RenderOptions { mode, strict_variables: true, ..Default::default() };
+    // The output and every error recorded in inline mode, and what raise mode gives.
+    let run = |source: &str| {
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template.render(&globals, strict(RenderMode::Inline)).unwrap();
+        let errors: Vec<String> = rendered.errors.iter().map(Error::to_string).collect();
+        let raised = match template.render(&globals, strict(RenderMode::Raise)) {
+            Ok(rendered) => String::from_utf8(rendered.output).unwrap(),
+            Err(error) => format!("RAISED {error}"),
+        };
+        (String::from_utf8(rendered.output).unwrap(), errors.join(" ; "), raised)
+    };
+    let clean = |text: &str| (text.to_string(), String::new(), text.to_string());
+    // Errors recorded, of which raise mode raises the first.
+    let failing = |text: &str, errors: &[String]| {
+        (text.to_string(), errors.join(" ; "), format!("RAISED {}", errors[0]))
+    };
+    let variable =
+        |name: &str, key: &str| format!("Liquid error ({name} line 1): undefined variable {key}");
+    let method =
+        |name: &str, key: &str| format!("Liquid error ({name} line 1): undefined method {key}");
+
+    // In the template that made it, a name `self` does not have is an error.
+    assert_eq!(
+        run("[{{ self.missing }}{{ self['nope'] }}{{ self.a }}{{ self.n }}]|ok"),
+        failing("[A]|ok", &[variable("index", "missing"), variable("index", "nope")])
+    );
+    // Handed to a partial that `render` renders it is nil there, however it got there.
+    assert_eq!(run("{% render 'sp', s: self %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% render 'sp' with self as s %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% render 'sp' for self as s %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% assign s = self %}{% render 'sp', s: s %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% render 'deep', s: self %}|ok"), clean("<[A]>|ok"));
+    assert_eq!(run("{% render 'cmd', s: self %}|ok"), clean("[SZ]|ok"));
+    assert_eq!(run("{% render 'dn', s: self %}|ok"), clean("[T]|ok"));
+    assert_eq!(run("{% render 'chain', s: self %}|ok"), clean("[]|ok"));
+    // The partial's own `self` is not strict either, and it has what the partial assigned.
+    assert_eq!(run("{% render 'own' %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% render 'mk' %}|ok"), clean("[VA]|ok"));
+    // The same `self` is strict again where the template looks a name up on it, and an
+    // argument of `render` is looked up where it was written.
+    assert_eq!(
+        run("{% assign s = self %}{% render 'sp', s: s %}|[{{ s.missing }}]|ok"),
+        failing("[A]|[]|ok", &[variable("index", "missing")])
+    );
+    assert_eq!(
+        run("{% render 'sp', s: self.missing %}|ok"),
+        failing("|ok", &[variable("index", "missing")])
+    );
+    // An included partial shares its caller's context, and there it is an error.
+    let both = [variable("sp", "missing"), variable("sp", "nope")];
+    assert_eq!(run("{% include 'sp', s: self %}|ok"), failing("[A]|ok", &both));
+    assert_eq!(run("{% assign s = self %}{% include 'isp' %}|ok"), failing("([A])|ok", &both));
+    assert_eq!(
+        run("{% include 'own' %}|ok"),
+        failing("[A]|ok", &[variable("own", "missing"), variable("own", "missing")])
+    );
+    assert_eq!(
+        run("{% include 'cmd', s: self %}|ok"),
+        failing("[SZ]|ok", &[variable("cmd", "first")])
+    );
+    assert_eq!(
+        run("{% include 'dn', s: self %}|ok"),
+        failing("[T]|ok", &[method("dn", "nothing")])
+    );
+    assert_eq!(
+        run("{% include 'chain', s: self %}|ok"),
+        failing("[]|ok", &[variable("chain", "missing")])
+    );
+}
+
+/// What Ruby Liquid answers when a filter reads a property of `self`, as `map` and `where` do.
+/// That is `SelfDrop#[]`, which looks the variable up and makes nil of one nobody set
+/// (`rescue UndefinedVariable`), so strict variables never fail it, and which finds `self`
+/// under its own name. A drop read the same way still misses a method it does not have.
+#[test]
+fn a_filter_reads_a_property_of_self_as_a_variable_that_is_never_undefined() {
+    let partials: HashMap<String, String> = [
+        ("spf", "[{{ s | map: 'missing' | join: ',' }}|{{ s | map: 'a' | join: ',' }}]"),
+        ("spw", "[{{ s | where: 'missing' | size }}{{ s | where: 'a' | size }}]"),
+        (
+            "smap",
+            "[{{ s | map: 'self' | map: 'a' }}{{ self | map: 's' | map: 'missing' }}\
+             {{ s | map: 'd' | map: 'nothing' }}]",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name.to_string(), source.to_string()))
+    .collect();
+    let env = Environment::builder().partials(partials).build();
+    let globals =
+        Value::hash([("a", Value::str("A")), ("n", Value::Nil), ("d", Value::object(Titled))]);
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("index".to_string()),
+        ..ParseOptions::default()
+    };
+    let strict = |mode| RenderOptions { mode, strict_variables: true, ..Default::default() };
+    // The output and every error recorded in inline mode, and what raise mode gives.
+    let run = |source: &str| {
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template.render(&globals, strict(RenderMode::Inline)).unwrap();
+        let errors: Vec<String> = rendered.errors.iter().map(Error::to_string).collect();
+        let raised = match template.render(&globals, strict(RenderMode::Raise)) {
+            Ok(rendered) => String::from_utf8(rendered.output).unwrap(),
+            Err(error) => format!("RAISED {error}"),
+        };
+        (String::from_utf8(rendered.output).unwrap(), errors.join(" ; "), raised)
+    };
+    let clean = |text: &str| (text.to_string(), String::new(), text.to_string());
+    let failing =
+        |text: &str, error: &str| (text.to_string(), error.to_string(), format!("RAISED {error}"));
+
+    // A name nobody set is nil to every filter that reads a property.
+    assert_eq!(run("[{{ self | map: 'missing' | join: ',' }}]|ok"), clean("[]|ok"));
+    assert_eq!(run("[{{ self | where: 'missing' | size }}]|ok"), clean("[0]|ok"));
+    assert_eq!(run("[{{ self | sum: 'missing' }}]|ok"), clean("[0]|ok"));
+    assert_eq!(
+        run("[{{ self | uniq: 'missing' | size }}{{ self | compact: 'missing' | size }}]|ok"),
+        clean("[10]|ok")
+    );
+    assert_eq!(
+        run("[{{ self | find: 'missing', 1 }}{{ self | has: 'missing' }}\
+             {{ self | find_index: 'missing', 1 }}]|ok"),
+        clean("[false]|ok")
+    );
+    assert_eq!(
+        run(
+            "[{{ self | reject: 'missing' | size }}{{ self | sort_natural: 'missing' | size }}]|ok"
+        ),
+        clean("[11]|ok")
+    );
+    // The lookup of the same name on the same `self` is the error it was.
+    assert_eq!(
+        run("{% assign s = self %}[{{ s | map: 'missing' | size }}{{ s.missing }}]|ok"),
+        failing("[1]|ok", "Liquid error (index line 1): undefined variable missing")
+    );
+    // Under its own name it finds itself, where a lookup of `self.self` finds nothing.
+    assert_eq!(
+        run("[{{ self | map: 'self' }}|{{ self | map: 'self' | map: 'a' }}\
+             |{{ self | where: 'self' | size }}]|ok"),
+        clean("[Liquid::SelfDrop|A|1]|ok")
+    );
+    assert_eq!(
+        run("[{{ self.self }}]|ok"),
+        failing("[]|ok", "Liquid error (index line 1): undefined variable self")
+    );
+    // What it finds is a value like any other: a drop there still misses a method, as a drop
+    // that is the filter's own input does.
+    let nothing = "Liquid error (index line 1): undefined method nothing";
+    assert_eq!(
+        run("[{{ self | map: 'n' }}{{ self | map: 'd' | map: 'title' }}\
+             {{ self | map: 'd' | map: 'nothing' }}]|ok"),
+        failing("[T]|ok", nothing)
+    );
+    assert_eq!(
+        run("[{{ d | map: 'title' }}{{ d | map: 'nothing' }}]|ok"),
+        failing("[T]|ok", nothing)
+    );
+    // In a partial either way, where only the drop's method depends on which.
+    assert_eq!(run("{% include 'spf', s: self %}|ok"), clean("[|A]|ok"));
+    assert_eq!(run("{% include 'spw', s: self %}|ok"), clean("[01]|ok"));
+    assert_eq!(run("{% render 'spf', s: self %}|ok"), clean("[|A]|ok"));
+    assert_eq!(run("{% render 'spw', s: self %}|ok"), clean("[01]|ok"));
+    assert_eq!(run("{% render 'smap', s: self %}|ok"), clean("[A]|ok"));
+    assert_eq!(
+        run("{% include 'smap', s: self %}|ok"),
+        failing("[A]|ok", "Liquid error (smap line 1): undefined method nothing")
+    );
+}
+
+#[test]
+fn an_error_renderer_decides_what_an_inline_error_writes() {
+    let env = Environment::builder().build();
+    let source = "a{{ 1 | divided_by: 0 }}b{% assign y = 1 | divided_by: 0 %}c\
+        {{ nope | nofilter }}d{% include 'x' %}e";
+    let seen: Arc<Mutex<Vec<ErrorKind>>> = Arc::default();
+    let renderer = |seen: &Arc<Mutex<Vec<ErrorKind>>>| -> limpid::ErrorRenderer {
+        let seen = seen.clone();
+        Arc::new(move |error: &Error| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(error.kind());
+            format!("<!-- {} -->", seen.len())
+        })
+    };
+    // It is asked about the error of the blank `assign` too, whose text is dropped.
+    let options = RenderOptions { exception_renderer: Some(renderer(&seen)), ..Default::default() };
+    assert_eq!(render(&env, source, &Value::Nil, options), "a<!-- 1 -->bcd<!-- 3 -->e");
+    let kinds = [ErrorKind::ZeroDivision, ErrorKind::ZeroDivision, ErrorKind::FileSystem];
+    assert_eq!(*seen.lock().unwrap(), kinds);
+
+    // An undefined variable is an error it sees and the page does not.
+    seen.lock().unwrap().clear();
+    let options = RenderOptions {
+        exception_renderer: Some(renderer(&seen)),
+        strict_variables: true,
+        strict_filters: true,
+        ..Default::default()
+    };
+    assert_eq!(render(&env, source, &Value::Nil, options), "a<!-- 1 -->bcd<!-- 4 -->e");
+    assert_eq!(seen.lock().unwrap().get(2), Some(&ErrorKind::UndefinedVariable));
+
+    // A limit's message, which replaces the whole output, is its text as well.
+    seen.lock().unwrap().clear();
+    let options = RenderOptions {
+        exception_renderer: Some(renderer(&seen)),
+        limits: Limits { render_score: Some(10), ..Limits::default() },
+        ..Default::default()
+    };
+    let source = "x{% for i in (1..100) %}{{ i }}{% endfor %}";
+    assert_eq!(render(&env, source, &Value::Nil, options), "<!-- 1 -->");
+    assert_eq!(*seen.lock().unwrap(), [ErrorKind::Memory]);
+
+    // Raise mode hands the error itself to the caller and does not ask.
+    seen.lock().unwrap().clear();
+    let options = RenderOptions {
+        exception_renderer: Some(renderer(&seen)),
+        mode: RenderMode::Raise,
+        ..Default::default()
+    };
+    let template = env.parse("{{ 1 | divided_by: 0 }}", &ParseOptions::default()).unwrap();
+    assert_eq!(template.render(&Value::Nil, options).unwrap_err().kind(), ErrorKind::ZeroDivision);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// What Ruby Liquid's renderer is called with when a limit ends a partial: the reference
+/// rescues the limit's error where the partial's render ends, hands it to the renderer and
+/// drops the text, and the caller goes on.
+#[test]
+fn an_error_renderer_is_asked_about_the_limit_that_ends_a_partial() {
+    let partials: HashMap<String, String> = [
+        ("loop", "L{% for i in (1..100) %}{{ i }}{% endfor %}"),
+        ("outer", "O{% render 'loop' %}P"),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name.to_string(), source.to_string()))
+    .collect();
+    let env = Environment::builder().partials(partials).build();
+    let globals = Value::hash([("l", Value::array([Value::str("<"), Value::str(">")]))]);
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("index".to_string()),
+        ..ParseOptions::default()
+    };
+    // The output, and every error the renderer was called with, in order.
+    let run = |source: &str| {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let renderer: limpid::ErrorRenderer = {
+            let seen = seen.clone();
+            Arc::new(move |error: &Error| {
+                let mut seen = seen.lock().unwrap();
+                seen.push(error.to_string());
+                format!("<!-- {} -->", seen.len())
+            })
+        };
+        let render_options = RenderOptions {
+            exception_renderer: Some(renderer),
+            limits: Limits { render_score: Some(10), ..Limits::default() },
+            ..Default::default()
+        };
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template.render(&globals, render_options).unwrap();
+        let recorded: Vec<String> = rendered.errors.iter().map(Error::to_string).collect();
+        let seen = seen.lock().unwrap().join(" ; ");
+        // The renderer sees the errors the render recorded, each once.
+        assert_eq!(seen, recorded.join(" ; "), "{source}");
+        (String::from_utf8(rendered.output).unwrap(), seen)
+    };
+    let limit = "Liquid error: Memory limits exceeded";
+    let division = "Liquid error (index line 1): divided by 0";
+    let answer = |output: &str, seen: &[&str]| (output.to_string(), seen.join(" ; "));
+    assert_eq!(
+        run("{% render 'loop' %}|{{ 1 | divided_by: 0 }}"),
+        answer("L1234|<!-- 2 -->", &[limit, division])
+    );
+    assert_eq!(
+        run("{% include 'loop' %}|{{ 1 | divided_by: 0 }}"),
+        answer("L1234|<!-- 2 -->", &[limit, division])
+    );
+    assert_eq!(
+        run("{% render 'loop' %}|{% render 'loop' %}|{{ 1 | divided_by: 0 }}"),
+        answer("L1234|L1234|<!-- 3 -->", &[limit, limit, division])
+    );
+    // The limit ends the partial it was reached in, and the one that rendered it goes on.
+    assert_eq!(
+        run("{% render 'outer' %}|{{ 1 | divided_by: 0 }}"),
+        answer("OL1234P|<!-- 2 -->", &[limit, division])
+    );
+    assert_eq!(run("{% render 'loop' for l %}|z"), answer("L1234L1234|z", &[limit, limit]));
+    // At the root its text is the whole output.
+    assert_eq!(run("x{% for i in (1..100) %}{{ i }}{% endfor %}"), answer("<!-- 1 -->", &[limit]));
+}
+
+#[test]
+fn an_environment_is_listed_and_made_from_another() {
+    let env = Environment::builder().build();
+    let mut tags: Vec<&str> = env.tag_names().collect();
+    tags.sort_unstable();
+    assert_eq!(
+        tags,
+        [
+            "#",
+            "assign",
+            "break",
+            "capture",
+            "case",
+            "comment",
+            "continue",
+            "cycle",
+            "decrement",
+            "doc",
+            "echo",
+            "for",
+            "if",
+            "ifchanged",
+            "include",
+            "increment",
+            "raw",
+            "render",
+            "tablerow",
+            "unless",
+        ]
+    );
+    assert!(env.filter_names().any(|name| name == "upcase"));
+
+    // A storefront without `include` and without `upcase`: the standard set less two.
+    let trimmed = Environment::builder().without_tag("include").without_filter("upcase").build();
+    assert_eq!(trimmed.tag_names().count(), tags.len() - 1);
+    let error = trimmed.parse("{% include 'x' %}", &ParseOptions::default()).unwrap_err();
+    assert_eq!(error.to_string(), "Liquid syntax error: Unknown tag 'include'");
+    assert_eq!(render(&trimmed, "{{ 'a' | upcase }}", &Value::Nil, RenderOptions::default()), "a");
+
+    // One environment made from another: what it holds, with a tag added and one replaced.
+    let shop = env.to_builder().tag("section", parse_here).without_tag("render").build();
+    assert!(shop.tag("section").is_some() && shop.tag("render").is_none());
+    assert!(env.tag("section").is_none() && env.tag("render").is_some());
+    assert_eq!(shop.filter_names().count(), env.filter_names().count());
+
+    // A tag and a filter looked up in one environment, registered in another under a new name.
+    let (assign, upcase) = (env.tag("assign").unwrap(), env.filter("upcase").unwrap());
+    let renamed = limpid::EnvironmentBuilder::empty()
+        .tag("let", move |parser: &mut TagParser| assign.parse(parser))
+        .filter("loud", upcase)
+        .build();
+    let source = "{% let x = 'a' | loud %}{{ x }}";
+    assert_eq!(render(&renamed, source, &Value::Nil, RenderOptions::default()), "A");
+
+    // `liquid` belongs to the parser, as in Ruby Liquid: a tag registered under the name is
+    // kept and never called, and the tag works where nothing is registered.
+    let odd = limpid::EnvironmentBuilder::empty().tag("liquid", parse_here).build();
+    assert_eq!(odd.tag_names().collect::<Vec<_>>(), ["liquid"]);
+    assert_eq!(render(&odd, "{% liquid %}[{{ 1 }}]", &Value::Nil, RenderOptions::default()), "[1]");
 }
 
 #[test]

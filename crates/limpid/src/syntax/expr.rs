@@ -7,7 +7,8 @@ use std::sync::Arc;
 use super::legacy;
 use super::tokens::{TokenKind, Tokens};
 use crate::error::{
-    Error, invalid_integer, nesting_too_deep, undefined_drop_method, undefined_variable,
+    Error, invalid_integer, memory_limits, nesting_too_deep, undefined_drop_method,
+    undefined_variable,
 };
 use crate::render::Context;
 use crate::value::{
@@ -150,7 +151,7 @@ fn parse_at(markup: &str, depth: usize) -> Result<Expr, Error> {
     if let Some((start, end)) = range_parts(markup) {
         return parse_range(start, end, depth);
     }
-    if let Some(number) = parse_number(markup) {
+    if let Some(number) = parse_number(markup)? {
         return Ok(literal(number));
     }
     parse_lookup(markup, depth)
@@ -200,29 +201,30 @@ fn parse_range(start_markup: &str, end_markup: &str, depth: usize) -> Result<Exp
 }
 
 /// A number the way the reference reads one: an integer, a float, or digits and dots that
-/// Ruby's `to_f` makes a float of.
-fn parse_number(markup: &str) -> Option<Value> {
+/// Ruby's `to_f` makes a float of. An integer with more digits than the engine holds is the
+/// error it is everywhere else, `Memory limits exceeded`, and not a float.
+fn parse_number(markup: &str) -> Result<Option<Value>, Error> {
     let bytes = markup.as_bytes();
     let digits = markup.strip_prefix('-').unwrap_or(markup);
     let all_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     if all_digits(digits) {
-        return Some(
-            Int::parse(markup).map_or_else(|| Value::Float(string_to_f64(bytes)), Value::Int),
-        );
+        return Int::parse(markup).map(|n| Some(Value::Int(n))).ok_or_else(memory_limits);
     }
     if let Some((whole, fraction)) = digits.split_once('.')
         && all_digits(whole)
         && all_digits(fraction)
     {
-        return Some(Value::Float(string_to_f64(bytes)));
+        return Ok(Some(Value::Float(string_to_f64(bytes))));
     }
-    let (first, rest) = bytes.split_first()?;
+    let Some((first, rest)) = bytes.split_first() else {
+        return Ok(None);
+    };
     let starts_as_number = match first {
         b'-' => rest.first().is_some_and(u8::is_ascii_digit),
         other => other.is_ascii_digit(),
     };
     let only_digits_and_dots = rest.iter().all(|b| b.is_ascii_digit() || *b == b'.');
-    (starts_as_number && only_digits_and_dots).then(|| Value::Float(string_to_f64(bytes)))
+    Ok((starts_as_number && only_digits_and_dots).then(|| Value::Float(string_to_f64(bytes))))
 }
 
 /// Where the balanced bracket group that opens at each `[` ends, found in one pass, so that
@@ -380,7 +382,7 @@ impl Variable {
         Ok(variable)
     }
 
-    /// The value of the expression after every filter.
+    /// The value of the expression after every filter, the render's `global_filter` last.
     pub fn evaluate(&self, cx: &mut Context) -> Result<Value, Error> {
         let mut value = self.name.evaluate(cx)?;
         for call in &self.filters {
@@ -397,7 +399,7 @@ impl Variable {
             }
             value = cx.invoke(&call.name, value, &args)?;
         }
-        Ok(value)
+        cx.apply_global_filter(value)
     }
 }
 

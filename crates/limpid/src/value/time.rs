@@ -25,7 +25,7 @@ use std::hash::{Hash as _, Hasher};
 use std::sync::Arc;
 
 use self::strftime::Moment;
-use super::{Encoding, Int, MathError, Object, Str, Value, compare_int_float};
+use super::{Encoding, Int, MathError, Object, Str, Value};
 use crate::error::Error;
 use crate::render::{Context, Timestamp};
 
@@ -107,10 +107,15 @@ impl Time {
         self
     }
 
-    /// A time as the render's own clock gives it: Ruby's `Time.at(seconds)`. Ruby names the
-    /// local zone, and the engine knows the name of one zone only, UTC.
-    pub(crate) fn local(seconds: Int, nanos: u32, utc_offset: i32) -> Option<Time> {
-        Time::build(seconds, nanos, "", utc_offset, local_zone(utc_offset))
+    /// A time as the render's own zone shows it: Ruby's `Time.at(seconds)`.
+    pub(crate) fn local(seconds: Int, nanos: u32, zone: &LocalZone) -> Option<Time> {
+        Time::local_with(seconds, nanos, "", zone)
+    }
+
+    /// [`Time::local`] with the digits of the fraction past the nanoseconds.
+    fn local_with(seconds: Int, nanos: u32, finer: &str, zone: &LocalZone) -> Option<Time> {
+        let (offset, zone) = zone.at(&seconds);
+        Time::build(seconds, nanos, finer, offset, zone)
     }
 
     /// `None` when the moment is too far from the epoch for integers the engine computes with.
@@ -156,7 +161,7 @@ impl Time {
         now: Option<Timestamp>,
         utc_offset: i32,
     ) -> Result<Option<Time>, Error> {
-        parse::parse(text, now, utc_offset)
+        parse::parse(text, now, &LocalZone::Fixed(utc_offset))
     }
 
     /// Ruby's `strftime`. The result has the format's encoding.
@@ -270,10 +275,75 @@ impl Time {
     }
 }
 
-/// The zone of a time the render's clock gives: Ruby would name it, and the engine can name
-/// only UTC.
-fn local_zone(utc_offset: i32) -> Zone {
-    if utc_offset == 0 { Zone::Named(Arc::from("UTC")) } else { Zone::Offset }
+/// The offset of a time zone at one instant, and the name the zone has then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ZoneOffset {
+    /// Seconds east of UTC.
+    pub utc_offset: i32,
+    /// The zone's abbreviation at that instant, such as `EDT`, which `%Z` prints. `None`
+    /// prints nothing.
+    pub name: Option<String>,
+}
+
+/// A time zone whose offset changes with the date, as one with daylight saving does: given
+/// an instant in seconds since the Unix epoch, the zone's offset and name then. The engine
+/// has no zone database, so these are the host's rules.
+pub type ZoneRules = Arc<dyn Fn(i64) -> ZoneOffset + Send + Sync>;
+
+/// The zone of a render's own times: the clock, an epoch number and a text that names no
+/// zone.
+#[derive(Clone)]
+pub(crate) enum LocalZone {
+    /// One offset whatever the date. Ruby would name the zone, and the engine can name only
+    /// UTC.
+    Fixed(i32),
+    /// The host's rules.
+    Rules(ZoneRules),
+}
+
+impl LocalZone {
+    /// The offset and the name of the zone at an instant.
+    fn at(&self, seconds: &Int) -> (i32, Zone) {
+        match self {
+            LocalZone::Fixed(0) => (0, Zone::Named(Arc::from("UTC"))),
+            LocalZone::Fixed(offset) => (*offset, Zone::Offset),
+            LocalZone::Rules(rules) => {
+                // The rules answer for an instant an `i64` holds, and for the nearest one
+                // beyond that.
+                let edge = if seconds.is_negative() { i64::MIN } else { i64::MAX };
+                let found = rules(seconds.as_i64().unwrap_or(edge));
+                let offset = found.utc_offset.clamp(MAX_OFFSET.saturating_neg(), MAX_OFFSET);
+                (offset, found.name.map_or(Zone::Offset, |name| Zone::Named(Arc::from(name))))
+            }
+        }
+    }
+
+    /// The instant at which the zone's own clocks show `local`, which counts seconds as if
+    /// they showed UTC: Ruby's `Time.local`. Where the clocks are set back and show an hour
+    /// twice, the instant is the later one, and an hour they skip is read with the offset
+    /// from before it, which is what Ruby answers.
+    fn instant_of(&self, local: &Int) -> Option<Int> {
+        let with = |offset: i32| local.sub(&Int::from(i64::from(offset))).ok();
+        if let LocalZone::Fixed(offset) = self {
+            return with(*offset);
+        }
+        // A day either side of the reading is past any change of the clocks that could
+        // touch it. Each offset found there is a candidate, and it holds when the zone has
+        // that offset at the instant it leads to.
+        let day = Int::from(SECONDS_PER_DAY);
+        let before = self.at(&local.sub(&day).ok()?).0;
+        let after = self.at(&local.add(&day).ok()?).0;
+        if before == after {
+            return with(before);
+        }
+        let (earlier, later) = (with(before.max(after))?, with(before.min(after))?);
+        let holds = |instant: &Int, offset: i32| self.at(instant).0 == offset;
+        if holds(&later, before.min(after)) || !holds(&earlier, before.max(after)) {
+            Some(later)
+        } else {
+            Some(earlier)
+        }
+    }
 }
 
 /// What the `date` filter formats: Ruby's `Time` or `Date`, the two values with a `strftime`.
@@ -319,10 +389,10 @@ pub fn to_date(value: &Value, cx: &mut Context) -> Result<Option<Temporal>, Erro
         Some(View::Date(date)) => return Ok(Some(Temporal::Date(date.clone()))),
         None => {}
     }
-    let utc_offset = cx.utc_offset();
+    let zone = cx.zone();
     // Ruby's `Time.at`. Ruby has a time for every integer, and the engine for every integer
     // it can hold.
-    let at = |seconds: Option<Int>| match seconds.and_then(|s| Time::local(s, 0, utc_offset)) {
+    let at = |seconds: Option<Int>| match seconds.and_then(|s| Time::local(s, 0, &zone)) {
         Some(time) => Ok(Some(Temporal::Time(time))),
         None => Err(Error::from(MathError::TooLarge)),
     };
@@ -342,12 +412,12 @@ pub fn to_date(value: &Value, cx: &mut Context) -> Result<Option<Temporal>, Erro
     let time = match text.as_bytes() {
         b"now" | b"today" => {
             let now = cx.now();
-            now.and_then(|now| Time::local(Int::from(now.seconds), now.nanos, utc_offset))
+            now.and_then(|now| Time::local(Int::from(now.seconds), now.nanos, &zone))
         }
         digits if digits.iter().all(u8::is_ascii_digit) => {
             return at(std::str::from_utf8(digits).ok().and_then(Int::parse));
         }
-        _ => Time::parse(&text, cx.now(), utc_offset)?,
+        _ => parse::parse(&text, cx.now(), &zone)?,
     };
     Ok(time.map(Temporal::Time))
 }
@@ -417,7 +487,9 @@ pub(crate) fn temporal_key_hash(value: &Value, hasher: &mut impl Hasher) -> bool
 /// Ruby's `Time#to_a`, which is what an array filter iterates when it is given a time
 /// (`Array(time)`): seconds, minutes, hour, day, month, year, day of the week, day of the
 /// year, whether daylight saving is on, and the zone's name. A date has no `to_a` and is one
-/// item. The engine has no zone rules, so daylight saving is never on.
+/// item. Daylight saving is never on here: a time holds its offset and the name of its zone,
+/// and a host's rules ([`ZoneRules`]) give no more than those for an instant, so the engine
+/// cannot tell a summer time. Ruby answers true for a local time in one.
 pub(crate) fn time_to_a(value: &Value) -> Option<Vec<Value>> {
     let time = value.downcast::<Time>()?;
     let fields = &time.fields;
@@ -459,15 +531,59 @@ impl Object for Time {
         Ok(self.print(true))
     }
 
-    /// Two times are equal when they are the same instant, whatever their zones.
-    fn equals(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
-        Ok(Some(rhs.downcast::<Time>().is_some_and(|other| self.instant() == other.instant())))
+    /// Ruby's `Time#==` is `<=>` giving zero: two times are equal when they are the same
+    /// instant, whatever their zones, and a time equals the date or the number that `<=>`
+    /// finds it level with.
+    fn equals(&self, rhs: &Value, cx: &mut Context) -> Result<Option<bool>, Error> {
+        Ok(Some(self.compare(rhs, cx)? == Some(Ordering::Equal)))
     }
 
-    /// A time has an order among times only.
+    /// `Time#<=>` as ActiveSupport has it: among times by the instant, and against anything
+    /// else as the `DateTime` of the same instant, which has an order with a date, whose day
+    /// starts at midnight UTC, and with a number, read as an astronomical Julian day.
     fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
-        Ok(rhs.downcast::<Time>().map(|other| self.instant().cmp(&other.instant())))
+        if let Some(other) = rhs.downcast::<Time>() {
+            return Ok(Some(self.instant().cmp(&other.instant())));
+        }
+        if let Some(date) = rhs.downcast::<Date>() {
+            return Ok(Some(self.instant().cmp(&(&date.seconds(), 0, ""))));
+        }
+        compare_julian(julian_ticks(&self.seconds, self.nanos), rhs)
     }
+}
+
+/// How many of the units of [`julian_ticks`] a day has: twice its nanoseconds.
+const TICKS_PER_DAY: i64 = 2 * SECONDS_PER_DAY * 1_000_000_000;
+
+/// The astronomical Julian day of an instant, in half nanoseconds, of which it is a whole
+/// number. Those days count from noon, so the epoch is at 2440587.5.
+fn julian_ticks(seconds: &Int, nanos: u32) -> Option<Int> {
+    let nanos = seconds.mul(&Int::from(1_000_000_000)).ok()?.add(&Int::from(i64::from(nanos)));
+    let half_days_to_epoch = JULIAN_DAY_OF_EPOCH.saturating_mul(2).saturating_sub(1);
+    let epoch = Int::from(half_days_to_epoch).mul(&Int::from(TICKS_PER_DAY / 2)).ok()?;
+    nanos.ok()?.mul(&Int::from(2)).ok()?.add(&epoch).ok()
+}
+
+/// Ruby's `Date#<=>` against a number, which it reads as an astronomical Julian day:
+/// 2024-02-29 starts at 2460369.5. An integer is compared exactly. Against a float Ruby
+/// compares the nearest float to the day, so a time is level with every float within some
+/// forty microseconds of it, and it raises on a NaN, naming the class its own number has.
+fn compare_julian(ticks: Option<Int>, rhs: &Value) -> Result<Option<Ordering>, Error> {
+    let per_day = Int::from(TICKS_PER_DAY);
+    let Some(ticks) = ticks else { return Ok(None) };
+    Ok(match rhs {
+        Value::Int(n) => n.mul(&per_day).ok().map(|n| ticks.cmp(&n)),
+        Value::Float(f) => {
+            let Ok((days, rest)) = ticks.div_mod_floor(&per_day) else { return Ok(None) };
+            if f.is_nan() {
+                let class = if rest.is_zero() { "Integer" } else { "Rational" };
+                let message = format!("comparison of {class} with NaN failed");
+                return Err(Error::internal_with_class("ArgumentError", message));
+            }
+            (days.to_f64() + rest.to_f64() / TICKS_PER_DAY as f64).partial_cmp(f)
+        }
+        _ => None,
+    })
 }
 
 impl From<Time> for Value {
@@ -584,13 +700,9 @@ impl Object for Date {
         Ok(Str::from_bytes(self.print(), Encoding::UsAscii))
     }
 
-    /// Ruby's `Date#inspect`, with the Julian day number and the calendar of a date read from
-    /// YAML: `#<Date: 2001-02-03 ((2451944j,0s,0n),+0s,-Infj)>`.
+    /// `Date#inspect` as ActiveSupport has it: `Sat, 03 Feb 2001`.
     fn inspect(&self, _cx: &mut Context) -> Result<Str, Error> {
-        let julian = self.days.add(&Int::from(JULIAN_DAY_OF_EPOCH)).unwrap_or(Int::ZERO);
-        let mut text = b"#<Date: ".to_vec();
-        text.extend(self.print());
-        text.extend_from_slice(format!(" (({julian}j,0s,0n),+0s,-Infj)>").as_bytes());
+        let text = strftime::strftime(&self.moment(&self.seconds()), b"%a, %d %b %Y")?;
         Ok(Str::from_bytes(text, Encoding::UsAscii))
     }
 
@@ -599,21 +711,17 @@ impl Object for Date {
         Ok(Some(self.compare(rhs, cx)? == Some(Ordering::Equal)))
     }
 
-    /// Ruby's `Date#<=>`: a date has an order among dates, and against a number, which it
-    /// reads as an astronomical Julian day. Those count from noon, so the start of a day is
-    /// its Julian day number less one half: 2024-02-29 is 2460369.5.
+    /// Ruby's `Date#<=>`: a date has an order among dates, against a number, which it reads
+    /// as an astronomical Julian day, and, as ActiveSupport has it, against a time, as the
+    /// midnight UTC its day starts at.
     fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
-        let two = Int::from(2);
-        // Twice the astronomical Julian day, which is a whole number.
-        let doubled = || {
-            let julian = self.days.add(&Int::from(JULIAN_DAY_OF_EPOCH)).ok()?;
-            julian.mul(&two).ok()?.sub(&Int::ONE).ok()
-        };
-        Ok(match rhs {
-            Value::Int(n) => doubled().zip(n.mul(&two).ok()).map(|(day, n)| day.cmp(&n)),
-            Value::Float(f) => doubled().and_then(|day| compare_int_float(&day, f * 2.0)),
-            _ => rhs.downcast::<Date>().map(|other| self.days.cmp(&other.days)),
-        })
+        if let Some(other) = rhs.downcast::<Date>() {
+            return Ok(Some(self.days.cmp(&other.days)));
+        }
+        if let Some(time) = rhs.downcast::<Time>() {
+            return Ok(Some((&self.seconds(), 0, "").cmp(&time.instant())));
+        }
+        compare_julian(julian_ticks(&self.seconds(), 0), rhs)
     }
 }
 
@@ -761,10 +869,10 @@ mod tests {
     #[test]
     fn years_of_any_size_have_a_calendar() {
         let huge = Int::parse("100000000000000000000").unwrap();
-        let time = Time::local(huge, 0, 0).unwrap();
+        let time = Time::local(huge, 0, &LocalZone::Fixed(0)).unwrap();
         assert_eq!(time.fields.year.to_string(), "3168873852651");
         assert_eq!((time.fields.mon, time.fields.mday, time.fields.wday), (2, 22, 6));
-        let before = Time::local(huge_negative(), 0, 0).unwrap();
+        let before = Time::local(huge_negative(), 0, &LocalZone::Fixed(0)).unwrap();
         assert_eq!(before.fields.year.to_string(), "-316887385068114309645621034627737");
         assert_eq!((before.fields.mon, before.fields.mday, before.fields.wday), (1, 19, 1));
     }

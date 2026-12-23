@@ -34,7 +34,9 @@ pub use partials::{Partial, Partials};
 pub use render::{Body, Context, ForLoop, Interrupt, Limits, Output, Registers, Timestamp};
 pub use syntax::{Condition, Construct, Ended, Expr, Grammar, ParseMode, TagParser, Variable};
 pub use tags::{Node, Tag};
-pub use value::{Date, Encoding, Hash, Int, Object, Range, Str, Time, Value};
+pub use value::{
+    Date, Encoding, Hash, Int, Object, Range, Str, Time, Value, ZoneOffset, ZoneRules,
+};
 
 use syntax::Slots;
 
@@ -51,7 +53,7 @@ pub struct Environment {
     partials: Option<Arc<dyn Partials>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Registry {
     tags: HashMap<String, Arc<dyn Tag>>,
     filters: HashMap<String, Arc<dyn Filter>>,
@@ -63,33 +65,71 @@ impl Environment {
         filters::standard(tags::standard(EnvironmentBuilder::empty()))
     }
 
-    /// Parses a template. Its partials are parsed with the same options during a render.
+    /// Parses a template. Its partials are parsed with the same options during a render. A
+    /// parse error carries the name `options` gives the template.
     pub fn parse(&self, source: &str, options: &ParseOptions) -> Result<Template, Error> {
-        let (root, slots) = syntax::parse_document(self, source, options)?;
+        self.parse_after(source, options, &mut false)
+    }
+
+    /// Parses a template after another of the same render. `trim` is the parser's trim flag:
+    /// what the parse before this one left, and on return what this one leaves, also when it
+    /// fails.
+    pub(crate) fn parse_after(
+        &self,
+        source: &str,
+        options: &ParseOptions,
+        trim: &mut bool,
+    ) -> Result<Template, Error> {
+        let name: Option<Arc<str>> = options.name.as_deref().map(Arc::from);
+        let (root, slots) = syntax::parse_document(self, source, options, trim)
+            .map_err(|error| error.in_template(name.as_ref()))?;
         Ok(Template {
             inner: Arc::new(Parsed {
                 env: self.clone(),
                 root,
                 options: options.clone(),
-                name: options.name.as_deref().map(Arc::from),
+                name,
                 slots,
+                trims_next: *trim,
             }),
         })
     }
 
-    /// The tag registered as `name`.
+    /// The tag registered as `name`. To register it again, in another environment or under
+    /// another name, hand the builder a function that calls it:
+    /// `builder.tag("alias", move |parser: &mut TagParser| tag.parse(parser))`.
     pub fn tag(&self, name: &str) -> Option<Arc<dyn Tag>> {
         self.registry.tags.get(name).cloned()
     }
 
-    /// The filter registered as `name`.
+    /// The filter registered as `name`. It is a [`Filter`] itself, so `builder.filter("alias",
+    /// filter)` registers it again.
     pub fn filter(&self, name: &str) -> Option<Arc<dyn Filter>> {
         self.registry.filters.get(name).cloned()
+    }
+
+    /// The names tags are registered under, in no order. `liquid` is not among the standard
+    /// ones, since it belongs to the parser. A tag a host registers under that name is listed
+    /// here, and is never called ([`EnvironmentBuilder::tag`]).
+    pub fn tag_names(&self) -> impl Iterator<Item = &str> {
+        self.registry.tags.keys().map(String::as_str)
+    }
+
+    /// The names filters are registered under, in no order.
+    pub fn filter_names(&self) -> impl Iterator<Item = &str> {
+        self.registry.filters.keys().map(String::as_str)
     }
 
     /// The source of partials a render uses unless its options name another.
     pub fn partials(&self) -> Option<Arc<dyn Partials>> {
         self.partials.clone()
+    }
+
+    /// A builder that starts with everything this environment holds: its tags, its filters
+    /// and its source of partials. It is how one environment is made from another, with a tag
+    /// added, replaced or taken out.
+    pub fn to_builder(&self) -> EnvironmentBuilder {
+        EnvironmentBuilder { registry: (*self.registry).clone(), partials: self.partials.clone() }
     }
 
     /// The same tags and filters without the source of partials. A render hands this out, so
@@ -126,8 +166,28 @@ impl EnvironmentBuilder {
 
     /// Registers a tag, replacing an earlier one of that name. A function
     /// `fn(&mut TagParser) -> Result<Box<dyn Node>, Error>` is a tag.
+    ///
+    /// The parser keeps one name for itself, as Ruby Liquid's does: the lines of `liquid` are
+    /// statements of the body the tag stands in, so a tag registered as `liquid` is never
+    /// called. Every other name, `raw`, `comment` and `#` included, is a registered tag that
+    /// can be replaced or taken out. `{{ }}` is no tag, and it and `{% liquid %}` work in an
+    /// environment with nothing registered.
     pub fn tag(mut self, name: &str, tag: impl Tag + 'static) -> EnvironmentBuilder {
         self.registry.tags.insert(name.to_string(), Arc::new(tag));
+        self
+    }
+
+    /// Takes out the tag registered as `name`, a standard one included: a template that uses
+    /// it then fails to parse with `Unknown tag`, as for any name nobody registered.
+    pub fn without_tag(mut self, name: &str) -> EnvironmentBuilder {
+        self.registry.tags.remove(name);
+        self
+    }
+
+    /// Takes out the filter registered as `name`: a template that uses it gets its input
+    /// back, or an error under strict filters, as for any name nobody registered.
+    pub fn without_filter(mut self, name: &str) -> EnvironmentBuilder {
+        self.registry.filters.remove(name);
         self
     }
 
@@ -153,6 +213,7 @@ impl EnvironmentBuilder {
         self
     }
 
+    /// The environment, which is immutable from here on.
     pub fn build(self) -> Environment {
         Environment { registry: Arc::new(self.registry), partials: self.partials }
     }
@@ -169,14 +230,24 @@ pub struct ParseOptions {
     pub name: Option<String>,
 }
 
+/// Ruby Liquid's `global_filter`: a function a value passes through after its own filters.
+pub type GlobalFilter = Arc<dyn Fn(Value, &mut Context) -> Result<Value, Error> + Send + Sync>;
+
+/// Ruby Liquid's `exception_renderer`: the text an error becomes where it happened.
+pub type ErrorRenderer = Arc<dyn Fn(&Error) -> String + Send + Sync>;
+
 /// How a template is rendered.
 #[derive(Default)]
 pub struct RenderOptions {
     /// Whether the first error ends the render or each is written where it happened.
     pub mode: RenderMode,
-    /// A variable nobody set is an error instead of nil.
+    /// A variable nobody set is an error instead of nil. Not inside a partial that `render`
+    /// renders: Ruby Liquid builds that partial's context anew and does not carry this
+    /// option, `strict_filters` or `global_filter` into it, so there a missing variable is nil
+    /// again. A partial that `include` renders shares its caller's context and keeps all three.
     pub strict_variables: bool,
-    /// A filter nobody registered is an error instead of passing its input on.
+    /// A filter nobody registered is an error instead of passing its input on. Not inside a
+    /// partial that `render` renders, as for `strict_variables`.
     pub strict_filters: bool,
     pub limits: Limits,
     /// Host values for filters, tags and objects, which templates cannot read.
@@ -185,8 +256,29 @@ pub struct RenderOptions {
     pub partials: Option<Arc<dyn Partials>>,
     /// What `now` and `today` mean. The engine never reads the clock.
     pub now: Option<Timestamp>,
-    /// The time zone, in seconds east of UTC.
+    /// The time zone, in seconds east of UTC, for a zone that has one offset all year.
     pub utc_offset: i32,
+    /// The time zone as rules, for one whose offset changes with the date, as with daylight
+    /// saving: a function from an instant to the zone's offset and name then, which the host
+    /// answers from its own zone database. It replaces `utc_offset`. The clock, an epoch
+    /// number and a text that names no zone are then shown and read as the zone has them on
+    /// their own date, and `%Z` prints the name. A text can name the zone by the names the
+    /// rules give in its year, as `10:00 CEST` does under Berlin's.
+    pub zone: Option<ZoneRules>,
+    /// Ruby Liquid's `global_filter`, which is how a host escapes HTML: the value of every
+    /// `{{ }}`, `echo` and `assign` passes through it after its own filters, before it is
+    /// written or stored. So a value that is assigned and then written passes twice, as in
+    /// Ruby. An error it returns is the error of the tag it ran for. As in Ruby too, it does
+    /// not reach into a partial that `render` renders, whose output is written as it is: a
+    /// host that escapes with it escapes there by other means, such as an `escape` in the
+    /// partial. A partial that `include` renders passes through it.
+    pub global_filter: Option<GlobalFilter>,
+    /// Ruby Liquid's `exception_renderer`, for inline mode: called with each error the render
+    /// records, it gives the text that is written where the error happened, in place of
+    /// `Liquid error (line 1): ...`. It is called for the errors that write nothing too, those
+    /// of a blank tag, of an undefined variable and of a limit that ends a partial, and its
+    /// text is then dropped. Raise mode does not call it.
+    pub exception_renderer: Option<ErrorRenderer>,
 }
 
 /// What a render produced.
@@ -212,6 +304,9 @@ struct Parsed {
     options: ParseOptions,
     name: Option<Arc<str>>,
     slots: Slots,
+    /// The parser's trim flag after the last token: whether the template ended in `-%}` or
+    /// `-}}`. The first partial a render parses starts from it.
+    trims_next: bool,
 }
 
 impl Template {
@@ -251,7 +346,8 @@ impl Template {
                 self.inner.options.clone(),
                 globals.clone(),
                 options,
-            );
+            )
+            .after_parse(self.inner.trims_next);
             self.render_root(&mut cx)
         };
         // The walk recurses once per nested body, so it runs on a stack sized for the cap.
@@ -278,7 +374,7 @@ impl Template {
             Err(error) if error.kind() == ErrorKind::Memory => {
                 let error = cx.abort(error)?;
                 out = Output::new();
-                out.push_str(&error.to_string());
+                out.push_str(&cx.error_text(&error));
             }
             Err(error) => return Err(error),
         }
@@ -288,13 +384,20 @@ impl Template {
 
     /// Renders the template inside a render, as `include` and `render` do with a partial: it
     /// sets the template name errors print and starts the per-template scores afresh. A limit
-    /// breach stops the template without a message, and the caller goes on.
+    /// breach stops the template without a message, and the caller goes on. The render's
+    /// `exception_renderer` is asked about that error as about any other, and its text is
+    /// dropped.
     pub fn render_into(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
         cx.reset_scores()?;
         let name = self.inner.name.clone().or_else(|| cx.template_name().map(Arc::from));
         let previous = cx.swap_template_name(name);
         let result = match self.inner.root.render(cx, out) {
-            Err(error) if error.kind() == ErrorKind::Memory => cx.abort(error).map(drop),
+            // The reference rescues the limit's error where a template's render ends, the
+            // root's and a partial's alike, and hands it to its renderer there. The root
+            // writes the text, and the tag that rendered a partial has no use for it.
+            Err(error) if error.kind() == ErrorKind::Memory => cx.abort(error).map(|error| {
+                cx.error_text(&error);
+            }),
             other => other,
         };
         cx.swap_template_name(previous);

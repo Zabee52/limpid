@@ -12,34 +12,17 @@ pub(super) fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
         .filter_fn("strip_html", Arity::exactly(0), strip_html)
 }
 
-/// The entity that stands for a character HTML reads as markup.
-fn entity(byte: u8) -> Option<&'static [u8]> {
-    match byte {
-        b'&' => Some(b"&amp;"),
-        b'<' => Some(b"&lt;"),
-        b'>' => Some(b"&gt;"),
-        b'"' => Some(b"&quot;"),
-        b'\'' => Some(b"&#39;"),
-        _ => None,
-    }
-}
-
-fn push_escaped(escaped: &mut Vec<u8>, byte: u8) {
-    match entity(byte) {
-        Some(entity) => escaped.extend_from_slice(entity),
-        None => escaped.push(byte),
-    }
-}
-
-/// Ruby's `CGI.escapeHTML`, which works on bytes and so takes a string that is not valid text.
+/// Ruby's `CGI.escapeHTML`. A string with nothing to escape comes back as it is, html safe
+/// when it was.
 fn escape(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
     if input.is_nil() {
         return Ok(Value::Nil);
     }
     let text = value::to_s(&input, cx)?;
-    let mut escaped = Vec::with_capacity(text.byte_len());
-    text.as_bytes().iter().for_each(|&byte| push_escaped(&mut escaped, byte));
-    Ok(Value::Str(text.derive(escaped)))
+    if !text.as_bytes().iter().any(|&byte| value::html_entity(byte).is_some()) {
+        return Ok(Value::Str(text));
+    }
+    Ok(Value::Str(text.derive(value::escape_html(text.as_bytes()))))
 }
 
 /// Whether what follows an `&` makes it an entity already: letters or `#` and digits, then
@@ -62,7 +45,10 @@ fn escape_once(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value,
         if byte == b'&' && completes_entity(after) {
             escaped.push(byte);
         } else {
-            push_escaped(&mut escaped, byte);
+            match value::html_entity(byte) {
+                Some(entity) => escaped.extend_from_slice(entity),
+                None => escaped.push(byte),
+            }
         }
         rest = after;
     }

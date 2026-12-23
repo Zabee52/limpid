@@ -5,6 +5,32 @@ limpid is a Liquid template engine in Rust. It must render the same bytes as Sho
 "Correct" is decided by [liquid-spec](https://github.com/Shopify/liquid-spec), run with the settings
 its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+That adapter (`examples/liquid_ruby.rb` in the gem) loads ActiveSupport, so the reference is
+Ruby Liquid with ActiveSupport loaded, which is how Shopify runs it. `scripts/versus` asks that
+same reference: it loads ActiveSupport and liquid-spec's test drops and filters, as the
+reference of a spec has them.
+
+ActiveSupport changes what Ruby answers, and the engine follows it. Plain Ruby answers each of
+these differently, so each is held by cases in `spec/cases/`. This table is the one place that
+lists them: add a row with the rule.
+
+| What ActiveSupport changes | Where the rule is | Cases |
+|---|---|---|
+| `String#blank?` goes by Unicode's white space | `value::is_blank` | `condition.rb` |
+| `Range#include?` takes a range and answers `cover?` | `value::contains` | `condition.rb` |
+| `Time#<=>` and `Date#<=>` coerce: a Time has an order with a Date and with a number, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb` |
+| `Date#inspect` is `Mon, 01 Jan 2024` | `value/time.rs` | `inspect.rb` |
+| A string marked `html_safe` (a `SafeBuffer`) escapes what is joined to it, and a piece of it stays marked | `value/str.rs` | `string.rb` |
+| In the bridge: `to_json` escapes `<`, `>`, `&` and has its own forms of a time, a date, a decimal and a plain object; `BigDecimal#to_s` is plain notation; every object answers `html_safe?` | `crates/spec-server` | `drop.rb`, `string.rb` |
+
+`.first` and `.last` on a string are not in the table: Liquid's own lookup answers them
+(`variable_lookup.rb`), with the same characters where ActiveSupport is not loaded.
+
+One thing ActiveSupport does is not followed, and a probe will show it:
+- A Time against a string. ActiveSupport parses the string as a `DateTime`, so
+  `{% if time > '2024-01-01' %}` answers where the engine raises `comparison of Time with
+  String failed`, as plain Ruby does. A string `DateTime.parse` refuses raises on both sides.
+
 ## The loop
 
 1. `scripts/known-failures` prints the score. `spec/known_failures.txt` is the queue of work.
@@ -50,7 +76,7 @@ name it in your report instead.
 - **`spec/known_failures.txt` only shrinks.** Remove a name in the commit that makes its spec pass
   (`scripts/known-failures --prune`). A spec that starts failing is a regression: fix it.
   liquid-spec matches the list by name, and a few names belong to two specs
-  (`slice_negative_index` and `slice_out_of_bounds` among the failing ones). While one of such a
+  (`slice_negative_index` and `slice_out_of_bounds` are such names). While one of such a
   pair passes and the other fails, the gate fails either way, so make both pass in one change.
 - **One rule, one place.** How a value prints, compares, converts and iterates is decided in
   `value/`. What kind an error has, how it prints and what becomes of it is decided in
@@ -75,8 +101,10 @@ name it in your report instead.
   `tests/never_panics.rs` parses 200 KB of each repeated shape within a time limit: add the
   shape that is worst for a scanner you write to `long_templates` there. The same holds for
   what a filter reads: a filter that searches or rewrites text goes into
-  `the_string_filters_read_long_text_once`, and every filter into `FILTER_NAMES`, which the
-  generated templates call with arguments it was not written for.
+  `the_string_filters_read_long_text_once`, a search for a substring into
+  `a_search_reads_megabytes_once`, whose size is what a search that starts again at every byte
+  cannot finish in time, and every filter into `FILTER_NAMES`, which the generated templates
+  call with arguments it was not written for.
 - **Liquid's output is the default.** Behaviour Ruby Liquid does not have is opt-in, through a
   field of `RenderOptions` or `ParseOptions` that defaults to off.
 - **A new dependency needs a reason** in the commit message. Prefer the standard library.
@@ -139,9 +167,13 @@ fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
   there. Look in `error.rs` first: when the wording exists, call its function, and when another
   file raises the same text, move it there (the rule is under "One rule, one place"). An error
   Ruby raises that is not a Liquid error, such as `Encoding::CompatibilityError`, is
-  `Error::internal_with_class(class, message)`.
-- **The context.** `cx.now()` and `cx.utc_offset()` are the clock, `cx.register::<T>()` a host
-  value, and `cx.invoke(name, input, args)` another filter.
+  `Error::internal_with_class(class, message)`. Ruby's own `ArgumentError` is the exception:
+  the reference rescues it around every filter and makes it Liquid's, so `cx.invoke` turns an
+  internal error of that class into Liquid's `ArgumentError` with the same message, whatever
+  raised it while the filter ran.
+- **The context.** `cx.now()`, `cx.utc_offset()` and `cx.zone_at(seconds)` are the clock and
+  the zone, `cx.register::<T>()` a host value, and `cx.invoke(name, input, args)` another
+  filter.
 - If `value/` lacks what you need, add it there, small and additive, and say so in your report.
   Everything `pub` in a file of `value/` is exported to hosts as well, so `value/mod.rs` does
   not change, and `pub` there is a promise: make a helper `pub` when it is a rule of the value

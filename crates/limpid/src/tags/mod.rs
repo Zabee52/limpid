@@ -1,6 +1,6 @@
 //! Tags: the two traits a tag implements, and the standard tags, one file each.
 //!
-//! To add a tag, write its file and add its line to [`standard`]. `AGENTS.md` says how.
+//! To add a tag, write its file and add its line to `standard`. `AGENTS.md` says how.
 
 mod assign;
 mod break_;

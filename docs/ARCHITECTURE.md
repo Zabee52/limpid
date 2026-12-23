@@ -2,6 +2,9 @@
 
 limpid renders Liquid templates to the same bytes as Shopify's Ruby Liquid. A host program, such
 as a storefront, plugs its own data, filters and tags into it without changing the engine.
+Ruby Liquid here is the reference `AGENTS.md` names, with ActiveSupport loaded: the table there
+lists what that changes, and the sections below say "ActiveSupport's" where a rule is one of
+them.
 
 ## Crates
 
@@ -28,7 +31,7 @@ other and uses the public API alone:
 | `drops.rs` | liquid-spec's test drops, each described as such a class, behind one registry function keyed by Ruby class name |
 | `markers.rs` | The values of the wire markers the engine has no value for: a Ruby class, a `BigDecimal`, and a reference from inside a value to one that encloses it |
 | `filters.rs` | liquid-spec's test filters, registered through `EnvironmentBuilder` and kept out of the standard set |
-| `json.rs` | The `json` test filter, with the output of the json gem: the gem's layout of a float over the digits `value::float_digits` gives |
+| `json.rs` | The `json` test filter, with the output of `to_json` as ActiveSupport has it, which the reference of the specs loads: its escapes and its forms of a time, a date, a decimal and a plain object, and the json gem's layout of a float over the digits `value::float_digits` gives |
 | `files.rs` | A spec's partials, as a `Partials` |
 
 A class `drops.rs` does not know, a marker `wire.rs` cannot rebuild and a filter `filters.rs` does
@@ -43,9 +46,19 @@ error, and the filter is unknown to the engine.
    Liquid's behaviour is Ruby's. [The value model](#the-value-model) says what that takes.
 2. **Host data is lazy.** A host value is an `Object`: the engine asks it for one property, one
    index or one window of items at a time, and every such call may fail. Nothing requires a host
-   to build an object tree before rendering, and the globals may be an `Object` too. A hook is
-   called exactly when Ruby Liquid calls its counterpart, never early, twice or from a cache,
-   because an object may count its calls or fail. This is what Liquid calls a drop.
+   to build an object tree before rendering, and the globals may be an `Object` too. A hook
+   that resolves one thing, such as a property, an index, `to_s` or `to_liquid`, is called
+   when Ruby Liquid calls its counterpart, never early, twice or from a cache, because an
+   object may count its calls or fail. The items of a collection are the exception. `slice`
+   stands for Ruby's `each`, and it answers a window where `each` is a walk that can stop.
+   An item's `to_liquid` goes with the walk: Ruby asks it on every pass, so `sort` and
+   `sort_natural` with a property ask it twice there and once here.
+   `for` and `tablerow` ask once for the window they show, and an array filter asks once for
+   every item, whatever the filter: `find`, `has` and `find_index`, which stop at the first
+   match in Ruby, receive the whole collection here, and `where`, `uniq`, `compact`, `sum`,
+   `sort` and `sort_natural`, which walk a collection two or three times in Ruby, ask for it
+   once. The output is Ruby's, and a collection that builds its items on demand builds all
+   of them for any array filter. This is what Liquid calls a drop.
 3. **Tags and filters are registered.** An `Environment` holds them. The standard ones are
    registered through the same public API a host uses, one file per tag and one file per filter
    family. Every standard tag and family has its file and its line in the registry already, so
@@ -76,18 +89,27 @@ error, and the filter is unknown to the engine.
    or renders them through `Context`. Nothing outside `syntax/` and `render/` knows what is behind
    a handle, so that it can change.
 8. **What Ruby Liquid does not do is opt-in.** With default options, output is Ruby Liquid's.
-   Nothing beyond it exists yet: HTML auto-escaping or a deterministic step budget would be a
-   field of `RenderOptions` that defaults to off. Strict variables and strict filters are Ruby
-   Liquid's own render options: a variable nobody set, a drop method that is not there or a
-   filter nobody registered is an error instead of nil. One difference is deliberate: Ruby
-   Liquid looks a strict variable up in its first environment only, and limpid looks in every
-   scope, the counters and the globals. liquid-spec does not exercise it.
+   Nothing beyond it exists yet: a deterministic step budget would be a field of
+   `RenderOptions` that defaults to off. Ruby Liquid's own render options are fields of
+   `RenderOptions` too. Strict variables and strict filters: a variable nobody set, a drop
+   method that is not there or a filter nobody registered is an error instead of nil. One
+   difference is deliberate: Ruby Liquid looks a strict variable up in its first environment
+   only, and limpid looks in every scope, the counters and the globals. liquid-spec does not
+   exercise it. `global_filter` is how a host escapes HTML: a function the value of every
+   `{{ }}`, `echo` and `assign` passes through after its own filters. `exception_renderer`
+   gives the text an error writes in inline mode. Of these four, a partial that `render`
+   renders keeps only the last, as in Ruby Liquid ([Rendering](#rendering)).
 9. **No input can crash or hang the process.** No panics and no `unsafe`: the workspace lints in
    `Cargo.toml` forbid `unsafe` and deny `unwrap`, `expect`, `panic!`, indexing and unchecked
    integer arithmetic outside tests. Arithmetic never overflows: integers promote. Nesting is
    bounded when parsing, by Liquid's depth limit, and when rendering, by that limit and by a
    count of nested body renders that fails before the native stack can. Liquid's own resource
-   limits are implemented as Liquid defines them. Parsing reads a template once: a scanner
+   limits are implemented as Liquid defines them. Four bounds are limpid's own, where Ruby
+   has none and answers: 100 levels of brackets in a lookup, of a range inside a range or of
+   `liquid` inside `liquid` (`Nesting too deep`), 256 levels of two distinct collections
+   compared or ordered (the same error), an integer or decimal of 10,800 digits and a range
+   of more than 1,048,576 items spread by a filter (`Memory limits exceeded`). `tools fuzz` of
+   liquid-spec can reach each of them. Parsing reads a template once: a scanner
    resumes after the text it just read instead of starting again one byte later, so time grows
    with the length and not with its square. `tests/never_panics.rs` feeds the engine random,
    mutated and endlessly nested templates and requires each to return, and parses 200 KB of
@@ -132,6 +154,10 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `value/` and nothing else assumes UTF-8. The tag shows in Ruby Liquid, where
   `{{ 'é' | base64_encode | base64_decode | size }}` is 2, so length, character filters, equality
   and concatenation follow it, even on bytes that are not valid text. `Output` is such a string.
+  A string may be marked html safe (`Str::html_safe`), which is ActiveSupport's `SafeBuffer`:
+  the rule for what keeps the mark and what is escaped on the way into such a string is in
+  `value/str.rs` (`concat`, `piece`, `rebuilt`, `rewritten`), and a filter that returns its
+  input unchanged where Ruby would build a new string says so with `rewritten`.
 - **Numbers.** An integer has any size: operations promote and never wrap, and a result that fits
   is small again. A float is an `f64`, printed the way Ruby's `Float#to_s` prints it. Math
   filters compute exactly, integers as integers and anything with a float or a decimal string as
@@ -144,7 +170,7 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   since the operations are few, and no other module sees how they are stored. An integer has
   at most 10,800 digits, which Ruby does not stop at: a result past that is the error
   `Memory limits exceeded`, as is a digit string of that length that any of the three
-  conversions reads. Within the cap, multiplying and dividing two integers
+  conversions reads, and an integer literal of that length fails the parse with it. Within the cap, multiplying and dividing two integers
   costs the product of their lengths, and reading one from text costs its length in decimal
   and at most its length times its limbs in another radix.
 - **Symbols, hashes and ranges.** A symbol is only a hash key or a nested element, and becomes a
@@ -158,9 +184,11 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `value.downcast::<Time>()`. They print, inspect and format as Ruby's do, and have no
   properties. Where Ruby tells them from a drop the engine does too, by rules that all live in
   `value/time.rs`: two equal times, or dates, are one hash key and one item to `uniq`; they are
-  `Comparable`, so `<` against another kind of value is an error where a drop makes the
-  condition false, and a date reads a number as an astronomical Julian day; errors name them
-  `Time` and `Date`; an array filter iterates a time as Ruby's `Time#to_a`; and under strict
+  `Comparable`, so `<` against a value they have no order with is an error where a drop makes
+  the condition false; as ActiveSupport has `<=>`, both read a number as an astronomical
+  Julian day and they have an order with each other, a date as the midnight UTC it starts
+  at, and `==` is that `<=>`, so a time equals the date or the number it is level with;
+  errors name them `Time` and `Date`; an array filter iterates a time as Ruby's `Time#to_a`; and under strict
   variables a property of one is an undefined variable, not a drop's undefined method.
   A host builds one with a plain constructor: `Time::utc(seconds, nanos)`,
   `Time::at(seconds, nanos, utc_offset)` and `.with_zone("KST")` for the name `%Z` prints,
@@ -168,18 +196,29 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   Inside, seconds and years are integers of any size, as in Ruby, and the calendar is the
   proleptic Gregorian one, computed here without a dependency. Ruby's `Date` is not: by
   default it follows the Julian calendar before 15 October 1582, so a host's date before that
-  day is another day here, and the calendar's start that `Date#inspect` ends with is always
-  printed as the proleptic one. `value::to_date` is Liquid's
+  day is another day here. A date nested in an array or a hash prints as ActiveSupport has
+  `Date#inspect`, `Sat, 03 Feb 2001`. `value::to_date` is Liquid's
   `Utils.to_date`: the `Temporal`, a `Time` or a `Date`, that the `date` filter formats, for a
   host's own filter to take the same values.
   `strftime` is a port of Ruby's `strftime.c`, and for a `Date` of the date gem's, which
   differs. `Time::parse` is a port of `Date._parse` and of `make_time` in Ruby's `time.rb`, on
   a small matcher for Ruby's own patterns (`value/time/regex.rs`), so that the patterns stay
-  as Ruby wrote them. A zone is an offset, and the engine has no zone database: the clock, an
-  epoch number and a text without a zone are at the render's one offset whatever the date, so
-  where the host's zone has daylight saving a date of the other season is an hour from
-  Ruby's. `%Z` prints a name only for UTC and for a zone the host named, and nothing for
-  local time in any other zone, where Ruby prints the zone's abbreviation.
+  as Ruby wrote them. The engine has no zone database, so the render's zone is the host's
+  to describe, in one of two ways. As one offset, `RenderOptions.utc_offset`: the clock, an
+  epoch number and a text without a zone are at that offset whatever the date, and `%Z`
+  prints a name only for UTC, where Ruby prints the zone's abbreviation. Or as rules,
+  `RenderOptions.zone`, a function from an instant to the zone's offset and name then
+  (`ZoneOffset`), which a host answers from its own zone database: then each of those times
+  has the offset and the name of its own date, as under Ruby's `TZ`. A text without a zone is
+  Ruby's `Time.local`, read from the rules alone (`LocalZone::instant_of` in `value/time.rs`):
+  an hour the clocks show twice is the second of the two, and an hour they skip is read with
+  the offset from before it. A text that names a zone by letters is Ruby's
+  `Time.zone_offset` (`zone_offset` in `value/time/parse.rs`): the names of Ruby's own table
+  first, and then the names the rules give on the first of January and of July of the text's
+  year, so that `CEST` is two hours east under Berlin's rules and no zone, and the text
+  local, under any other. With one offset the engine has no name but UTC's to know. A zone
+  whose offset changes with the date and that the host gives as one offset is an hour from
+  Ruby's in the other season.
 - **Relations.** One function each, never one `PartialEq`: truth; loose equality (`==`, for
   conditions, `where` and `contains`); key equality and its hash (`eql?`, for hash keys and
   `uniq`), under which `1`, `1.0` and `"1"` differ; and ordering (`<=>`, for `sort`, `<` and `>`).
@@ -190,7 +229,9 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   equal to itself in one step, as in Ruby, which asks whether two collections are one object
   before it reads them. Key equality and a filter's flattening follow nesting of any depth
   without recursion. `==` and `<=>` follow 256 levels, and two collections that are not one
-  object and differ only below that are the error `Nesting too deep`. `contains`,
+  object and differ only below that are the error `Nesting too deep`. A string is blank when
+  it is all white space, Unicode's in UTF-8 and ASCII's in bytes, and a range contains a
+  range within it: both are ActiveSupport's. `contains`,
   empty and blank ask an object too, so they take the context: a collection that is an object
   answers `contains` itself or is searched through `slice`, and `== empty`, `== blank` and
   `default` are what its `is_empty` and `is_blank` say.
@@ -213,7 +254,9 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   a range and a symbol with an ASCII name, and UTF-8 for an array or a hash. It shows where a
   filter reads the tag: `{{ 4462 | base64_decode | size }}` is 3, and 1 for the string `'4462'`.
 - **Conversion points.** `to_liquid` applies when a variable is found, at each lookup step, to
-  each filter result and to each item a filter iterates, and nowhere else. `to_liquid_value`
+  each filter result and to each item a filter iterates, and nowhere else. Each point asks
+  once: an object whose `to_liquid` answers another object with its own is replaced by that
+  one, which the next point asks. `to_liquid_value`
   applies in conditions, in `case`, to a lookup key, and in `default` and `uniq`. A filter gets
   its input as it is, so an object arrives as the object.
 
@@ -248,7 +291,16 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 
 | Per frame | Shared by all frames |
 |---|---|
-| Scope stack, counters, interrupt stack, tag state | Globals, registers, partials and their cache, the resource meter, recorded errors, disabled-tag counts, the nesting count, the `Environment` |
+| Scope stack, counters, interrupt stack, tag state, strict variables, strict filters, the global filter | Globals, registers, partials and their cache, the resource meter, recorded errors, disabled-tag counts, the nesting count, the `Environment`, the render mode, the exception renderer, the clock and the zone |
+
+The frame of the template has the three options the render was given, and the frame `render`
+pushes has none of them: the reference builds a partial's context anew
+(`Context#new_isolated_subcontext`) and carries over the registers, the resource limits, the
+errors, the disabled tags, the filters, the static environments and the exception renderer,
+and not `strict_variables`, `strict_filters` or `global_filter`. So inside `{% render %}` a
+missing variable is nil, an unknown filter passes its input on and output is not passed
+through the global filter, whatever the render was given, and all three hold again in the
+caller and in what `include` renders.
 
 - **Variables.** Lookup goes through the frame's scopes from the top, then its counters, then the
   globals. `cx.set` writes the bottom scope (`assign`, `capture`), `cx.set_local` the top scope
@@ -256,7 +308,13 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   No tag writes the globals. They are Liquid's static environments, and `render` partials see them.
   `self` is not a variable unless something is set under that name: it resolves to an object
   that looks its keys up as variables, so `self.title` is `title`, and it prints as
-  `Liquid::SelfDrop`. Each step asks the globals once, as any lookup does.
+  `Liquid::SelfDrop`. Each step asks the globals once, as any lookup does. Its variables are
+  those of the frame that made it, also once it is handed to a partial. Whether a name it
+  does not have is an error under strict variables is said by the frame that looks the name
+  up, as for any other value: nil in a partial that `render` renders, an error in the
+  template and in what `include` renders. A filter that reads a property of it, as `map`
+  and `where` do, asks Ruby's `SelfDrop#[]` instead (`value::property`): the variable, nil
+  for a name nobody set whatever strict variables say, and itself under the name `self`.
 - **Memory.** `cx.state::<T>()` is a tag's own state, per frame: empty inside `render`, shared
   with `include`. `cx.register::<T>()` reads a host value (`Any + Send + Sync`, not a Liquid
   value) from any frame. Templates cannot see registers.
@@ -267,7 +325,16 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 - **Partials.** `cx.partial(name)` loads through `Partials`, parses with the options of the
   template being rendered and the partial's own name, and caches per render by name and mode,
   across frames. A parse failure is not cached and surfaces as a render error under the
-  partial's name. `template.render_into(cx, out)` renders a template inside a render, setting
+  partial's name. The parser's trim flag goes from one parse of a render to the next, because
+  the reference parses a template and its partials with one parse context and no parse resets
+  the flag: when the last tag or output the parser read ended in `-%}` or `-}}`, at the end
+  of the template, at the end of the partial parsed before or where that partial's parse
+  failed, the text the next parsed partial starts with loses its leading whitespace. A render
+  starts from the state the template's parse ended in. The reference, whose parse context
+  lives as long as the parsed template, starts a second render of it from where the first
+  render's last parse ended, which an immutable template cannot do. A `Partial::Template`
+  was parsed on its own and takes no part in this.
+  `template.render_into(cx, out)` renders a template inside a render, setting
   the template name and resetting the per-template scores. `cx.with_disabled_tags(..)` is how
   `render` forbids `include` inside it. `cx.environment()` is the render's tags and filters
   without its default partials. A host that keeps parsed partials across renders parses them
@@ -277,14 +344,26 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 - **Filters.** `cx.invoke(name, input, args)` is the one way a filter runs, from `{{ }}` and from a
   tag alike: it checks the argument count, calls the filter and applies `to_liquid` to the
   result. A name that is no filter gives the input back, or an error under strict filters.
+  Ruby's `ArgumentError` raised while the filter runs, by the filter or by an object it asks,
+  becomes Liquid's argument error there and prints its message, as the reference's strainer
+  rescues it around every filter. No other class does, and the `to_liquid` of the result is
+  outside it.
 - **Errors.** Every error is recorded. Raise mode then hands it to the caller. Inline mode writes
   its text where the node stood, with two exceptions. A blank node's error and an undefined
   variable, drop method or filter are recorded only. A limit breach aborts the template being
   rendered: a partial stops without a message and its caller goes on, and at the root the message
   replaces the whole output. A host failure that is not a Liquid error has the kind `internal`
   and may name the exception class the host raised, which raise mode hands back unchanged.
+  The class `ArgumentError`, and what Ruby itself derives from it, is the one Liquid makes
+  its own in two places, around a filter and around `<`, `>`, `<=` and `>=` in a condition:
+  `Error::liquid_argument` is that rule for both.
   `error::outcome` is the one function that decides. Wording that more than one file raises is
-  a function of `error.rs`, and no text is written twice (decision 5).
+  a function of `error.rs`, and no text is written twice (decision 5). In inline mode the
+  render's `exception_renderer`, when the host gave one, is asked for the text of each error
+  recorded, a limit's message included, and the text of an error that writes nothing is
+  dropped, as is that of the limit that ends a partial: the reference calls its own at the
+  same points, a template's render being where it rescues a limit's error, the root's and a
+  partial's alike.
   Text of the template and an error's message join the output by the rule a value's text
   follows (`Output::write_text`). When a value has turned the output into another encoding and
   the text holds a byte beyond ASCII, the reference raises outside the place where it catches a
@@ -300,8 +379,9 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
   what it wrote, as `tablerow` does for each row and cell, so that a limit stops the tag
   there. `Output` is also the string builder of a filter that joins strings, since it follows
   their encodings.
-- **Time.** `RenderOptions` carries the current time and the zone's offset, and `cx.now()` and
-  `cx.utc_offset()` read them. The engine never reads the clock. `value::to_date` turns them
+- **Time.** `RenderOptions` carries the current time and the zone, as one offset or as the
+  host's rules, and `cx.now()`, `cx.utc_offset()` (the zone's offset now) and
+  `cx.zone_at(seconds)` read them. The engine never reads the clock. `value::to_date` turns them
   into the `Time` that `now` and `today` are, and gives `Time::parse` the parts a text leaves
   out. In a render without a clock `now` is no time, so the `date` filter gives it back, and
   what a text leaves out is 1970-01-01 00:00:00.
@@ -350,7 +430,7 @@ pub trait Object: Any + Send + Sync + fmt::Debug {
     /// `<=>` against another value. `None`: the two have no order.
     fn compare(&self, rhs: &Value, cx: &mut Context) -> Result<Option<Ordering>, Error> { Ok(None) }
     /// Items `from..to` of a collection, to the end when `to` is `None`. `None`: not a collection.
-    /// `for` and `tablerow` pass their window, and filters ask for everything.
+    /// `for` and `tablerow` pass their window, and a filter asks for everything, once.
     fn slice(&self, from: usize, to: Option<usize>, cx: &mut Context)
         -> Result<Option<Vec<Value>>, Error> { Ok(None) }
     /// Ruby's `include?`, which `contains` asks. `None`: a collection is searched through
@@ -404,7 +484,7 @@ pub enum Partial {
     /// `name` is what errors print, as in `Liquid error (snippets/card line 3)`.
     Source { name: String, source: String },
     /// A template the host parsed with `cx.environment()` and `options`, and may keep across
-    /// renders. Errors print the name it was parsed under.
+    /// renders. Errors print the name it was parsed under, the error of a failed parse too.
     Template(Template),
 }
 ```
@@ -425,7 +505,7 @@ A `HashMap<String, String>` of sources by name is a `Partials`.
 | `block()` | The body of a tag with one body, up to `end` + its name. Any other ending is the standard error |
 | `end_name()`, `unexpected(&ended)`, `never_closed()` | The end tag's name and the standard errors for an unexpected name and a tag never closed |
 | `markup_error(error)`, `markup_error_in(markup, error)` | A markup error stamped with the tag's line and `in "markup"` |
-| `next_token()`, `trim_next_text(bool)`, `in_liquid_tag()` | The next unparsed token and the trim-next-text flag, for `raw`, `comment`, `doc` or a `schema`. `syntax::{tag_token, closing_tag, liquid_line, trims_after}` read such a token |
+| `next_token()`, `trim_next_text(bool)`, `in_liquid_tag()`, `check_depth()` | The next unparsed token and the trim-next-text flag, for `raw`, `comment`, `doc` or a `schema`, and the `Nesting too deep` of `body()` for one of them that counts as a block, as `comment` does. `syntax::{tag_token, closing_tag, liquid_line, trims_after}` read such a token |
 | `id()` | A number unique to this tag instance and stable for a cached partial, so `cycle` can key state by it |
 | `slot::<T>()` | A typed slot for what the host should get back with `template.slot::<T>()`, such as a schema's JSON |
 
@@ -443,13 +523,22 @@ let rendered = template.render(&globals, RenderOptions { registers, ..Default::d
 ```
 
 `EnvironmentBuilder::empty()` starts with nothing registered. A later registration under a name
-replaces the earlier one, the standard ones included. `ParseOptions` is the mode (`strict2` by
-default), `line_numbers` and the template's `name`, which errors print. It is `Eq` and `Hash`,
-so a host can key a cache of templates by it.
+replaces the earlier one, the standard ones included, and `without_tag(name)` and
+`without_filter(name)` take one out. `env.tag_names()` and `env.filter_names()` list what an
+environment holds, and `env.to_builder()` starts a new one from it. What `env.filter(name)`
+hands out is a `Filter` and registers as one, and what `env.tag(name)` hands out registers
+through a function that calls it. The parser keeps one name
+for itself, as Ruby Liquid's does: a tag registered as `liquid` is never called. `ParseOptions` is the mode (`strict2` by
+default), `line_numbers` and the template's `name`, which errors print: the errors of its
+render, and the error `parse` returns. It is `Eq` and `Hash`, so a host can key a cache of
+templates by it.
 
 `rendered.output` is bytes, `rendered.encoding` their encoding, and `rendered.errors` every error
 the render recorded. In raise mode the first error is the `Err` of `render` instead. `globals` is
 a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first use.
 `RenderOptions` carries `mode` (raise or inline, inline by default), `strict_variables`,
-`strict_filters`, `limits`, `registers`, `partials`, `now` and `utc_offset` in seconds, UTC by
-default.
+`strict_filters`, `limits`, `registers`, `partials`, `now`, the zone as `utc_offset` in seconds,
+UTC by default, or as `zone`, the rules of one whose offset changes with the date, which
+replace it, and Ruby Liquid's two hooks, both absent by default: `global_filter`, a function
+`Fn(Value, &mut Context) -> Result<Value, Error>`, and `exception_renderer`, a function
+`Fn(&Error) -> String`.

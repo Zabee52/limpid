@@ -23,8 +23,8 @@ use crate::error::{
 };
 use crate::partials::{Partial, Partials};
 use crate::syntax::{Expr, ParseMode};
-use crate::value::{self, Int, Object, Str, Value, to_liquid};
-use crate::{Environment, ParseOptions, RenderOptions, Template};
+use crate::value::{self, Int, LocalZone, Object, Str, Value, ZoneOffset, to_liquid};
+use crate::{Environment, ErrorRenderer, GlobalFilter, ParseOptions, RenderOptions, Template};
 use meter::Meter;
 
 /// Liquid's depth limit: a frame's base plus its scopes.
@@ -64,6 +64,13 @@ struct Frame {
     /// How many `render` frames are below this one.
     base_depth: usize,
     template_name: Option<Arc<str>>,
+    /// Ruby Liquid's `strict_variables`, `strict_filters` and `global_filter`. A render sets
+    /// them on its context, and the context `render` builds for a partial starts without
+    /// them: `Context#new_isolated_subcontext` carries the exception renderer and leaves
+    /// these three behind.
+    strict_variables: bool,
+    strict_filters: bool,
+    global_filter: Option<GlobalFilter>,
 }
 
 impl Frame {
@@ -88,15 +95,17 @@ pub struct Context {
     registers: Registers,
     partials: Option<Arc<dyn Partials>>,
     partial_cache: HashMap<(String, ParseMode), Template>,
+    /// The parser's trim flag, carried from the template's parse to each partial's in the
+    /// order the render parses them.
+    parser_trims: bool,
     meter: Meter,
     errors: Vec<Error>,
     disabled_tags: HashMap<String, usize>,
     nesting: usize,
     mode: RenderMode,
-    strict_variables: bool,
-    strict_filters: bool,
     now: Option<Timestamp>,
-    utc_offset: i32,
+    zone: LocalZone,
+    exception_renderer: Option<ErrorRenderer>,
 }
 
 impl Context {
@@ -111,20 +120,34 @@ impl Context {
             env: env.without_partials(),
             parse_options,
             globals,
-            current: Frame::default(),
+            current: Frame {
+                strict_variables: options.strict_variables,
+                strict_filters: options.strict_filters,
+                global_filter: options.global_filter,
+                ..Frame::default()
+            },
             parents: Vec::new(),
             registers: options.registers,
             partial_cache: HashMap::new(),
+            parser_trims: false,
             meter: Meter::new(options.limits),
             errors: Vec::new(),
             disabled_tags: HashMap::new(),
             nesting: 0,
             mode: options.mode,
-            strict_variables: options.strict_variables,
-            strict_filters: options.strict_filters,
             now: options.now,
-            utc_offset: options.utc_offset,
+            zone: match options.zone {
+                Some(rules) => LocalZone::Rules(rules),
+                None => LocalZone::Fixed(options.utc_offset),
+            },
+            exception_renderer: options.exception_renderer,
         }
+    }
+
+    /// Says where the parse of the template being rendered left the parser's trim flag.
+    pub(crate) fn after_parse(mut self, parser_trims: bool) -> Context {
+        self.parser_trims = parser_trims;
+        self
     }
 
     // Variables.
@@ -142,7 +165,7 @@ impl Context {
 
     /// Like [`Context::get`], for a name that an expression produced and that may be any value.
     pub fn find_variable(&mut self, key: &Value) -> Result<Value, Error> {
-        self.find_in(self.parents.len(), key)
+        self.find_in(self.parents.len(), key, self.current.strict_variables)
     }
 
     fn frame(&self, depth: usize) -> &Frame {
@@ -177,11 +200,14 @@ impl Context {
         }
     }
 
-    fn find_in(&mut self, depth: usize, key: &Value) -> Result<Value, Error> {
+    /// The reference's `find_variable` in the frame at `depth`: the variable, Liquid's `self`
+    /// for that name when nothing is set under it, and for any other name nobody set nil, or
+    /// the error when `strict` says so.
+    fn find_in(&mut self, depth: usize, key: &Value, strict: bool) -> Result<Value, Error> {
         match self.resolve(depth, key)? {
             Some(found) => Ok(found),
             None if key.as_str().and_then(Str::as_str) == Some("self") => Ok(self_drop(depth)),
-            None if self.strict_variables => {
+            None if strict => {
                 let key = value::to_s(key, self)?;
                 Err(undefined_variable(&key.to_string_lossy()))
             }
@@ -221,8 +247,10 @@ impl Context {
     }
 
     /// Runs `body` in a new frame, which `render` does: no variables but the globals, its own
-    /// counters, interrupts and tag state. Registers, partials, limits, recorded errors and
-    /// disabled tags stay shared.
+    /// counters, interrupts and tag state. Registers, partials, limits, recorded errors,
+    /// disabled tags and the exception renderer stay shared. Strict variables, strict filters
+    /// and the global filter are off in the new frame, whatever the render was given: the
+    /// reference builds a partial's context without them.
     pub fn isolated<T>(
         &mut self,
         body: impl FnOnce(&mut Context) -> Result<T, Error>,
@@ -288,17 +316,31 @@ impl Context {
 
     /// Calls the filter `name`. The engine checks the number of arguments first. A name that
     /// is no filter gives the input back, or an error under strict filters.
+    ///
+    /// Ruby's `ArgumentError` raised while the filter runs, by the filter or by anything it
+    /// asks, is Liquid's argument error from here on, as the reference's strainer makes it.
+    /// The `to_liquid` of the result is asked after that, and its error stays what it is.
     pub fn invoke(&mut self, name: &str, input: Value, args: &[Value]) -> Result<Value, Error> {
         let Some(filter) = self.env.filter(name) else {
-            return if self.strict_filters {
+            return if self.current.strict_filters {
                 Err(undefined_filter(name))
             } else {
                 to_liquid(input, self)
             };
         };
         filter.arity().check(args.len())?;
-        let result = filter.call(input, args, self)?;
+        let result = filter.call(input, args, self).map_err(Error::liquid_argument)?;
         to_liquid(result, self)
+    }
+
+    /// Passes a value that has been through its own filters through the render's
+    /// `global_filter`, as `{{ }}`, `echo` and `assign` do. Without one the value is itself,
+    /// and the frame of a `render` partial has none.
+    pub(crate) fn apply_global_filter(&mut self, value: Value) -> Result<Value, Error> {
+        match self.current.global_filter.clone() {
+            Some(filter) => filter(value, self),
+            None => Ok(value),
+        }
     }
 
     // Partials.
@@ -307,6 +349,12 @@ impl Context {
     /// template being rendered under the partial's own name, and cached for the rest of the
     /// render. A parse failure is not cached and comes back as an error under the partial's
     /// name.
+    ///
+    /// The parser's trim flag goes from one parse of the render to the next, as it does in the
+    /// reference, where a template and its partials are parsed with one parse context: when
+    /// the last tag or output the parser read ended in `-%}` or `-}}`, in the template or in
+    /// the partial parsed before this one, the text this partial starts with loses its leading
+    /// whitespace.
     pub fn partial(&mut self, name: &str) -> Result<Template, Error> {
         let key = (name.to_string(), self.parse_options.mode);
         if let Some(cached) = self.partial_cache.get(&key) {
@@ -322,8 +370,8 @@ impl Context {
         let template = match partials.load(name, &options, self)? {
             Partial::Template(template) => template,
             Partial::Source { name, source } => {
-                let options = ParseOptions { name: Some(name.clone()), ..options };
-                self.env.parse(&source, &options).map_err(|error| error.named(&name))?
+                let options = ParseOptions { name: Some(name), ..options };
+                self.env.parse_after(&source, &options, &mut self.parser_trims)?
             }
         };
         self.partial_cache.insert(key, template.clone());
@@ -434,12 +482,16 @@ impl Context {
         self.mode
     }
 
+    /// Whether a variable nobody set, or a method an object does not have, is an error here:
+    /// the render's option, and false inside a partial that `render` renders.
     pub fn strict_variables(&self) -> bool {
-        self.strict_variables
+        self.current.strict_variables
     }
 
+    /// Whether a filter nobody registered is an error here: the render's option, and false
+    /// inside a partial that `render` renders.
     pub fn strict_filters(&self) -> bool {
-        self.strict_filters
+        self.current.strict_filters
     }
 
     /// The time the host gave as "now", for `now` and `today` in the date filter.
@@ -447,9 +499,24 @@ impl Context {
         self.now
     }
 
-    /// The render's time zone, in seconds east of UTC.
+    /// The render's time zone, in seconds east of UTC. A zone with rules has the offset they
+    /// give for now, or for the Unix epoch in a render without a clock.
     pub fn utc_offset(&self) -> i32 {
-        self.utc_offset
+        self.zone_at(self.now.map_or(0, |now| now.seconds)).utc_offset
+    }
+
+    /// The render's time zone at the instant `seconds` since the Unix epoch: its offset, and
+    /// its name when the host's rules give one.
+    pub fn zone_at(&self, seconds: i64) -> ZoneOffset {
+        match &self.zone {
+            LocalZone::Fixed(utc_offset) => ZoneOffset { utc_offset: *utc_offset, name: None },
+            LocalZone::Rules(rules) => rules(seconds),
+        }
+    }
+
+    /// The zone of the render's own times.
+    pub(crate) fn zone(&self) -> LocalZone {
+        self.zone.clone()
     }
 
     // Errors.
@@ -484,8 +551,21 @@ impl Context {
             Outcome::Raise | Outcome::Abort => Err(error),
             // The message joins the output as any text does. When its encoding cannot, that
             // failure goes to the body's caller, as an error raised while handling one does.
-            Outcome::Write => out.write_text(&error.to_string()),
-            Outcome::Silent => Ok(()),
+            Outcome::Write => out.write_text(&self.error_text(&error)),
+            Outcome::Silent => {
+                // The reference asks its renderer for every error, and drops this one's text.
+                self.error_text(&error);
+                Ok(())
+            }
+        }
+    }
+
+    /// The text of a recorded error in inline mode: what the render's `exception_renderer`
+    /// makes of it, or the error as Liquid prints it.
+    pub(crate) fn error_text(&self, error: &Error) -> String {
+        match &self.exception_renderer {
+            Some(renderer) => renderer(error),
+            None => error.to_string(),
         }
     }
 
@@ -515,11 +595,27 @@ fn self_drop(depth: usize) -> Value {
     Value::Object(Arc::new(SelfDrop { depth }))
 }
 
+impl SelfDrop {
+    /// Ruby's `SelfDrop#[]`, which a filter reads a property of `self` with, as `map` and
+    /// `where` do: the variable of that name as the frame `self` was made in finds it. The
+    /// reference makes nil of an undefined variable there, so no name fails it, whatever
+    /// strict variables say, and under the name `self` it finds itself. A lookup step,
+    /// `self.name`, is [`Object::get`] instead, which asks first whether the name is defined.
+    pub(crate) fn subscript(&self, key: &Value, cx: &mut Context) -> Result<Value, Error> {
+        cx.find_in(self.depth, key, false)
+    }
+}
+
 impl Object for SelfDrop {
     /// One lookup answers both of the reference's questions, whether the key is defined and
     /// what it holds. The reference turns an undefined-variable error from the second into nil,
     /// which only its first-environment rule for strict variables can raise, and limpid does
     /// not have that rule.
+    ///
+    /// The variables are those of the frame `self` was made in. Whether a name it does not
+    /// have is an error is another frame's to say: the one that looks the name up, as the
+    /// reference's lookup asks the context it is evaluated in. So the `self` of a strict
+    /// template is not strict in a partial that `render` renders with it.
     fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
         match cx.resolve(self.depth, key)? {
             None if cx.strict_variables() => {

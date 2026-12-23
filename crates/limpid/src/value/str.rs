@@ -37,19 +37,27 @@ impl Encoding {
 }
 
 /// A string as Ruby holds it: any bytes, and the encoding they are meant in. Cloning is cheap.
+///
+/// A string may also be marked html safe, see [`Str::html_safe`]. The mark is no part of what
+/// the string equals, orders as or prints as.
 #[derive(Clone)]
 pub struct Str {
     bytes: Arc<[u8]>,
     encoding: Encoding,
+    html_safe: bool,
 }
 
 impl Str {
     pub fn new(text: impl AsRef<str>) -> Str {
-        Str { bytes: Arc::from(text.as_ref().as_bytes()), encoding: Encoding::Utf8 }
+        Str {
+            bytes: Arc::from(text.as_ref().as_bytes()),
+            encoding: Encoding::Utf8,
+            html_safe: false,
+        }
     }
 
     pub fn from_bytes(bytes: impl Into<Arc<[u8]>>, encoding: Encoding) -> Str {
-        Str { bytes: bytes.into(), encoding }
+        Str { bytes: bytes.into(), encoding, html_safe: false }
     }
 
     pub fn empty() -> Str {
@@ -62,7 +70,7 @@ impl Str {
     pub fn ascii_or_utf8(text: impl AsRef<str>) -> Str {
         let text = text.as_ref();
         let encoding = if text.is_ascii() { Encoding::UsAscii } else { Encoding::Utf8 };
-        Str { bytes: Arc::from(text.as_bytes()), encoding }
+        Str { bytes: Arc::from(text.as_bytes()), encoding, html_safe: false }
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -75,7 +83,23 @@ impl Str {
 
     /// The same bytes under another encoding tag, like Ruby's `force_encoding`.
     pub fn with_encoding(&self, encoding: Encoding) -> Str {
-        Str { bytes: self.bytes.clone(), encoding }
+        Str { bytes: self.bytes.clone(), encoding, html_safe: false }
+    }
+
+    /// This string marked as HTML already, which is what ActiveSupport's `SafeBuffer` is: the
+    /// string a Rails application gets from `html_safe`. Liquid prints it as any other string.
+    /// The mark shows where Ruby builds on the string itself: text joined to it by `append`
+    /// or by `truncate`, or put into it by `replace_last`, is escaped first unless it carries
+    /// the mark too, and the result carries it. So does a piece cut out of the string, by
+    /// `slice`, `truncate`, `first` or `last`, and the string a filter hands back as it took
+    /// it. Every other filter makes a new string, which is unmarked.
+    pub fn html_safe(&self) -> Str {
+        Str { html_safe: true, ..self.clone() }
+    }
+
+    /// Whether the string carries the mark [`Str::html_safe`] sets.
+    pub fn is_html_safe(&self) -> bool {
+        self.html_safe
     }
 
     /// The text, when the bytes are valid UTF-8.
@@ -131,6 +155,37 @@ impl Str {
         out
     }
 
+    /// The first of [`Str::chars`], found without reading the rest of the string.
+    pub fn first_char(&self) -> Option<&[u8]> {
+        let first = *self.bytes.first()?;
+        let whole = match first {
+            _ if self.encoding != Encoding::Utf8 => 1,
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 1,
+        };
+        let valid = self.bytes.get(..whole).filter(|bytes| std::str::from_utf8(bytes).is_ok());
+        valid.or_else(|| self.bytes.get(..1))
+    }
+
+    /// The last of [`Str::chars`], found without reading the rest of the string. A sequence
+    /// can only start on its lead byte, so the bytes that end the string are one character
+    /// when they are a whole sequence, and the last byte is one otherwise.
+    pub fn last_char(&self) -> Option<&[u8]> {
+        let len = self.bytes.len();
+        let last = self.bytes.get(len.checked_sub(1)?..)?;
+        if self.encoding != Encoding::Utf8 {
+            return Some(last);
+        }
+        let sequence = (2..=4usize).find_map(|width| {
+            let bytes = self.bytes.get(len.checked_sub(width)?..)?;
+            std::str::from_utf8(bytes).ok().filter(|text| text.chars().count() == 1)?;
+            Some(bytes)
+        });
+        Some(sequence.unwrap_or(last))
+    }
+
     /// Ruby's `String#length`.
     pub fn char_len(&self) -> usize {
         match self.as_str() {
@@ -163,9 +218,42 @@ impl Str {
     }
 
     /// A string of new bytes that keeps this one's encoding, for a filter that rewrites its
-    /// input.
+    /// input. It is a new string, so it is not marked html safe.
     pub fn derive(&self, bytes: impl Into<Arc<[u8]>>) -> Str {
-        Str { bytes: bytes.into(), encoding: self.encoding }
+        Str { bytes: bytes.into(), encoding: self.encoding, html_safe: false }
+    }
+
+    /// The same text as a string of its own, which is what a Ruby method that rewrites a
+    /// string returns when it found nothing to change. It is not marked html safe.
+    pub fn rewritten(&self) -> Str {
+        Str { html_safe: false, ..self.clone() }
+    }
+
+    /// A piece cut out of this string, Ruby's `[]`: the encoding stays, and a piece of an html
+    /// safe string is html safe.
+    pub fn piece(&self, bytes: impl Into<Arc<[u8]>>) -> Str {
+        Str { bytes: bytes.into(), encoding: self.encoding, html_safe: self.html_safe }
+    }
+
+    /// What Ruby builds when it writes `inserted` into a copy of this string, as `concat` and
+    /// `[]=` do: `bytes` are the result, in which `inserted` stands as [`Str::insertable`]
+    /// gave it. The result is marked as this string is. The error is Ruby's when the two
+    /// encodings cannot be joined.
+    pub fn rebuilt(&self, bytes: impl Into<Arc<[u8]>>, inserted: &Str) -> Result<Str, Error> {
+        match self.compatible(inserted) {
+            Some(encoding) => Ok(Str { bytes: bytes.into(), encoding, html_safe: self.html_safe }),
+            None => Err(incompatible_encodings(self.encoding.name(), inserted.encoding.name())),
+        }
+    }
+
+    /// `other` as it goes into this string: escaped for HTML when this string is html safe
+    /// and `other` is not, which is what `SafeBuffer` does to what is joined to it.
+    pub fn insertable<'a>(&self, other: &'a Str) -> Cow<'a, [u8]> {
+        if self.html_safe && !other.html_safe {
+            Cow::Owned(escape_html(&other.bytes))
+        } else {
+            Cow::Borrowed(&other.bytes)
+        }
     }
 
     /// The bytes, for what reads every character as Ruby does: a regular expression, and
@@ -216,7 +304,7 @@ impl From<&str> for Str {
 
 impl From<String> for Str {
     fn from(text: String) -> Str {
-        Str { bytes: Arc::from(text.into_bytes()), encoding: Encoding::Utf8 }
+        Str { bytes: Arc::from(text.into_bytes()), encoding: Encoding::Utf8, html_safe: false }
     }
 }
 
@@ -289,7 +377,7 @@ impl Iterator for Occurrences<'_> {
 }
 
 /// The first place `needle` occurs in `haystack`: at the start when it is empty. The one
-/// substring search of the engine, which reads the haystack once ([`Occurrences`]).
+/// substring search of the engine, which reads the haystack once (`Occurrences`).
 pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     match needle {
         [] => Some(0),
@@ -299,10 +387,35 @@ pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Ruby's `+` on strings: both strings' bytes in order, or the error Ruby raises when their
-/// encodings cannot be joined.
+/// encodings cannot be joined. Joined to an html safe string, the right side is escaped
+/// unless it is html safe too, and the result is html safe: `SafeBuffer#+`.
 pub fn concat(left: &Str, right: &Str) -> Result<Str, Error> {
-    left.concat(right)
-        .ok_or_else(|| incompatible_encodings(left.encoding().name(), right.encoding().name()))
+    let joined = [left.as_bytes(), &left.insertable(right)].concat();
+    left.rebuilt(joined, right)
+}
+
+/// The entity that stands for a character HTML reads as markup.
+pub fn html_entity(byte: u8) -> Option<&'static [u8]> {
+    match byte {
+        b'&' => Some(b"&amp;"),
+        b'<' => Some(b"&lt;"),
+        b'>' => Some(b"&gt;"),
+        b'"' => Some(b"&quot;"),
+        b'\'' => Some(b"&#39;"),
+        _ => None,
+    }
+}
+
+/// Ruby's `CGI.escapeHTML`, which works on bytes and so takes what is not valid text.
+pub fn escape_html(bytes: &[u8]) -> Vec<u8> {
+    let mut escaped = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        match html_entity(byte) {
+            Some(entity) => escaped.extend_from_slice(entity),
+            None => escaped.push(byte),
+        }
+    }
+    escaped
 }
 
 /// Ruby's whitespace for `strip`, `lstrip` and `rstrip`: the ASCII blanks and NUL.
@@ -313,6 +426,25 @@ pub fn is_strip_byte(byte: u8) -> bool {
 /// Ruby's `\s` in a regular expression, which leaves NUL out.
 pub fn is_space_byte(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | b' ')
+}
+
+/// Ruby's `[[:space:]]` in a regular expression over Unicode text: the characters with the
+/// White_Space property. A zero-width space is not one of them.
+pub fn is_space_char(c: char) -> bool {
+    matches!(
+        c,
+        '\t'..='\r'
+            | ' '
+            | '\u{85}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+    )
 }
 
 pub fn lstrip(bytes: &[u8]) -> &[u8] {
@@ -364,6 +496,32 @@ pub fn strip_text(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_and_last_character_are_those_of_the_whole_reading() {
+        // Every string of up to four of these bytes: ASCII, continuations, leads of each
+        // width, and bytes that start nothing.
+        let alphabet =
+            [b'a', 0x80, 0xA9, 0xBF, 0xC3, 0xE2, 0x82, 0xAC, 0xED, 0xF0, 0x9F, 0x98, 0xFF];
+        let mut texts: Vec<Vec<u8>> = vec![Vec::new()];
+        for _ in 0..4 {
+            let longer: Vec<Vec<u8>> = texts
+                .iter()
+                .flat_map(|text| {
+                    alphabet.iter().map(move |&byte| [text.as_slice(), &[byte]].concat())
+                })
+                .collect();
+            texts.extend(longer);
+        }
+        for bytes in texts {
+            for encoding in [Encoding::Utf8, Encoding::Binary] {
+                let text = Str::from_bytes(bytes.clone(), encoding);
+                let chars = text.chars();
+                assert_eq!(text.first_char(), chars.first().copied(), "{bytes:x?}");
+                assert_eq!(text.last_char(), chars.last().copied(), "{bytes:x?}");
+            }
+        }
+    }
 
     #[test]
     fn length_follows_the_encoding() {
