@@ -308,7 +308,11 @@ caller and in what `include` renders.
   No tag writes the globals. They are Liquid's static environments, and `render` partials see them.
   `self` is not a variable unless something is set under that name: it resolves to an object
   that looks its keys up as variables, so `self.title` is `title`, and it prints as
-  `Liquid::SelfDrop`. Each step asks the globals once, as any lookup does.
+  `Liquid::SelfDrop`. Each step asks the globals once, as any lookup does. Its variables are
+  those of the frame that made it, also once it is handed to a partial. Whether a name it
+  does not have is an error under strict variables is said by the frame that looks the name
+  up, as for any other value: nil in a partial that `render` renders, an error in the
+  template and in what `include` renders.
 - **Memory.** `cx.state::<T>()` is a tag's own state, per frame: empty inside `render`, shared
   with `include`. `cx.register::<T>()` reads a host value (`Any + Send + Sync`, not a Liquid
   value) from any frame. Templates cannot see registers.

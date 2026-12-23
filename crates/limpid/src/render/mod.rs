@@ -597,9 +597,14 @@ impl Object for SelfDrop {
     /// what it holds. The reference turns an undefined-variable error from the second into nil,
     /// which only its first-environment rule for strict variables can raise, and limpid does
     /// not have that rule.
+    ///
+    /// The variables are those of the frame `self` was made in. Whether a name it does not
+    /// have is an error is another frame's to say: the one that looks the name up, as the
+    /// reference's lookup asks the context it is evaluated in. So the `self` of a strict
+    /// template is not strict in a partial that `render` renders with it.
     fn get(&self, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
         match cx.resolve(self.depth, key)? {
-            None if cx.frame(self.depth).strict_variables => {
+            None if cx.strict_variables() => {
                 let key = value::to_s(key, cx)?;
                 Err(undefined_variable(&key.to_string_lossy()))
             }

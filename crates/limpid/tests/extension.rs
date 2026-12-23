@@ -1699,6 +1699,109 @@ fn a_render_partial_keeps_the_registers_and_the_renderer_and_not_the_other_optio
     assert_eq!(seen.lock().unwrap().len(), 3);
 }
 
+/// What Ruby Liquid answers for `self` under strict variables. `self` keeps the variables of
+/// the context it was made in, and whether a name it does not have is an error is asked of
+/// the context that looks the name up (`VariableLookup#evaluate`): the caller's `self` handed
+/// to a partial that `render` renders is not strict there, and it is in an included one.
+#[test]
+fn self_is_strict_by_the_frame_that_looks_a_name_up_on_it() {
+    let partials: HashMap<String, String> = [
+        ("sp", "[{{ s.missing }}{{ s.a }}{{ s['nope'] }}]"),
+        ("own", "[{{ self.missing }}{{ missing }}{{ self.a }}]"),
+        ("deep", "<{% render 'sp', s: s %}>"),
+        ("mk", "{% assign v = 'V' %}{% render 'sp2', s: self %}"),
+        ("sp2", "[{{ s.v }}{{ s.missing }}{{ s.a }}]"),
+        ("dn", "[{{ s.d.title }}{{ s.d.nothing }}]"),
+        ("chain", "[{{ s.a.missing }}]"),
+        ("cmd", "[{{ s.size }}{{ s.first }}]"),
+        ("isp", "({% include 'sp' %})"),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name.to_string(), source.to_string()))
+    .collect();
+    let env = Environment::builder().partials(partials).build();
+    let globals = Value::hash([
+        ("a", Value::str("A")),
+        ("n", Value::Nil),
+        ("d", Value::object(Titled)),
+        ("size", Value::str("SZ")),
+    ]);
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("index".to_string()),
+        ..ParseOptions::default()
+    };
+    let strict = |mode| RenderOptions { mode, strict_variables: true, ..Default::default() };
+    // The output and every error recorded in inline mode, and what raise mode gives.
+    let run = |source: &str| {
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template.render(&globals, strict(RenderMode::Inline)).unwrap();
+        let errors: Vec<String> = rendered.errors.iter().map(Error::to_string).collect();
+        let raised = match template.render(&globals, strict(RenderMode::Raise)) {
+            Ok(rendered) => String::from_utf8(rendered.output).unwrap(),
+            Err(error) => format!("RAISED {error}"),
+        };
+        (String::from_utf8(rendered.output).unwrap(), errors.join(" ; "), raised)
+    };
+    let clean = |text: &str| (text.to_string(), String::new(), text.to_string());
+    // Errors recorded, of which raise mode raises the first.
+    let failing = |text: &str, errors: &[String]| {
+        (text.to_string(), errors.join(" ; "), format!("RAISED {}", errors[0]))
+    };
+    let variable =
+        |name: &str, key: &str| format!("Liquid error ({name} line 1): undefined variable {key}");
+    let method =
+        |name: &str, key: &str| format!("Liquid error ({name} line 1): undefined method {key}");
+
+    // In the template that made it, a name `self` does not have is an error.
+    assert_eq!(
+        run("[{{ self.missing }}{{ self['nope'] }}{{ self.a }}{{ self.n }}]|ok"),
+        failing("[A]|ok", &[variable("index", "missing"), variable("index", "nope")])
+    );
+    // Handed to a partial that `render` renders it is nil there, however it got there.
+    assert_eq!(run("{% render 'sp', s: self %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% render 'sp' with self as s %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% render 'sp' for self as s %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% assign s = self %}{% render 'sp', s: s %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% render 'deep', s: self %}|ok"), clean("<[A]>|ok"));
+    assert_eq!(run("{% render 'cmd', s: self %}|ok"), clean("[SZ]|ok"));
+    assert_eq!(run("{% render 'dn', s: self %}|ok"), clean("[T]|ok"));
+    assert_eq!(run("{% render 'chain', s: self %}|ok"), clean("[]|ok"));
+    // The partial's own `self` is not strict either, and it has what the partial assigned.
+    assert_eq!(run("{% render 'own' %}|ok"), clean("[A]|ok"));
+    assert_eq!(run("{% render 'mk' %}|ok"), clean("[VA]|ok"));
+    // The same `self` is strict again where the template looks a name up on it, and an
+    // argument of `render` is looked up where it was written.
+    assert_eq!(
+        run("{% assign s = self %}{% render 'sp', s: s %}|[{{ s.missing }}]|ok"),
+        failing("[A]|[]|ok", &[variable("index", "missing")])
+    );
+    assert_eq!(
+        run("{% render 'sp', s: self.missing %}|ok"),
+        failing("|ok", &[variable("index", "missing")])
+    );
+    // An included partial shares its caller's context, and there it is an error.
+    let both = [variable("sp", "missing"), variable("sp", "nope")];
+    assert_eq!(run("{% include 'sp', s: self %}|ok"), failing("[A]|ok", &both));
+    assert_eq!(run("{% assign s = self %}{% include 'isp' %}|ok"), failing("([A])|ok", &both));
+    assert_eq!(
+        run("{% include 'own' %}|ok"),
+        failing("[A]|ok", &[variable("own", "missing"), variable("own", "missing")])
+    );
+    assert_eq!(
+        run("{% include 'cmd', s: self %}|ok"),
+        failing("[SZ]|ok", &[variable("cmd", "first")])
+    );
+    assert_eq!(
+        run("{% include 'dn', s: self %}|ok"),
+        failing("[T]|ok", &[method("dn", "nothing")])
+    );
+    assert_eq!(
+        run("{% include 'chain', s: self %}|ok"),
+        failing("[]|ok", &[variable("chain", "missing")])
+    );
+}
+
 #[test]
 fn an_error_renderer_decides_what_an_inline_error_writes() {
     let env = Environment::builder().build();
