@@ -54,7 +54,9 @@ def main():
     failing = {f["name"] for f in report["failures"]}
     totals = report["totals"]
     total = totals["passed"] + totals["failed"] + totals["errors"]
-    print(f"passed {totals['passed']} of {total} ({100 * totals['passed'] / total:.1f}%), "
+    # Cut, not rounded: one failing spec in five thousand must not read as 100.0%.
+    percent = 1000 * totals["passed"] // total / 10
+    print(f"passed {totals['passed']} of {total} ({percent:.1f}%), "
           f"complexity cleared {report['max_complexity_reached']} of {report['max_possible_complexity']}")
 
     if mode == "--init":

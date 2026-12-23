@@ -30,7 +30,8 @@ impl Partial {
 /// Where `{% include %}` and `{% render %}` find their templates.
 pub trait Partials: Send + Sync {
     /// Loads the partial `name`. The engine asks once per name and parse mode in a render and
-    /// caches the result for the rest of it.
+    /// caches the result for the rest of it. A load that fails, or whose source does not
+    /// parse, is not remembered: it is asked for again at each use.
     ///
     /// `options` are those of the template being rendered, with `name` set to the partial's
     /// name. A host that parses the source itself parses with them, after replacing `name`

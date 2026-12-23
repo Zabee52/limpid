@@ -346,7 +346,7 @@ impl Iterator for Occurrences<'_> {
 }
 
 /// The first place `needle` occurs in `haystack`: at the start when it is empty. The one
-/// substring search of the engine, which reads the haystack once ([`Occurrences`]).
+/// substring search of the engine, which reads the haystack once (`Occurrences`).
 pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     match needle {
         [] => Some(0),
