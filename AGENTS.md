@@ -271,12 +271,44 @@ need one: a spec that still fails with `the spec server cannot rebuild a CLASS`,
 test filter such as `json`, is not yours to clear, and your report names it instead. Such a
 spec passes once both sides have landed, and the merger's prune takes it off the list.
 
+## Issues and pull requests
+
+Every change starts as an issue and lands through a pull request that names it, so that what was
+done and why each judgment was made can be followed later.
+
+1. **Issue first.** Before a change there is an issue that says what is wrong or missing, the
+   smallest case that shows it (Ruby's answer and limpid's when it is a difference), and what
+   would close it. Search before filing: `gh issue list --state all --search "words"`.
+2. **One branch per issue**, named `<issue number>-<a-few-words>`.
+3. **A pull request that closes it.** Its body begins with `Closes #N` and follows
+   `.github/pull_request_template.md`: the rules that changed, then the last lines of
+   `scripts/gate` and the score lines of `scripts/known-failures` as run on the branch's tip.
+4. **Judgment goes on the record.** What was chosen over what and why, what was left out and
+   what was not verified are written in the issue or the pull request, not only in a commit
+   message. A finding that will not be fixed keeps its reason: in the pull request when its
+   review raised the finding, otherwise as an issue closed as not planned. Something found on
+   the way that the pull request does not fix is a new issue, linked from it.
+5. **Squash and merge** once the gate passes on the tip and every finding of the review is
+   fixed, filed as an issue, or declined with its reason in the pull request. `dev` gets one
+   commit per pull request: its subject is the pull request's title, so the title says what
+   changed, and its body lists the branch's commits, which stay readable on the pull request.
+   Refer to a change by its issue or pull request number. A branch commit's SHA is not in
+   `dev`'s history. Nothing is pushed to `dev` directly.
+
+Labels say what kind of work an issue is: `conformance` (makes specs pass), `difference`
+(differs from Ruby where no spec looks), `robustness` (panics, hangs, limits, speed),
+`host-api` (the API a host builds on), `spec-bridge`, `tooling` (gate, scripts, documents,
+process), `review-finding` (found by a reviewer rather than by a spec) and `decision` (records a
+judgment not to do something).
+
 ## Working in parallel
 
-Each task runs in its own git worktree on its own branch, cut from `dev`:
+Each issue is worked in its own git worktree on its own branch, named as above and cut from
+`origin/dev`. Pull requests merge on GitHub, so a local `dev` is behind until someone moves it:
 
 ```sh
-git worktree add ../limpid-wt/<task> -b <task> dev
+git fetch origin
+git worktree add ../limpid-wt/<branch> -b <branch> --no-track origin/dev
 ```
 
 The worktree builds into its own `target/` and borrows the installed gems from the main checkout,
@@ -300,4 +332,5 @@ scripts/gate                       # a spec only one side fixed must pass in the
 After a merge the merger runs `scripts/known-failures --prune` once more, because a spec that
 needed two branches passes only now.
 
-Commit on your branch. Do not push, and do not merge into `dev` yourself.
+Commit on your branch. Do not push, and do not merge into `dev` yourself: the coordinator files
+the issues, opens the pull request for your branch and merges it.
