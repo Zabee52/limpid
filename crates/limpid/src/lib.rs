@@ -108,8 +108,9 @@ impl Environment {
         self.registry.filters.get(name).cloned()
     }
 
-    /// The names tags are registered under, in no order. `liquid` is not among them: it
-    /// belongs to the parser ([`EnvironmentBuilder::tag`]).
+    /// The names tags are registered under, in no order. `liquid` is not among the standard
+    /// ones, since it belongs to the parser. A tag a host registers under that name is listed
+    /// here, and is never called ([`EnvironmentBuilder::tag`]).
     pub fn tag_names(&self) -> impl Iterator<Item = &str> {
         self.registry.tags.keys().map(String::as_str)
     }

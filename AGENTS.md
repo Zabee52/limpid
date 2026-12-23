@@ -20,9 +20,11 @@ lists them: add a row with the rule.
 | `Range#include?` takes a range and answers `cover?` | `value::contains` | `condition.rb` |
 | `Time#<=>` and `Date#<=>` coerce: a Time has an order with a Date and with a number, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb` |
 | `Date#inspect` is `Mon, 01 Jan 2024` | `value/time.rs` | `inspect.rb` |
-| `String#first` and `last` exist, so the lookups `.first` and `.last` answer on a string | `value/access.rs` | `string.rb` |
 | A string marked `html_safe` (a `SafeBuffer`) escapes what is joined to it, and a piece of it stays marked | `value/str.rs` | `string.rb` |
 | In the bridge: `to_json` escapes `<`, `>`, `&` and has its own forms of a time, a date, a decimal and a plain object; `BigDecimal#to_s` is plain notation; every object answers `html_safe?` | `crates/spec-server` | `drop.rb`, `string.rb` |
+
+`.first` and `.last` on a string are not in the table: Liquid's own lookup answers them
+(`variable_lookup.rb`), with the same characters where ActiveSupport is not loaded.
 
 One thing ActiveSupport does is not followed, and a probe will show it:
 - A Time against a string. ActiveSupport parses the string as a `DateTime`, so

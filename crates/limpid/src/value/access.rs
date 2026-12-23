@@ -50,8 +50,10 @@ pub fn lookup(
     Ok(match (name, object) {
         (b"size", Value::Float(_) | Value::Nil | Value::Bool(_)) => None,
         (b"size", _) => Some(size(object, cx)?),
-        // ActiveSupport's `String#first` and `last` cut the string, so the empty string gives
-        // itself, where the filters give a new one.
+        // Liquid's lookup answers `first` and `last` on a string with a character. In the
+        // reference ActiveSupport's `String#first` and `last` answer before it, with the same
+        // characters: they cut the string, so the empty string gives itself, html safe mark
+        // and all, where the filters give a new one.
         (b"first" | b"last", Value::Str(text)) if text.is_empty() => Some(object.clone()),
         (b"first", Value::Array(_) | Value::Hash(_) | Value::Str(_) | Value::Range(_)) => {
             Some(first(object, cx)?)

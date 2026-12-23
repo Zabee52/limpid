@@ -487,7 +487,9 @@ pub(crate) fn temporal_key_hash(value: &Value, hasher: &mut impl Hasher) -> bool
 /// Ruby's `Time#to_a`, which is what an array filter iterates when it is given a time
 /// (`Array(time)`): seconds, minutes, hour, day, month, year, day of the week, day of the
 /// year, whether daylight saving is on, and the zone's name. A date has no `to_a` and is one
-/// item. The engine has no zone rules, so daylight saving is never on.
+/// item. Daylight saving is never on here: a time holds its offset and the name of its zone,
+/// and a host's rules ([`ZoneRules`]) give no more than those for an instant, so the engine
+/// cannot tell a summer time. Ruby answers true for a local time in one.
 pub(crate) fn time_to_a(value: &Value) -> Option<Vec<Value>> {
     let time = value.downcast::<Time>()?;
     let fields = &time.fields;

@@ -105,11 +105,11 @@ error, and the filter is unknown to the engine.
    bounded when parsing, by Liquid's depth limit, and when rendering, by that limit and by a
    count of nested body renders that fails before the native stack can. Liquid's own resource
    limits are implemented as Liquid defines them. Four bounds are limpid's own, where Ruby
-   has none and answers: 100 levels of brackets in a lookup or of `liquid` inside `liquid`
-   (`Nesting too deep`), 256 levels of two distinct collections compared or ordered (the
-   same error), an integer or decimal of 10,800 digits and a range of more than 1,048,576
-   items spread by a filter (`Memory limits exceeded`). `tools fuzz` of liquid-spec can
-   reach each of them. Parsing reads a template once: a scanner
+   has none and answers: 100 levels of brackets in a lookup, of a range inside a range or of
+   `liquid` inside `liquid` (`Nesting too deep`), 256 levels of two distinct collections
+   compared or ordered (the same error), an integer or decimal of 10,800 digits and a range
+   of more than 1,048,576 items spread by a filter (`Memory limits exceeded`). `tools fuzz` of
+   liquid-spec can reach each of them. Parsing reads a template once: a scanner
    resumes after the text it just read instead of starting again one byte later, so time grows
    with the length and not with its square. `tests/never_panics.rs` feeds the engine random,
    mutated and endlessly nested templates and requires each to return, and parses 200 KB of
