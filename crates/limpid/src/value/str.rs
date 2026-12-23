@@ -155,6 +155,37 @@ impl Str {
         out
     }
 
+    /// The first of [`Str::chars`], found without reading the rest of the string.
+    pub fn first_char(&self) -> Option<&[u8]> {
+        let first = *self.bytes.first()?;
+        let whole = match first {
+            _ if self.encoding != Encoding::Utf8 => 1,
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 1,
+        };
+        let valid = self.bytes.get(..whole).filter(|bytes| std::str::from_utf8(bytes).is_ok());
+        valid.or_else(|| self.bytes.get(..1))
+    }
+
+    /// The last of [`Str::chars`], found without reading the rest of the string. A sequence
+    /// can only start on its lead byte, so the bytes that end the string are one character
+    /// when they are a whole sequence, and the last byte is one otherwise.
+    pub fn last_char(&self) -> Option<&[u8]> {
+        let len = self.bytes.len();
+        let last = self.bytes.get(len.checked_sub(1)?..)?;
+        if self.encoding != Encoding::Utf8 {
+            return Some(last);
+        }
+        let sequence = (2..=4usize).find_map(|width| {
+            let bytes = self.bytes.get(len.checked_sub(width)?..)?;
+            std::str::from_utf8(bytes).ok().filter(|text| text.chars().count() == 1)?;
+            Some(bytes)
+        });
+        Some(sequence.unwrap_or(last))
+    }
+
     /// Ruby's `String#length`.
     pub fn char_len(&self) -> usize {
         match self.as_str() {
@@ -465,6 +496,32 @@ pub fn strip_text(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_and_last_character_are_those_of_the_whole_reading() {
+        // Every string of up to four of these bytes: ASCII, continuations, leads of each
+        // width, and bytes that start nothing.
+        let alphabet =
+            [b'a', 0x80, 0xA9, 0xBF, 0xC3, 0xE2, 0x82, 0xAC, 0xED, 0xF0, 0x9F, 0x98, 0xFF];
+        let mut texts: Vec<Vec<u8>> = vec![Vec::new()];
+        for _ in 0..4 {
+            let longer: Vec<Vec<u8>> = texts
+                .iter()
+                .flat_map(|text| {
+                    alphabet.iter().map(move |&byte| [text.as_slice(), &[byte]].concat())
+                })
+                .collect();
+            texts.extend(longer);
+        }
+        for bytes in texts {
+            for encoding in [Encoding::Utf8, Encoding::Binary] {
+                let text = Str::from_bytes(bytes.clone(), encoding);
+                let chars = text.chars();
+                assert_eq!(text.first_char(), chars.first().copied(), "{bytes:x?}");
+                assert_eq!(text.last_char(), chars.last().copied(), "{bytes:x?}");
+            }
+        }
+    }
 
     #[test]
     fn length_follows_the_encoding() {

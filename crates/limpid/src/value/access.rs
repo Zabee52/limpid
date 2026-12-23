@@ -270,7 +270,7 @@ pub fn size(value: &Value, cx: &mut Context) -> Result<Value, Error> {
 /// `[]` does, or a new empty string. A hash gives its first pair.
 pub fn first(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     Ok(match value {
-        Value::Str(s) => Value::Str(s.chars().first().map_or_else(Str::empty, |c| s.piece(*c))),
+        Value::Str(s) => Value::Str(s.first_char().map_or_else(Str::empty, |c| s.piece(c))),
         Value::Array(items) => items.first().cloned().unwrap_or(Value::Nil),
         Value::Hash(hash) => match hash.first() {
             Some((key, value)) => Value::array([key.clone(), value.clone()]),
@@ -286,7 +286,7 @@ pub fn first(value: &Value, cx: &mut Context) -> Result<Value, Error> {
 /// What the `last` filter gives. A hash has no last.
 pub fn last(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     Ok(match value {
-        Value::Str(s) => Value::Str(s.chars().last().map_or_else(Str::empty, |c| s.piece(*c))),
+        Value::Str(s) => Value::Str(s.last_char().map_or_else(Str::empty, |c| s.piece(c))),
         Value::Array(items) => items.last().cloned().unwrap_or(Value::Nil),
         Value::Range(range) => range.end.clone().map_or(Value::Nil, Value::Int),
         Value::Object(_) if is_self(value) => Value::Nil,
