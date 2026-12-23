@@ -279,26 +279,37 @@ spec passes once both sides have landed, and the merger's prune takes it off the
 ## Issues and pull requests
 
 Every change starts as an issue and lands through a pull request that names it, so that what was
-done and why each judgment was made can be followed later.
+done and why each judgment was made can be followed later. The order is fixed: issue, pushed
+branch, pull request, review, report. A step waits for the one before it.
 
-1. **Issue first.** Before a change there is an issue that says what is wrong or missing, the
+1. **Issue.** Before a change there is an issue that says what is wrong or missing, the
    smallest case that shows it (Ruby's answer and limpid's when it is a difference), and what
    would close it. Search before filing: `gh issue list --state all --search "words"`.
-2. **One branch per issue**, named `<issue number>-<a-few-words>`.
-3. **A pull request that closes it.** Its body begins with `Closes #N` and follows
+2. **Branch, pushed.** One branch per issue, named `<issue number>-<a-few-words>` and cut from
+   `origin/dev`. It is pushed when `scripts/gate` passes on its tip.
+3. **Pull request.** Its body begins with `Closes #N` and follows
    `.github/pull_request_template.md`: the rules that changed, then the last lines of
    `scripts/gate` and the score lines of `scripts/known-failures` as run on the branch's tip.
-4. **Judgment goes on the record.** What was chosen over what and why, what was left out and
-   what was not verified are written in the issue or the pull request, not only in a commit
-   message. A finding that will not be fixed keeps its reason: in the pull request when its
-   review raised the finding, otherwise as an issue closed as not planned. Something found on
-   the way that the pull request does not fix is a new issue, linked from it.
-5. **Squash and merge** once the gate passes on the tip and every finding of the review is
-   fixed, filed as an issue, or declined with its reason in the pull request. `dev` gets one
-   commit per pull request: its subject is the pull request's title, so the title says what
-   changed, and its body lists the branch's commits, which stay readable on the pull request.
-   Refer to a change by its issue or pull request number. A branch commit's SHA is not in
-   `dev`'s history. Nothing is pushed to `dev` directly.
+4. **Review.** A reader who did not write the change reads the whole diff of the open pull
+   request: what is wrong, and what could be simpler. Each finding is then checked against the
+   code (true, partly true or false) and weighed (fix now, file for later, or not worth it and
+   why). Reading the branch before its pull request is open does not replace the review.
+5. **Report.** The result goes to the maintainer as one report: the gate and score lines, and
+   every finding with its check and what is proposed for it. Nothing is fixed, merged or closed
+   between the review and the report.
+
+**Squash and merge** once the gate passes on the tip and every finding of the review is fixed,
+filed as an issue, or declined with its reason in the pull request. `dev` gets one commit per
+pull request: its subject is the pull request's title, so the title says what changed, and its
+body lists the branch's commits, which stay readable on the pull request. Refer to a change by
+its issue or pull request number. A branch commit's SHA is not in `dev`'s history. Nothing is
+pushed to `dev` directly.
+
+**Judgment goes on the record.** What was chosen over what and why, what was left out and what
+was not verified are written in the issue or the pull request, not only in a commit message. A
+finding that will not be fixed keeps its reason: in the pull request when its review raised the
+finding, otherwise as an issue closed as not planned. Something found on the way that the pull
+request does not fix is a new issue, linked from it.
 
 Labels say what kind of work an issue is: `conformance` (makes specs pass), `difference`
 (differs from Ruby where no spec looks), `robustness` (panics, hangs, limits, speed),
@@ -338,4 +349,5 @@ After a merge the merger runs `scripts/known-failures --prune` once more, becaus
 needed two branches passes only now.
 
 Commit on your branch. Do not push, and do not merge into `dev` yourself: the coordinator files
-the issues, opens the pull request for your branch and merges it.
+the issue before your work starts, pushes your branch, opens its pull request, has it reviewed,
+reports the result and merges it.
