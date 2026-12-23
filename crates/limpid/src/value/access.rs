@@ -50,6 +50,9 @@ pub fn lookup(
     Ok(match (name, object) {
         (b"size", Value::Float(_) | Value::Nil | Value::Bool(_)) => None,
         (b"size", _) => Some(size(object, cx)?),
+        // ActiveSupport's `String#first` and `last` cut the string, so the empty string gives
+        // itself, where the filters give a new one.
+        (b"first" | b"last", Value::Str(text)) if text.is_empty() => Some(object.clone()),
         (b"first", Value::Array(_) | Value::Hash(_) | Value::Str(_) | Value::Range(_)) => {
             Some(first(object, cx)?)
         }
@@ -263,10 +266,11 @@ pub fn size(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     })
 }
 
-/// What the `first` filter gives. A string gives its first character, a hash its first pair.
+/// What the `first` filter gives. A string gives its first character, cut out of it as Ruby's
+/// `[]` does, or a new empty string. A hash gives its first pair.
 pub fn first(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     Ok(match value {
-        Value::Str(s) => Value::Str(s.chars().first().map_or_else(Str::empty, |c| s.derive(*c))),
+        Value::Str(s) => Value::Str(s.chars().first().map_or_else(Str::empty, |c| s.piece(*c))),
         Value::Array(items) => items.first().cloned().unwrap_or(Value::Nil),
         Value::Hash(hash) => match hash.first() {
             Some((key, value)) => Value::array([key.clone(), value.clone()]),
@@ -282,7 +286,7 @@ pub fn first(value: &Value, cx: &mut Context) -> Result<Value, Error> {
 /// What the `last` filter gives. A hash has no last.
 pub fn last(value: &Value, cx: &mut Context) -> Result<Value, Error> {
     Ok(match value {
-        Value::Str(s) => Value::Str(s.chars().last().map_or_else(Str::empty, |c| s.derive(*c))),
+        Value::Str(s) => Value::Str(s.chars().last().map_or_else(Str::empty, |c| s.piece(*c))),
         Value::Array(items) => items.last().cloned().unwrap_or(Value::Nil),
         Value::Range(range) => range.end.clone().map_or(Value::Nil, Value::Int),
         Value::Object(_) if is_self(value) => Value::Nil,

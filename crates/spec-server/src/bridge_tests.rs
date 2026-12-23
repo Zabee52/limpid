@@ -214,6 +214,26 @@ fn a_reference_counts_an_object_with_a_base_once_and_a_string_subclass_not_at_al
 }
 
 #[test]
+fn a_safe_buffer_arrives_html_safe() {
+    let buffer = |ivars: serde_json::Value| json!({ "_ruby_type": "Object", "class": "ActiveSupport::SafeBuffer", "ivars": ivars, "base": "<i>" });
+    let env = json!({
+        "buffer": buffer(json!([])),
+        "cleared": buffer(json!([["html_unsafe", true]])),
+        // liquid-spec's stand-in, which a process that has not loaded ActiveSupport sends.
+        "stand_in": { "_ruby_type": "Object", "class": "SafeString", "ivars": [], "base": "<b>" },
+        "plain": "<p>",
+    });
+    let asked = "{{ buffer | html_safe_in_ruby? }}|{{ cleared | html_safe_in_ruby? }}|{{ stand_in | html_safe_in_ruby? }}|{{ plain | html_safe_in_ruby? }}|{{ 1 | html_safe_in_ruby? }}|{{ nil | html_safe_in_ruby? }}";
+    assert_eq!(output(&env, asked), "true|false|true|false|true|false");
+    // What is joined to one is escaped, by the engine's `append` and by a test filter's `+`.
+    assert_eq!(
+        output(&env, "{{ buffer | append: '&' }}|{{ stand_in | fakey | append: '&' }}"),
+        "<i>&amp;|<b> (fake)&amp;"
+    );
+    assert_eq!(output(&env, "{{ cleared | append: '&' }}|{{ plain | append: '&' }}"), "<i>&|<p>&");
+}
+
+#[test]
 fn a_reference_that_points_nowhere_fails_only_when_used() {
     let env = json!({ "a": [1, { "_ruby_type": "Circular", "up": 5 }], "b": { "_ruby_type": "Circular" } });
     assert_eq!(output(&env, "{{ a[0] }}"), "1");

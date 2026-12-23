@@ -251,6 +251,22 @@ fn a_lazy_object_is_asked_only_for_what_the_template_reads() {
 }
 
 #[test]
+fn a_host_hands_in_a_string_that_is_html_already() {
+    // What a Rails host has as a SafeBuffer: text joined to it is escaped, a piece of it is
+    // html safe too, and a filter that rewrites it gives an ordinary string.
+    let markup = Value::Str(Str::new("<b>&amp;</b>").html_safe());
+    let globals = Value::hash([(Value::str("markup"), markup)]);
+    let source = "{{ markup | append: '<&>' }}|{{ markup | truncate: 6, '>' }}|{{ markup | upcase | append: '<' }}";
+    let out = render(&environment(), source, &globals, RenderOptions::default());
+    assert_eq!(out, "<b>&amp;</b>&lt;&amp;&gt;|<b>&a&gt;|<B>&AMP;</B><");
+
+    let piece = Str::new("<i>").html_safe().piece(&b"<"[..]);
+    assert!(piece.is_html_safe() && !piece.rewritten().is_html_safe());
+    assert!(!Str::new("<i>").is_html_safe());
+    assert_eq!(value::concat(&piece, &Str::new("<")).unwrap().as_bytes(), b"<&lt;");
+}
+
+#[test]
 fn a_host_filter_takes_positional_and_keyword_arguments() {
     assert_eq!(plain("{{ 1250 | money }}"), "12.50 USD");
     assert_eq!(plain("{{ 1250 | money: 'EUR' }}"), "12.50 EUR");

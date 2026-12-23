@@ -9,13 +9,12 @@ That adapter (`examples/liquid_ruby.rb` in the gem) loads ActiveSupport, so the 
 Ruby Liquid with ActiveSupport loaded, which is how Shopify runs it, and `scripts/versus` loads
 it too. ActiveSupport changes what Ruby answers: `blank?` of a string goes by Unicode's white
 space, a range includes a range, a Time has an order with a number and with a Date,
-`Date#inspect` is `Mon, 01 Jan 2024`. The engine follows it in all of these. Two things
-ActiveSupport does are not followed, and a probe will show them:
+`Date#inspect` is `Mon, 01 Jan 2024`, and a string marked `html_safe` (a `SafeBuffer`) escapes
+what is joined to it. The engine follows it in all of these. One thing ActiveSupport does is
+not followed, and a probe will show it:
 - A Time against a string. ActiveSupport parses the string as a `DateTime`, so
   `{% if time > '2024-01-01' %}` answers where the engine raises `comparison of Time with
   String failed`, as plain Ruby does.
-- `ActiveSupport::SafeBuffer`. A string marked `html_safe` escapes what is joined to it. The
-  engine has no such string, which is the one spec in `spec/known_failures.txt`.
 
 ## The loop
 
@@ -62,7 +61,7 @@ name it in your report instead.
 - **`spec/known_failures.txt` only shrinks.** Remove a name in the commit that makes its spec pass
   (`scripts/known-failures --prune`). A spec that starts failing is a regression: fix it.
   liquid-spec matches the list by name, and a few names belong to two specs
-  (`slice_negative_index` and `slice_out_of_bounds` among the failing ones). While one of such a
+  (`slice_negative_index` and `slice_out_of_bounds` are such names). While one of such a
   pair passes and the other fails, the gate fails either way, so make both pass in one change.
 - **One rule, one place.** How a value prints, compares, converts and iterates is decided in
   `value/`. What kind an error has, how it prints and what becomes of it is decided in

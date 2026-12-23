@@ -143,6 +143,10 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `value/` and nothing else assumes UTF-8. The tag shows in Ruby Liquid, where
   `{{ 'é' | base64_encode | base64_decode | size }}` is 2, so length, character filters, equality
   and concatenation follow it, even on bytes that are not valid text. `Output` is such a string.
+  A string may be marked html safe (`Str::html_safe`), which is ActiveSupport's `SafeBuffer`:
+  the rule for what keeps the mark and what is escaped on the way into such a string is in
+  `value/str.rs` (`concat`, `piece`, `rebuilt`, `rewritten`), and a filter that returns its
+  input unchanged where Ruby would build a new string says so with `rewritten`.
 - **Numbers.** An integer has any size: operations promote and never wrap, and a result that fits
   is small again. A float is an `f64`, printed the way Ruby's `Float#to_s` prints it. Math
   filters compute exactly, integers as integers and anything with a float or a decimal string as
