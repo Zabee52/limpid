@@ -21,6 +21,10 @@ require "json"
 require "liquid/spec/cli/adapter_dsl"
 require "liquid/spec/json_rpc/adapter"
 require "liquid/spec/lazy_spec"
+# liquid-spec's runner loads its test drops and test filters once the adapter is set up
+# (AdapterRunner#ensure_setup!), so the reference of a spec has them, and this one has them too:
+# `json` and its relatives are filters on both sides, and a case can name `ToSDrop`.
+require "liquid/spec/deps/liquid_ruby"
 
 root = File.expand_path("..", __dir__)
 load File.join(root, "spec/adapter.rb")

@@ -1,5 +1,4 @@
 # liquid-spec's test drops and test filters, which the spec server ports.
-require "liquid/spec/deps/liquid_ruby"
 
 [
   # `sort`, `min` and `max` of an Enumerable drop are Ruby's, and so is the error they raise:

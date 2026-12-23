@@ -1,6 +1,4 @@
 # Array filters.
-require "liquid/spec/deps/liquid_ruby"
-
 noon = Time.utc(2024, 2, 29, 13, 5, 9)
 in_seoul = Time.new(2024, 2, 29, 22, 5, 9, "+09:00")
 day = Date.new(2024, 2, 29)
