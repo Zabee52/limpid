@@ -52,9 +52,14 @@ impl BigDecimal {
         Value::object(BigDecimal { plain: plain.to_string(), scientific: scientific.to_string() })
     }
 
-    /// `to_s`, which is what the `json` filter writes for one.
-    pub fn scientific(&self) -> &str {
-        &self.scientific
+    /// `to_s` as ActiveSupport has it, which is what the `json` filter writes for one.
+    pub fn plain(&self) -> &str {
+        &self.plain
+    }
+
+    /// Whether it is a number, and neither a NaN nor an infinity.
+    pub fn is_finite(&self) -> bool {
+        matches!(self.number(), Number::Decimal(_))
     }
 
     fn number(&self) -> Number {

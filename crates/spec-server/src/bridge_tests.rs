@@ -172,7 +172,7 @@ fn a_class_and_a_big_decimal_cross_the_wire() {
     );
     assert_eq!(output(&env, "{{ b }}|{{ h }}|{{ b | plus: 1 }}"), "1.5|{\"x\"=>0.15e1}|2.5");
     assert_eq!(output(&env, "{% if b > 1 %}gt{% endif %}{% if b == 1.5 %}eq{% endif %}"), "gteq");
-    assert_eq!(output(&env, "{{ b | json }}|{{ h | json }}"), "0.15e1|{\"x\":\"0.15e1\"}");
+    assert_eq!(output(&env, "{{ b | json }}|{{ h | json }}"), "1.5|{\"x\":\"1.5\"}");
 }
 
 #[test]
@@ -258,13 +258,19 @@ fn a_test_filter_does_what_its_ruby_source_does() {
 }
 
 #[test]
-fn json_writes_what_the_json_gem_writes() {
+fn json_writes_what_to_json_writes_with_active_support() {
     let symbol = json!({ "_ruby_type": "Symbol", "value": "val" });
     let range = json!({ "_ruby_type": "Range", "begin": 1, "end": 3, "exclude_end": false });
+    let time = json!({ "_ruby_type": "Time", "iso8601": "2024-02-29T13:05:09.000000000Z", "utc_offset": 0, "zone": "UTC" });
+    let date = json!({ "_ruby_type": "Date", "iso8601": "2024-02-29" });
     let env = json!({
         "h": { "_ruby_type": "Hash", "pairs": [["a", [1, null, 2.5, "q\"\n"]], [symbol, symbol], [3, range], [null, true]] },
         "drops": [object("SecurityVictimDrop", json!([])), object("TestEnumerable", json!([])), object("ToLiquidHashObject", json!([]))],
         "nan": { "_ruby_type": "Float", "value": "NaN" },
+        "html": ["<a>&", "\u{2028}\u{2029}"],
+        "times": [time, date, { "_ruby_type": "Hash", "pairs": [[time, date]] }],
+        "plain": [object("FakeDropObject", json!([]))],
+        "twice": { "_ruby_type": "Hash", "pairs": [[1, "a"], ["1", [symbol]]] },
     });
     assert_eq!(
         output(&env, "{{ h | json }}"),
@@ -274,9 +280,28 @@ fn json_writes_what_the_json_gem_writes() {
         output(&env, "{{ drops | json }}"),
         "[{\"error\":\"json not allowed for this object\"},[{\"foo\":1,\"bar\":2},{\"foo\":2,\"bar\":1},{\"foo\":3,\"bar\":3}],{\"name\":\"from_to_liquid\",\"status\":\"ok\"}]"
     );
+    // ActiveSupport's `to_json`: a float that is not finite is null, and what HTML or
+    // JavaScript would read as its own is escaped.
+    assert_eq!(output(&env, "{{ nan | json }}"), "null");
     assert_eq!(
-        raised(&env, "{{ nan | json }}"),
-        ("JSON::GeneratorError".to_string(), "NaN not allowed in JSON".to_string())
+        output(&env, "{{ html | json }}"),
+        "[\"\\u003ca\\u003e\\u0026\",\"\\u2028\\u2029\"]"
+    );
+    // A Time has `to_a`, a Date is its text, and as a key each is its `to_s`.
+    assert_eq!(
+        output(&env, "{{ times | json }}"),
+        "[[9,5,13,29,2,2024,4,60,false,\"UTC\"],\"2024-02-29\",\
+         {\"2024-02-29 13:05:09 UTC\":\"2024-02-29\"}]"
+    );
+    // An object that is no drop is the hash of its instance variables.
+    assert_eq!(output(&env, "{{ plain | json }}"), "[{}]");
+    // Two keys written as one string are the json gem's error, which shows the hash.
+    assert_eq!(
+        raised(&env, "{{ twice | json }}"),
+        (
+            "JSON::GeneratorError".to_string(),
+            "detected duplicate key \"1\" in {1 => \"a\", \"1\" => [\"val\"]}".to_string()
+        )
     );
 }
 

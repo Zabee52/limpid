@@ -28,8 +28,6 @@ use limpid::error::undefined_variable;
 use limpid::value;
 use limpid::{Context, Error, Hash, Object, Str, Value};
 
-use crate::markers::BigDecimal;
-
 /// A Ruby method that takes no argument and gives a `T`.
 pub type Getter<T> = fn(&Instance, &mut Context) -> Result<T, Error>;
 
@@ -137,6 +135,11 @@ impl Instance {
     pub fn ivar(&self, name: &str) -> Value {
         let ivars = self.ivars.lock().unwrap_or_else(PoisonError::into_inner);
         ivars.get_str(name).cloned().unwrap_or(Value::Nil)
+    }
+
+    /// The instance variables as they are now, under their names without the `@`.
+    pub fn ivars(&self) -> Hash {
+        self.ivars.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn set_ivar(&self, name: &str, value: Value) {
@@ -433,13 +436,12 @@ pub fn no_method_for(name: &str, receiver: &str) -> Error {
     Error::internal_with_class("NoMethodError", format!("undefined method '{name}' for {receiver}"))
 }
 
-/// Ruby's own `to_s`, which string interpolation calls: the engine's, and for a `BigDecimal`
-/// the scientific notation that Liquid's `to_s` replaces with the plain one. An array and a
-/// hash print as they inspect.
+/// Ruby's own `to_s`, which string interpolation calls: the engine's. An array and a hash
+/// print as they inspect. A `BigDecimal` is in plain notation here too, which ActiveSupport
+/// makes the default of its `to_s`, and in scientific notation only where it is inspected.
 pub fn ruby_to_s(value: &Value, cx: &mut Context) -> Result<Str, Error> {
     match value {
         Value::Array(_) | Value::Hash(_) => value::ruby_inspect(&as_ruby_inspects(value, 0), cx),
-        other if other.downcast::<BigDecimal>().is_some() => value::inspect(other, cx),
         other => value::ruby_to_s(other, cx),
     }
 }
