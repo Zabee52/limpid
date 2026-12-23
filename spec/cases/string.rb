@@ -9,6 +9,10 @@
   # A search goes on from where a partial match leaves it.
   { t: "{{ s | replace: 'aab', 'x' }}|{{ s | replace_last: 'aab', 'x' }}|{{ s | split: 'aab' | join: ',' }}", env: { "s" => "aaabaaaabaab" } },
 
+  # ActiveSupport gives a string `first` and `last`, which the lookups reach: a character, and
+  # for the empty string the string.
+  { t: "[{{ s.first }}][{{ s.last }}][{{ e.first }}][{{ e.last }}][{{ u.first }}][{{ u.last }}]", env: { "s" => "abc", "e" => "", "u" => "\u00e9t\u00e9" } },
+
   # ActiveSupport's SafeBuffer, the string `html_safe` gives. What Ruby joins to it or puts into
   # it is escaped first, unless that is html safe too, and the result is html safe again.
   { t: "{{ s | append: '<' }}|{{ s | append: s | append: '>' }}|{{ s | append: 1.5 | append: '&' }}", env: { "s" => "a&amp;<b>".html_safe } },

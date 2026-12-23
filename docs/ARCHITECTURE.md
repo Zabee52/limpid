@@ -2,6 +2,9 @@
 
 limpid renders Liquid templates to the same bytes as Shopify's Ruby Liquid. A host program, such
 as a storefront, plugs its own data, filters and tags into it without changing the engine.
+Ruby Liquid here is the reference `AGENTS.md` names, with ActiveSupport loaded: the table there
+lists what that changes, and the sections below say "ActiveSupport's" where a rule is one of
+them.
 
 ## Crates
 

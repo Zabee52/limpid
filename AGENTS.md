@@ -6,15 +6,28 @@ limpid is a Liquid template engine in Rust. It must render the same bytes as Sho
 its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 That adapter (`examples/liquid_ruby.rb` in the gem) loads ActiveSupport, so the reference is
-Ruby Liquid with ActiveSupport loaded, which is how Shopify runs it, and `scripts/versus` loads
-it too. ActiveSupport changes what Ruby answers: `blank?` of a string goes by Unicode's white
-space, a range includes a range, a Time has an order with a number and with a Date,
-`Date#inspect` is `Mon, 01 Jan 2024`, and a string marked `html_safe` (a `SafeBuffer`) escapes
-what is joined to it. The engine follows it in all of these. One thing ActiveSupport does is
-not followed, and a probe will show it:
+Ruby Liquid with ActiveSupport loaded, which is how Shopify runs it. `scripts/versus` asks that
+same reference: it loads ActiveSupport and liquid-spec's test drops and filters, as the
+reference of a spec has them.
+
+ActiveSupport changes what Ruby answers, and the engine follows it. Plain Ruby answers each of
+these differently, so each is held by cases in `spec/cases/`. This table is the one place that
+lists them: add a row with the rule.
+
+| What ActiveSupport changes | Where the rule is | Cases |
+|---|---|---|
+| `String#blank?` goes by Unicode's white space | `value::is_blank` | `condition.rb` |
+| `Range#include?` takes a range and answers `cover?` | `value::contains` | `condition.rb` |
+| `Time#<=>` and `Date#<=>` coerce: a Time has an order with a Date and with a number, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb` |
+| `Date#inspect` is `Mon, 01 Jan 2024` | `value/time.rs` | `inspect.rb` |
+| `String#first` and `last` exist, so the lookups `.first` and `.last` answer on a string | `value/access.rs` | `string.rb` |
+| A string marked `html_safe` (a `SafeBuffer`) escapes what is joined to it, and a piece of it stays marked | `value/str.rs` | `string.rb` |
+| In the bridge: `to_json` escapes `<`, `>`, `&` and has its own forms of a time, a date, a decimal and a plain object; `BigDecimal#to_s` is plain notation; every object answers `html_safe?` | `crates/spec-server` | `drop.rb`, `string.rb` |
+
+One thing ActiveSupport does is not followed, and a probe will show it:
 - A Time against a string. ActiveSupport parses the string as a `DateTime`, so
   `{% if time > '2024-01-01' %}` answers where the engine raises `comparison of Time with
-  String failed`, as plain Ruby does.
+  String failed`, as plain Ruby does. A string `DateTime.parse` refuses raises on both sides.
 
 ## The loop
 
