@@ -350,7 +350,9 @@ caller and in what `include` renders.
   a function of `error.rs`, and no text is written twice (decision 5). In inline mode the
   render's `exception_renderer`, when the host gave one, is asked for the text of each error
   recorded, a limit's message included, and the text of an error that writes nothing is
-  dropped: the reference calls its own at the same points.
+  dropped, as is that of the limit that ends a partial: the reference calls its own at the
+  same points, a template's render being where it rescues a limit's error, the root's and a
+  partial's alike.
   Text of the template and an error's message join the output by the rule a value's text
   follows (`Output::write_text`). When a value has turned the output into another encoding and
   the text holds a byte beyond ASCII, the reference raises outside the place where it catches a

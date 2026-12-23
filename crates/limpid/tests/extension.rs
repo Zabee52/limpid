@@ -1753,6 +1753,74 @@ fn an_error_renderer_decides_what_an_inline_error_writes() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+/// What Ruby Liquid's renderer is called with when a limit ends a partial: the reference
+/// rescues the limit's error where the partial's render ends, hands it to the renderer and
+/// drops the text, and the caller goes on.
+#[test]
+fn an_error_renderer_is_asked_about_the_limit_that_ends_a_partial() {
+    let partials: HashMap<String, String> = [
+        ("loop", "L{% for i in (1..100) %}{{ i }}{% endfor %}"),
+        ("outer", "O{% render 'loop' %}P"),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name.to_string(), source.to_string()))
+    .collect();
+    let env = Environment::builder().partials(partials).build();
+    let globals = Value::hash([("l", Value::array([Value::str("<"), Value::str(">")]))]);
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("index".to_string()),
+        ..ParseOptions::default()
+    };
+    // The output, and every error the renderer was called with, in order.
+    let run = |source: &str| {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let renderer: limpid::ErrorRenderer = {
+            let seen = seen.clone();
+            Arc::new(move |error: &Error| {
+                let mut seen = seen.lock().unwrap();
+                seen.push(error.to_string());
+                format!("<!-- {} -->", seen.len())
+            })
+        };
+        let render_options = RenderOptions {
+            exception_renderer: Some(renderer),
+            limits: Limits { render_score: Some(10), ..Limits::default() },
+            ..Default::default()
+        };
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template.render(&globals, render_options).unwrap();
+        let recorded: Vec<String> = rendered.errors.iter().map(Error::to_string).collect();
+        let seen = seen.lock().unwrap().join(" ; ");
+        // The renderer sees the errors the render recorded, each once.
+        assert_eq!(seen, recorded.join(" ; "), "{source}");
+        (String::from_utf8(rendered.output).unwrap(), seen)
+    };
+    let limit = "Liquid error: Memory limits exceeded";
+    let division = "Liquid error (index line 1): divided by 0";
+    let answer = |output: &str, seen: &[&str]| (output.to_string(), seen.join(" ; "));
+    assert_eq!(
+        run("{% render 'loop' %}|{{ 1 | divided_by: 0 }}"),
+        answer("L1234|<!-- 2 -->", &[limit, division])
+    );
+    assert_eq!(
+        run("{% include 'loop' %}|{{ 1 | divided_by: 0 }}"),
+        answer("L1234|<!-- 2 -->", &[limit, division])
+    );
+    assert_eq!(
+        run("{% render 'loop' %}|{% render 'loop' %}|{{ 1 | divided_by: 0 }}"),
+        answer("L1234|L1234|<!-- 3 -->", &[limit, limit, division])
+    );
+    // The limit ends the partial it was reached in, and the one that rendered it goes on.
+    assert_eq!(
+        run("{% render 'outer' %}|{{ 1 | divided_by: 0 }}"),
+        answer("OL1234P|<!-- 2 -->", &[limit, division])
+    );
+    assert_eq!(run("{% render 'loop' for l %}|z"), answer("L1234L1234|z", &[limit, limit]));
+    // At the root its text is the whole output.
+    assert_eq!(run("x{% for i in (1..100) %}{{ i }}{% endfor %}"), answer("<!-- 1 -->", &[limit]));
+}
+
 #[test]
 fn an_environment_is_listed_and_made_from_another() {
     let env = Environment::builder().build();

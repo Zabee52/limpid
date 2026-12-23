@@ -274,8 +274,8 @@ pub struct RenderOptions {
     /// Ruby Liquid's `exception_renderer`, for inline mode: called with each error the render
     /// records, it gives the text that is written where the error happened, in place of
     /// `Liquid error (line 1): ...`. It is called for the errors that write nothing too, those
-    /// of a blank tag and of an undefined variable, and its text is then dropped. Raise mode
-    /// does not call it.
+    /// of a blank tag, of an undefined variable and of a limit that ends a partial, and its
+    /// text is then dropped. Raise mode does not call it.
     pub exception_renderer: Option<ErrorRenderer>,
 }
 
@@ -382,13 +382,20 @@ impl Template {
 
     /// Renders the template inside a render, as `include` and `render` do with a partial: it
     /// sets the template name errors print and starts the per-template scores afresh. A limit
-    /// breach stops the template without a message, and the caller goes on.
+    /// breach stops the template without a message, and the caller goes on. The render's
+    /// `exception_renderer` is asked about that error as about any other, and its text is
+    /// dropped.
     pub fn render_into(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
         cx.reset_scores()?;
         let name = self.inner.name.clone().or_else(|| cx.template_name().map(Arc::from));
         let previous = cx.swap_template_name(name);
         let result = match self.inner.root.render(cx, out) {
-            Err(error) if error.kind() == ErrorKind::Memory => cx.abort(error).map(drop),
+            // The reference rescues the limit's error where a template's render ends, the
+            // root's and a partial's alike, and hands it to its renderer there. The root
+            // writes the text, and the tag that rendered a partial has no use for it.
+            Err(error) if error.kind() == ErrorKind::Memory => cx.abort(error).map(|error| {
+                cx.error_text(&error);
+            }),
             other => other,
         };
         cx.swap_template_name(previous);
