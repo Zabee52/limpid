@@ -1462,6 +1462,15 @@ fn an_environment_is_listed_and_made_from_another() {
     assert!(env.tag("section").is_none() && env.tag("render").is_some());
     assert_eq!(shop.filter_names().count(), env.filter_names().count());
 
+    // A tag and a filter looked up in one environment, registered in another under a new name.
+    let (assign, upcase) = (env.tag("assign").unwrap(), env.filter("upcase").unwrap());
+    let renamed = limpid::EnvironmentBuilder::empty()
+        .tag("let", move |parser: &mut TagParser| assign.parse(parser))
+        .filter("loud", upcase)
+        .build();
+    let source = "{% let x = 'a' | loud %}{{ x }}";
+    assert_eq!(render(&renamed, source, &Value::Nil, RenderOptions::default()), "A");
+
     // `liquid` belongs to the parser, as in Ruby Liquid: a tag registered under the name is
     // kept and never called, and the tag works where nothing is registered.
     let odd = limpid::EnvironmentBuilder::empty().tag("liquid", parse_here).build();

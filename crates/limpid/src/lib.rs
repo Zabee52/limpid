@@ -95,12 +95,15 @@ impl Environment {
         })
     }
 
-    /// The tag registered as `name`.
+    /// The tag registered as `name`. To register it again, in another environment or under
+    /// another name, hand the builder a function that calls it:
+    /// `builder.tag("alias", move |parser: &mut TagParser| tag.parse(parser))`.
     pub fn tag(&self, name: &str) -> Option<Arc<dyn Tag>> {
         self.registry.tags.get(name).cloned()
     }
 
-    /// The filter registered as `name`.
+    /// The filter registered as `name`. It is a [`Filter`] itself, so `builder.filter("alias",
+    /// filter)` registers it again.
     pub fn filter(&self, name: &str) -> Option<Arc<dyn Filter>> {
         self.registry.filters.get(name).cloned()
     }

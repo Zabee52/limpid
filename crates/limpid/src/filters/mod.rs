@@ -31,6 +31,18 @@ pub trait Filter: Send + Sync {
     fn call(&self, input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error>;
 }
 
+/// A registered filter is a filter, so the one `Environment::filter` hands out can be
+/// registered again, in another environment or under another name.
+impl Filter for std::sync::Arc<dyn Filter> {
+    fn arity(&self) -> Arity {
+        (**self).arity()
+    }
+
+    fn call(&self, input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error> {
+        (**self).call(input, args, cx)
+    }
+}
+
 /// How many arguments a filter takes after its input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arity {

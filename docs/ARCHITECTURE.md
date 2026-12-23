@@ -485,7 +485,9 @@ let rendered = template.render(&globals, RenderOptions { registers, ..Default::d
 `EnvironmentBuilder::empty()` starts with nothing registered. A later registration under a name
 replaces the earlier one, the standard ones included, and `without_tag(name)` and
 `without_filter(name)` take one out. `env.tag_names()` and `env.filter_names()` list what an
-environment holds, and `env.to_builder()` starts a new one from it. The parser keeps one name
+environment holds, and `env.to_builder()` starts a new one from it. What `env.filter(name)`
+hands out is a `Filter` and registers as one, and what `env.tag(name)` hands out registers
+through a function that calls it. The parser keeps one name
 for itself, as Ruby Liquid's does: a tag registered as `liquid` is never called. `ParseOptions` is the mode (`strict2` by
 default), `line_numbers` and the template's `name`, which errors print: the errors of its
 render, and the error `parse` returns. It is `Eq` and `Hash`, so a host can key a cache of
