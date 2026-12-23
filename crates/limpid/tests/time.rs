@@ -286,6 +286,110 @@ fn a_zone_with_rules_has_the_offset_of_each_date() {
     assert_eq!(show("'2024-07-03 10:00 UTC'"), "2024-07-03 10:00:00 +0000 UTC 1720000800");
 }
 
+/// Europe/Berlin through 2023 and 2024, and in the years before 1980, which had no summer
+/// time: the clocks go forward at 01:00 UTC on the last Sunday of March and back at 01:00 UTC
+/// on the last Sunday of October.
+fn berlin(seconds: i64) -> ZoneOffset {
+    let summers = [1_679_792_400..1_698_541_200, 1_711_846_800..1_729_990_800];
+    if summers.iter().any(|summer| summer.contains(&seconds)) {
+        ZoneOffset { utc_offset: 7200, name: Some("CEST".to_owned()) }
+    } else {
+        ZoneOffset { utc_offset: 3600, name: Some("CET".to_owned()) }
+    }
+}
+
+/// Australia/Sydney through 2024, where the summer is at the new year: the clocks go back at
+/// 2024-04-06 16:00 UTC and forward at 2024-10-05 16:00 UTC.
+fn sydney(seconds: i64) -> ZoneOffset {
+    if (1_712_419_200..1_728_144_000).contains(&seconds) {
+        ZoneOffset { utc_offset: 36_000, name: Some("AEST".to_owned()) }
+    } else {
+        ZoneOffset { utc_offset: 39_600, name: Some("AEDT".to_owned()) }
+    }
+}
+
+/// What Ruby Liquid prints for a text that names its zone by letters, under `TZ` set to the
+/// zone and with the clock at the moment given. After the names of its own table, Ruby's
+/// `Time.zone_offset` knows the two names the local zone goes by in the year in question.
+#[test]
+fn a_text_that_names_the_zone_s_own_abbreviation_has_the_offset_it_names() {
+    let show = |rules: fn(i64) -> ZoneOffset, now: i64, input: &str| {
+        let now = Some(Timestamp { seconds: now, nanos: 0 });
+        let options = RenderOptions { now, zone: Some(Arc::new(rules)), ..Default::default() };
+        let source = format!("{{{{ '{input}' | date: '%Y-%m-%d %H:%M:%S %z %Z %s' }}}}");
+        render(&source, Value::Nil, options)
+    };
+
+    // Berlin at 2024-03-31 01:30 CET, half an hour before the clocks go forward.
+    let berlin_at = |input: &str| show(berlin, 1_711_845_000, input);
+    // The name the zone has on that date is the zone.
+    assert_eq!(berlin_at("2024-07-03 10:00 CEST"), "2024-07-03 10:00:00 +0200 CEST 1719993600");
+    assert_eq!(berlin_at("2024-01-03 10:00 CET"), "2024-01-03 10:00:00 +0100 CET 1704272400");
+    // The name of its other season is that season's offset, which has no name.
+    assert_eq!(berlin_at("2024-07-03 10:00 CET"), "2024-07-03 10:00:00 +0100  1719997200");
+    assert_eq!(berlin_at("2024-01-03 10:00 CEST"), "2024-01-03 10:00:00 +0200  1704268800");
+    // The name says which of the two an hour the clocks show twice is.
+    assert_eq!(berlin_at("2024-10-27 02:30 CEST"), "2024-10-27 02:30:00 +0200 CEST 1729989000");
+    assert_eq!(berlin_at("2024-10-27 02:30 CET"), "2024-10-27 02:30:00 +0100 CET 1729992600");
+    // And an hour they skip is at the offset named, which the zone does not have then.
+    assert_eq!(berlin_at("2024-03-31 02:30 CET"), "2024-03-31 02:30:00 +0100  1711848600");
+    assert_eq!(berlin_at("2024-03-31 02:30 CEST"), "2024-03-31 02:30:00 +0200  1711845000");
+    // In any case of letters, and between brackets.
+    assert_eq!(berlin_at("2024-07-03 10:00 cest"), "2024-07-03 10:00:00 +0200 CEST 1719993600");
+    assert_eq!(berlin_at("2024-07-03 10:00 Cet"), "2024-07-03 10:00:00 +0100  1719997200");
+    assert_eq!(berlin_at("2024-07-03 10:00 [CEST]"), "2024-07-03 10:00:00 +0200 CEST 1719993600");
+    // What the text leaves out is now's in the zone it names.
+    assert_eq!(berlin_at("10:00 CEST"), "2024-03-31 10:00:00 +0200 CEST 1711872000");
+    assert_eq!(berlin_at("10:00 CET"), "2024-03-31 10:00:00 +0100  1711875600");
+    assert_eq!(berlin_at("jul 3 10:00 CET"), "2024-07-03 10:00:00 +0100  1719997200");
+    assert_eq!(berlin_at("jul 3 CEST"), "2024-07-03 00:00:00 +0200 CEST 1719957600");
+    // The day of the year.
+    assert_eq!(berlin_at("2024-301 02:30 CEST"), "2024-10-27 02:30:00 +0200 CEST 1729989000");
+    assert_eq!(berlin_at("2024-185 10:00 CET"), "2024-07-03 10:00:00 +0100  1719997200");
+    // The names are those of the text's year: 1975 had no summer time, so `CEST` is no zone
+    // and the text is local.
+    assert_eq!(berlin_at("1975-07-03 10:00 CEST"), "1975-07-03 10:00:00 +0100 CET 173610000");
+    assert_eq!(berlin_at("1975-01-03 10:00 CEST"), "1975-01-03 10:00:00 +0100 CET 157971600");
+    // Ruby's own table comes first, and a name of neither is no zone.
+    assert_eq!(berlin_at("2024-07-03 10:00 EST"), "2024-07-03 10:00:00 -0500  1720018800");
+    assert_eq!(berlin_at("2024-07-03 10:00 EET"), "2024-07-03 10:00:00 +0200 CEST 1719993600");
+
+    // Berlin at 2024-10-27 02:30 CEST, half an hour before the clocks go back.
+    let berlin_at = |input: &str| show(berlin, 1_729_989_000, input);
+    assert_eq!(berlin_at("10:00 CEST"), "2024-10-27 10:00:00 +0200  1730016000");
+    assert_eq!(berlin_at("10:00 CET"), "2024-10-27 10:00:00 +0100 CET 1730019600");
+    assert_eq!(berlin_at("02:45 CEST"), "2024-10-27 02:45:00 +0200 CEST 1729989900");
+    assert_eq!(berlin_at("02:45 CET"), "2024-10-27 02:45:00 +0100 CET 1729993500");
+
+    // Berlin at 2023-12-31 23:30 CET, which is 2024 an hour to the east: the names are asked
+    // for in now's year here, and again in the year the text turns out to be in.
+    let berlin_at = |input: &str| show(berlin, 1_704_061_800, input);
+    assert_eq!(berlin_at("10:00 CET"), "2023-12-31 10:00:00 +0100 CET 1704013200");
+    assert_eq!(berlin_at("10:00 CEST"), "2024-01-01 10:00:00 +0200  1704096000");
+    assert_eq!(berlin_at("00:15 CEST"), "2024-01-01 00:15:00 +0200  1704060900");
+    assert_eq!(berlin_at("jul 3 10:00 CEST"), "2024-07-03 10:00:00 +0200 CEST 1719993600");
+
+    // Sydney at 2024-04-07 02:30 AEDT, where January is the summer.
+    let sydney_at = |input: &str| show(sydney, 1_712_417_400, input);
+    assert_eq!(sydney_at("2024-07-03 10:00 AEST"), "2024-07-03 10:00:00 +1000 AEST 1719964800");
+    assert_eq!(sydney_at("2024-01-03 10:00 AEDT"), "2024-01-03 10:00:00 +1100 AEDT 1704236400");
+    assert_eq!(sydney_at("2024-07-03 10:00 AEDT"), "2024-07-03 10:00:00 +1100  1719961200");
+    assert_eq!(sydney_at("2024-01-03 10:00 AEST"), "2024-01-03 10:00:00 +1000  1704240000");
+    assert_eq!(sydney_at("2024-04-07 02:30 AEST"), "2024-04-07 02:30:00 +1000 AEST 1712421000");
+    assert_eq!(sydney_at("2024-04-07 02:30 AEDT"), "2024-04-07 02:30:00 +1100 AEDT 1712417400");
+    assert_eq!(sydney_at("10:00 AEST"), "2024-04-07 10:00:00 +1000 AEST 1712448000");
+    assert_eq!(sydney_at("10:00 aedt"), "2024-04-07 10:00:00 +1100  1712444400");
+
+    // Another zone's name is no zone, and the text is local: New York, and UTC.
+    let new_york_at = |input: &str| show(new_york, 1_705_338_000, input);
+    assert_eq!(new_york_at("2024-07-03 10:00 CET"), "2024-07-03 10:00:00 -0400 EDT 1720015200");
+    assert_eq!(new_york_at("2024-01-03 10:00 EDT"), "2024-01-03 10:00:00 -0400  1704290400");
+    assert_eq!(
+        plain("{{ '2024-07-03 10:00 CET' | date: '%Y-%m-%d %H:%M:%S %z %Z %s' }}"),
+        "2024-07-03 10:00:00 +0000 UTC 1720000800"
+    );
+}
+
 #[test]
 fn a_host_reads_the_zone_of_a_render() {
     let env = Environment::builder()

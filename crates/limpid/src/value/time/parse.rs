@@ -733,7 +733,13 @@ fn make_time(found: &Found, clock: Clock<'_>) -> Result<Option<Time>, Error> {
     if let Some(yday) = &found.yday {
         return of_year_day(found, yday, clock);
     }
-    let offset = found.zone.as_deref().and_then(zone_offset);
+    // Ruby's `off_year`: a zone's offset is the one it has in the text's year, or in now's as
+    // the render's own zone shows it.
+    let zone_offset_in =
+        |year: &Int| found.zone.as_deref().and_then(|zone| zone_offset(zone, year, clock.zone));
+    let off_year = found.year.clone().or_else(|| Some(clock.local()?.fields.year));
+    let off_year = off_year.unwrap_or(Int::from(1970));
+    let offset = zone_offset_in(&off_year);
 
     // What the text leaves out is now's, as the text's zone shows now, down to the first part
     // the text gives. `10:00` is today at ten, and `jan 5` is midnight.
@@ -782,6 +788,9 @@ fn make_time(found: &Found, clock: Clock<'_>) -> Result<Option<Time>, Error> {
         min: min.unwrap_or(Int::ZERO),
         sec: sec.unwrap_or(Int::ZERO),
     };
+    // Around the new year now's year in the text's zone is another than in the render's own,
+    // and Ruby asks for the offset again.
+    let offset = if civil.year == off_year { offset } else { zone_offset_in(&civil.year) };
 
     // The fraction is exact: nine digits are nanoseconds, and the rest is kept beside them.
     let fraction = found.fraction.as_deref().unwrap_or_default();
@@ -899,15 +908,38 @@ const ZONES: [(&str, i64); 36] = [
     ("Y", -12),
 ];
 
-/// Ruby's `Time.zone_offset`: the seconds east of UTC a zone is, when Ruby knows the zone.
-/// A zone it does not know is no zone, and the time is local.
-fn zone_offset(zone: &str) -> Option<i64> {
+/// Ruby's `Time.zone_offset`: the seconds east of UTC a zone is in `year`, when Ruby knows the
+/// zone. A zone it does not know is no zone, and the time is local.
+///
+/// Ruby knows an offset in digits, the names of its own table, and after those the names the
+/// local zone goes by in that year: the one it has on the first of January, and then the one
+/// it has on the first of July, which is the other of the two where the clocks change. So
+/// `CEST` is two hours east under Berlin's rules in a year with a summer time, and no zone in
+/// a year without one or under another zone's rules.
+fn zone_offset(zone: &str, year: &Int, local: &LocalZone) -> Option<i64> {
     let zone = zone.to_uppercase();
     if let Some(offset) = numeric_offset(zone.as_bytes()) {
         return Some(offset);
     }
-    let hours = ZONES.iter().find(|(name, _)| *name == zone)?.1;
-    Some(hours.saturating_mul(3600))
+    if let Some((_, hours)) = ZONES.iter().find(|(name, _)| *name == zone) {
+        return Some(hours.saturating_mul(3600));
+    }
+    [1, 7].into_iter().find_map(|mon| {
+        let first = Civil {
+            year: year.clone(),
+            mon: Int::from(mon),
+            day: Int::ONE,
+            hour: Int::ZERO,
+            min: Int::ZERO,
+            sec: Int::ZERO,
+        };
+        // `Time.local(year, mon, 1)`. Ruby rescues what that raises, and the zone is unknown.
+        let midnight = local.instant_of(&first.seconds().ok()??)?;
+        match local.at(&midnight) {
+            (offset, Zone::Named(name)) if name.to_uppercase() == zone => Some(i64::from(offset)),
+            _ => None,
+        }
+    })
 }
 
 /// `+09`, `+0930`, `+09:30`, `+093015` and `+09:30:15`. The seconds take a colon exactly when

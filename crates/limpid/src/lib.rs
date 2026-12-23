@@ -261,7 +261,8 @@ pub struct RenderOptions {
     /// saving: a function from an instant to the zone's offset and name then, which the host
     /// answers from its own zone database. It replaces `utc_offset`. The clock, an epoch
     /// number and a text that names no zone are then shown and read as the zone has them on
-    /// their own date, and `%Z` prints the name.
+    /// their own date, and `%Z` prints the name. A text can name the zone by the names the
+    /// rules give in its year, as `10:00 CEST` does under Berlin's.
     pub zone: Option<ZoneRules>,
     /// Ruby Liquid's `global_filter`, which is how a host escapes HTML: the value of every
     /// `{{ }}`, `echo` and `assign` passes through it after its own filters, before it is

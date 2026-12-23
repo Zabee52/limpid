@@ -212,8 +212,13 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   has the offset and the name of its own date, as under Ruby's `TZ`. A text without a zone is
   Ruby's `Time.local`, read from the rules alone (`LocalZone::instant_of` in `value/time.rs`):
   an hour the clocks show twice is the second of the two, and an hour they skip is read with
-  the offset from before it. A zone whose offset changes with the date and that the host
-  gives as one offset is an hour from Ruby's in the other season.
+  the offset from before it. A text that names a zone by letters is Ruby's
+  `Time.zone_offset` (`zone_offset` in `value/time/parse.rs`): the names of Ruby's own table
+  first, and then the names the rules give on the first of January and of July of the text's
+  year, so that `CEST` is two hours east under Berlin's rules and no zone, and the text
+  local, under any other. With one offset the engine has no name but UTC's to know. A zone
+  whose offset changes with the date and that the host gives as one offset is an hour from
+  Ruby's in the other season.
 - **Relations.** One function each, never one `PartialEq`: truth; loose equality (`==`, for
   conditions, `where` and `contains`); key equality and its hash (`eql?`, for hash keys and
   `uniq`), under which `1`, `1.0` and `"1"` differ; and ordering (`<=>`, for `sort`, `<` and `>`).
