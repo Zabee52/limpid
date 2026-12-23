@@ -396,14 +396,16 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
             };
             Ok(match right {
                 Value::Int(n) => within(n),
-                // ActiveSupport's `Range#include?` takes a range: one that does not run
-                // backwards, starts within this one and does not end past it.
+                // ActiveSupport's `Range#include?` takes a range and answers Ruby's `cover?`:
+                // one that does not run backwards, starts within this one and does not end
+                // past it.
                 Value::Range(inner) => {
                     let Some(last) = &inner.end else {
-                        return Err(Error::internal_with_class(
-                            "RangeError",
-                            "cannot get the last element of endless range",
-                        ));
+                        // Only an endless range holds an endless one, and one that leaves its
+                        // end out does not hold one that keeps it.
+                        return Ok(range.end.is_none()
+                            && within(&inner.begin)
+                            && (inner.exclusive || !range.exclusive));
                     };
                     let backwards =
                         if inner.exclusive { inner.begin >= *last } else { inner.begin > *last };

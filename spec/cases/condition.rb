@@ -69,4 +69,7 @@ day = Date.new(2024, 2, 29)
   { t: "{% if (1..5) contains (2..3) %}y{% else %}n{% endif %}{% if (1..5) contains (5..5) %}y{% else %}n{% endif %}{% if (1..5) contains (2..6) %}y{% else %}n{% endif %}" },
   { t: "{% if (1..5) contains (0..3) %}y{% else %}n{% endif %}{% if (1..5) contains (3..2) %}y{% else %}n{% endif %}{% if (5..1) contains (3..2) %}y{% else %}n{% endif %}" },
   { t: "{% if x contains (1..4) %}y{% else %}n{% endif %}{% if x contains (1..5) %}y{% else %}n{% endif %}{% if x contains x %}y{% else %}n{% endif %}{% if (1..4) contains x %}y{% else %}n{% endif %}{% if (1..3) contains x %}y{% else %}n{% endif %}", env: { "x" => (1...5) } },
+  # An endless range is within an endless one only, and one that leaves its end out does not hold one that keeps it.
+  { t: "{% if (1..5) contains e %}y{% else %}n{% endif %}{% if e contains (3..9) %}y{% else %}n{% endif %}{% if e contains (1..9) %}y{% else %}n{% endif %}{% if e contains e %}y{% else %}n{% endif %}{% if e contains x %}y{% else %}n{% endif %}{% if x contains e %}y{% else %}n{% endif %}{% if x contains x %}y{% else %}n{% endif %}{% if e contains l %}y{% else %}n{% endif %}",
+    env: { "e" => (2..), "x" => (2...), "l" => (1..) } },
 ]
