@@ -323,12 +323,19 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 - **Filters.** `cx.invoke(name, input, args)` is the one way a filter runs, from `{{ }}` and from a
   tag alike: it checks the argument count, calls the filter and applies `to_liquid` to the
   result. A name that is no filter gives the input back, or an error under strict filters.
+  Ruby's `ArgumentError` raised while the filter runs, by the filter or by an object it asks,
+  becomes Liquid's argument error there and prints its message, as the reference's strainer
+  rescues it around every filter. No other class does, and the `to_liquid` of the result is
+  outside it.
 - **Errors.** Every error is recorded. Raise mode then hands it to the caller. Inline mode writes
   its text where the node stood, with two exceptions. A blank node's error and an undefined
   variable, drop method or filter are recorded only. A limit breach aborts the template being
   rendered: a partial stops without a message and its caller goes on, and at the root the message
   replaces the whole output. A host failure that is not a Liquid error has the kind `internal`
   and may name the exception class the host raised, which raise mode hands back unchanged.
+  The class `ArgumentError`, and what Ruby itself derives from it, is the one Liquid makes
+  its own in two places, around a filter and around `<`, `>`, `<=` and `>=` in a condition:
+  `Error::liquid_argument` is that rule for both.
   `error::outcome` is the one function that decides. Wording that more than one file raises is
   a function of `error.rs`, and no text is written twice (decision 5). In inline mode the
   render's `exception_renderer`, when the host gave one, is asked for the text of each error

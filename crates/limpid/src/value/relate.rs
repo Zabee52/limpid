@@ -10,7 +10,7 @@ use super::{
     Encoding, Int, Value, compare_int_float, find_bytes, float_to_s, is_temporal, temporal_key_eq,
     temporal_key_hash, to_s,
 };
-use crate::error::{Error, ErrorKind, comparison_failed, nesting_too_deep, unmatchable_string};
+use crate::error::{Error, comparison_failed, nesting_too_deep, unmatchable_string};
 use crate::render::Context;
 
 /// How deep `==` and `<=>` follow nested arrays and hashes. Two collections that are not one
@@ -285,12 +285,7 @@ pub fn order(left: &Value, right: &Value, op: OrderOp, cx: &mut Context) -> Resu
     let drop = |value: &Value| matches!(value, Value::Object(_)) && !is_temporal(value);
     // Liquid makes its own argument error of a Ruby one raised by the operator, where `==`
     // lets it through as it is.
-    let ordering = compare(left, right, cx).map_err(|error| {
-        match (error.kind(), error.cause_class(), error.cause()) {
-            (ErrorKind::Internal, Some("ArgumentError"), Some(cause)) => Error::argument(cause),
-            _ => error,
-        }
-    })?;
+    let ordering = compare(left, right, cx).map_err(Error::liquid_argument)?;
     match ordering {
         Some(ordering) => Ok(op.holds(ordering)),
         None if drop(left) || drop(right) => Ok(false),

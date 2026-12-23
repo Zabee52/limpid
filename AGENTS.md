@@ -165,7 +165,10 @@ fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
   there. Look in `error.rs` first: when the wording exists, call its function, and when another
   file raises the same text, move it there (the rule is under "One rule, one place"). An error
   Ruby raises that is not a Liquid error, such as `Encoding::CompatibilityError`, is
-  `Error::internal_with_class(class, message)`.
+  `Error::internal_with_class(class, message)`. Ruby's own `ArgumentError` is the exception:
+  the reference rescues it around every filter and makes it Liquid's, so `cx.invoke` turns an
+  internal error of that class into Liquid's `ArgumentError` with the same message, whatever
+  raised it while the filter ran.
 - **The context.** `cx.now()`, `cx.utc_offset()` and `cx.zone_at(seconds)` are the clock and
   the zone, `cx.register::<T>()` a host value, and `cx.invoke(name, input, args)` another
   filter.

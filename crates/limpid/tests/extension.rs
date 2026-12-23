@@ -337,6 +337,109 @@ fn a_host_filter_fails_like_a_standard_one() {
     assert_eq!(inline.errors[0].to_string(), "Liquid error: a price cannot be negative");
 }
 
+/// An object that fails with Ruby's `ArgumentError` wherever it is asked.
+#[derive(Debug)]
+struct Refuses(&'static str);
+
+impl Refuses {
+    fn error(&self) -> Error {
+        Error::internal_with_class("ArgumentError", self.0)
+    }
+}
+
+impl Object for Refuses {
+    fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        Err(self.error())
+    }
+
+    fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+        Err(self.error())
+    }
+
+    fn to_liquid(&self, _cx: &mut Context) -> Result<Option<Value>, Error> {
+        match self.0 {
+            "late" => Err(self.error()),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// A filter that fails with the Ruby class and the message it was given.
+struct Raises(&'static str, &'static str);
+
+impl Filter for Raises {
+    fn arity(&self) -> Arity {
+        Arity::exactly(0)
+    }
+
+    fn call(&self, _input: Value, _args: &[Value], _cx: &mut Context) -> Result<Value, Error> {
+        Err(Error::internal_with_class(self.0, self.1))
+    }
+}
+
+/// What Ruby Liquid prints for a filter that raises each of these: its strainer rescues
+/// `::ArgumentError` around the filter and raises Liquid's with the message, and the
+/// `to_liquid` of what the filter returned is asked outside that.
+#[test]
+fn rubys_argument_error_inside_a_filter_is_liquids() {
+    let env = Environment::builder()
+        .filter("ruby_argument", Raises("ArgumentError", "bad"))
+        .filter("date_error", Raises("Date::Error", "invalid date"))
+        .filter("uncaught", Raises("UncaughtThrowError", "uncaught throw :nothing"))
+        .filter("ruby_range", Raises("RangeError", "far"))
+        .filter_fn("ruby_runtime", Arity::exactly(0), |_, _, _| Err(Error::internal("boom")))
+        .filter_fn("liquid_argument", Arity::exactly(0), |_, _, _| Err(Error::argument("mine")))
+        .filter_fn("late", Arity::exactly(0), |_, _, _| Ok(Value::object(Refuses("late"))))
+        .filter_fn("text", Arity::exactly(0), |input, _, cx| to_s(&input, cx).map(Value::Str))
+        .partials(HashMap::from([("arg".to_string(), "{{ 1 | ruby_argument }}".to_string())]))
+        .build();
+    let globals = Value::hash([("refuses", Value::object(Refuses("no")))]);
+    let show = |source: &str| render(&env, source, &globals, RenderOptions::default());
+    assert_eq!(show("a{{ 1 | ruby_argument }}b"), "aLiquid error (line 1): badb");
+    assert_eq!(show("a{{ 1 | date_error }}b"), "aLiquid error (line 1): invalid dateb");
+    assert_eq!(show("a{{ 1 | uncaught }}b"), "aLiquid error (line 1): uncaught throw :nothingb");
+    assert_eq!(show("a{{ 1 | liquid_argument }}b"), "aLiquid error (line 1): mineb");
+    // Another class of Ruby's, and a failure that names none, stay what they are.
+    assert_eq!(show("a{{ 1 | ruby_range }}b"), "aLiquid error (line 1): internalb");
+    assert_eq!(show("a{{ 1 | ruby_runtime }}b"), "aLiquid error (line 1): internalb");
+    // The filter returned, and the error is its result's.
+    assert_eq!(show("a{{ 1 | late }}b"), "aLiquid error (line 1): internalb");
+    // Whatever raises it while the filter runs: here the object the filter prints, which
+    // printed by `{{ }}` itself is no filter's.
+    assert_eq!(
+        show("{{ refuses | text }}|{{ refuses }}"),
+        "Liquid error (line 1): no|Liquid error (line 1): internal"
+    );
+    assert_eq!(show("{{ refuses | text | upcase }}"), "Liquid error (line 1): no");
+    // From a tag as from `{{ }}`, and in a partial under its name.
+    assert_eq!(show("a{% assign x = 1 | ruby_argument %}b[{{ x }}]"), "ab[]");
+    assert_eq!(
+        show("{% render 'arg' %}|{% include 'arg' %}"),
+        "Liquid error (arg line 1): bad|Liquid error (arg line 1): bad"
+    );
+
+    let raised = |source: &str| {
+        let template = env.parse(source, &ParseOptions::default()).unwrap();
+        let options = RenderOptions { mode: RenderMode::Raise, ..RenderOptions::default() };
+        let error = template.render(&globals, options).unwrap_err();
+        (error.kind(), error.message().to_string(), error.cause_class().map(str::to_string))
+    };
+    let liquid = |message: &str| (ErrorKind::Argument, message.to_string(), None);
+    let ruby = |class: &str| (ErrorKind::Internal, "internal".to_string(), Some(class.to_string()));
+    assert_eq!(raised("{{ 1 | ruby_argument }}"), liquid("bad"));
+    assert_eq!(raised("{{ 1 | date_error }}"), liquid("invalid date"));
+    assert_eq!(raised("{% assign x = 1 | ruby_argument %}"), liquid("bad"));
+    assert_eq!(raised("{{ refuses | text }}"), liquid("no"));
+    assert_eq!(raised("{{ 1 | ruby_range }}"), ruby("RangeError"));
+    assert_eq!(raised("{{ 1 | late }}"), ruby("ArgumentError"));
+    assert_eq!(raised("{{ refuses }}"), ruby("ArgumentError"));
+
+    let inline = env.parse("{{ 1 | ruby_argument }}", &ParseOptions::default()).unwrap();
+    let errors = inline.render(&globals, RenderOptions::default()).unwrap().errors;
+    assert_eq!(errors.len(), 1);
+    assert_eq!((errors[0].kind(), errors[0].cause_class()), (ErrorKind::Argument, None));
+}
+
 #[test]
 fn a_register_reaches_the_filter_and_not_the_template() {
     let options = || RenderOptions {

@@ -103,6 +103,14 @@ impl Error {
     }
 
     /// Like [`Error::internal`], naming the exception class a Ruby host would have raised.
+    ///
+    /// The engine knows the class by this name alone. One name changes what becomes of the
+    /// error: Ruby Liquid stands by for Ruby's `ArgumentError` around every filter and around
+    /// the operator of a condition, and makes its own argument error of it there, so the
+    /// message prints where another class prints `internal`. The names that count as that
+    /// class are `ArgumentError` and the classes that descend from it in a Ruby that has
+    /// loaded Liquid and nothing more. A class of a host's own that descends from it is one
+    /// the engine cannot know: name `ArgumentError` for it.
     pub fn internal_with_class(class: impl Into<String>, cause: impl Into<String>) -> Error {
         let mut error = Error::internal(cause);
         error.0.cause_class = Some(class.into());
@@ -171,6 +179,23 @@ impl Error {
         self
     }
 
+    /// What Ruby Liquid makes of an error at the two places where it stands by for Ruby's own
+    /// `ArgumentError` (`rescue ::ArgumentError`): around a filter it invokes, in
+    /// `StrainerTemplate#invoke`, and around `<`, `>`, `<=` and `>=` in a condition. An error
+    /// of that class, or of one that descends from it, becomes Liquid's argument error with
+    /// the same message, so inline mode prints the message instead of `internal`. Ruby raises
+    /// a new error there, so the line and the template name are set afresh by whoever catches
+    /// this one. Every other error stays what it is: a Liquid error, and Ruby's `RangeError`,
+    /// `TypeError`, `NoMethodError` and the rest.
+    pub(crate) fn liquid_argument(self) -> Error {
+        match (self.0.kind, self.0.cause_class.as_deref(), self.0.cause.as_deref()) {
+            (ErrorKind::Internal, Some(class), Some(cause)) if is_argument_error(class) => {
+                Error::argument(cause)
+            }
+            _ => self,
+        }
+    }
+
     pub(crate) fn is_recorded(&self) -> bool {
         self.0.recorded
     }
@@ -179,6 +204,22 @@ impl Error {
         self.0.recorded = true;
         self
     }
+}
+
+/// Whether Ruby's `rescue ::ArgumentError` catches an error of the class named: the class, and
+/// the ones that descend from it in a Ruby that has loaded Liquid and nothing more, which is
+/// Ruby's own and the date library's. `ObjectSpace.each_object(Class).select { |c| c <
+/// ArgumentError }` lists them there. What another library derives from it, as ActiveSupport's
+/// I18n does, is a class the engine does not know ([`Error::internal_with_class`]).
+fn is_argument_error(class: &str) -> bool {
+    matches!(
+        class,
+        "ArgumentError"
+            | "Date::Error"
+            | "UncaughtThrowError"
+            | "IO::Buffer::MaskError"
+            | "Gem::Requirement::BadRequirementError"
+    )
 }
 
 impl fmt::Display for Error {
@@ -413,8 +454,9 @@ pub fn broken_string(encoding: &str) -> Error {
 }
 
 /// Ruby's `ArgumentError` from a regular expression matched against a string that is not text,
-/// raised where nothing makes it Liquid's own: in a condition, as `== blank` does. Inline mode
-/// prints `internal`. The same refusal inside a filter is [`invalid_byte_sequence`].
+/// as `== blank` raises it in a condition, where nothing makes it Liquid's own: inline mode
+/// prints `internal`. Raised inside a filter it becomes Liquid's, as any `ArgumentError` does
+/// there, and prints as [`invalid_byte_sequence`] does.
 pub fn unmatchable_string(encoding: &str) -> Error {
     Error::internal_with_class("ArgumentError", format!("invalid byte sequence in {encoding}"))
 }
@@ -446,6 +488,43 @@ mod tests {
             "Liquid syntax error (line 1): Expected id but found pipe in \"{{ | }}\""
         );
         assert_eq!(Error::internal("boom").to_string(), "Liquid error: internal");
+    }
+
+    #[test]
+    fn rubys_argument_error_becomes_liquids_and_no_other_class_does() {
+        for class in [
+            "ArgumentError",
+            "Date::Error",
+            "UncaughtThrowError",
+            "IO::Buffer::MaskError",
+            "Gem::Requirement::BadRequirementError",
+        ] {
+            let error = Error::internal_with_class(class, "bad").at_line(Some(7)).liquid_argument();
+            assert_eq!((error.kind(), error.message()), (ErrorKind::Argument, "bad"), "{class}");
+            // It is a new error, as in Ruby: nothing of the old one's place comes with it.
+            assert_eq!((error.line(), error.cause(), error.cause_class()), (None, None, None));
+        }
+        for class in [
+            "RangeError",
+            "TypeError",
+            "NoMethodError",
+            "FloatDomainError",
+            "Encoding::CompatibilityError",
+            "StandardError",
+            "RuntimeError",
+            // A class of a host's own, which Ruby alone knows to descend from it.
+            "Shop::BadArgument",
+        ] {
+            let error = Error::internal_with_class(class, "bad").liquid_argument();
+            assert_eq!((error.kind(), error.cause_class()), (ErrorKind::Internal, Some(class)));
+        }
+        let unnamed = Error::internal("bad").liquid_argument();
+        assert_eq!((unnamed.kind(), unnamed.cause()), (ErrorKind::Internal, Some("bad")));
+        // A Liquid error is no `ArgumentError` of Ruby's, whatever its kind.
+        let liquid = Error::new(ErrorKind::ZeroDivision, "divided by 0").liquid_argument();
+        assert_eq!(liquid.kind(), ErrorKind::ZeroDivision);
+        let syntax = Error::syntax("x").at_line(Some(2)).liquid_argument();
+        assert_eq!((syntax.kind(), syntax.line()), (ErrorKind::Syntax, Some(2)));
     }
 
     #[test]

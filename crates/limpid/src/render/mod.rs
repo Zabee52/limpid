@@ -305,6 +305,10 @@ impl Context {
 
     /// Calls the filter `name`. The engine checks the number of arguments first. A name that
     /// is no filter gives the input back, or an error under strict filters.
+    ///
+    /// Ruby's `ArgumentError` raised while the filter runs, by the filter or by anything it
+    /// asks, is Liquid's argument error from here on, as the reference's strainer makes it.
+    /// The `to_liquid` of the result is asked after that, and its error stays what it is.
     pub fn invoke(&mut self, name: &str, input: Value, args: &[Value]) -> Result<Value, Error> {
         let Some(filter) = self.env.filter(name) else {
             return if self.strict_filters {
@@ -314,7 +318,7 @@ impl Context {
             };
         };
         filter.arity().check(args.len())?;
-        let result = filter.call(input, args, self)?;
+        let result = filter.call(input, args, self).map_err(Error::liquid_argument)?;
         to_liquid(result, self)
     }
 
