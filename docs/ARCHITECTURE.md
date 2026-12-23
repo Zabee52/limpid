@@ -28,7 +28,7 @@ other and uses the public API alone:
 | `drops.rs` | liquid-spec's test drops, each described as such a class, behind one registry function keyed by Ruby class name |
 | `markers.rs` | The values of the wire markers the engine has no value for: a Ruby class, a `BigDecimal`, and a reference from inside a value to one that encloses it |
 | `filters.rs` | liquid-spec's test filters, registered through `EnvironmentBuilder` and kept out of the standard set |
-| `json.rs` | The `json` test filter, with the output of the json gem: the gem's layout of a float over the digits `value::float_digits` gives |
+| `json.rs` | The `json` test filter, with the output of `to_json` as ActiveSupport has it, which the reference of the specs loads: its escapes and its forms of a time, a date, a decimal and a plain object, and the json gem's layout of a float over the digits `value::float_digits` gives |
 | `files.rs` | A spec's partials, as a `Partials` |
 
 A class `drops.rs` does not know, a marker `wire.rs` cannot rebuild and a filter `filters.rs` does
@@ -48,6 +48,8 @@ error, and the filter is unknown to the engine.
    when Ruby Liquid calls its counterpart, never early, twice or from a cache, because an
    object may count its calls or fail. The items of a collection are the exception. `slice`
    stands for Ruby's `each`, and it answers a window where `each` is a walk that can stop.
+   An item's `to_liquid` goes with the walk: Ruby asks it on every pass, so `sort` and
+   `sort_natural` with a property ask it twice there and once here.
    `for` and `tablerow` ask once for the window they show, and an array filter asks once for
    every item, whatever the filter: `find`, `has` and `find_index`, which stop at the first
    match in Ruby, receive the whole collection here, and `where`, `uniq`, `compact`, `sum`,
@@ -98,7 +100,12 @@ error, and the filter is unknown to the engine.
    integer arithmetic outside tests. Arithmetic never overflows: integers promote. Nesting is
    bounded when parsing, by Liquid's depth limit, and when rendering, by that limit and by a
    count of nested body renders that fails before the native stack can. Liquid's own resource
-   limits are implemented as Liquid defines them. Parsing reads a template once: a scanner
+   limits are implemented as Liquid defines them. Four bounds are limpid's own, where Ruby
+   has none and answers: 100 levels of brackets in a lookup or of `liquid` inside `liquid`
+   (`Nesting too deep`), 256 levels of two distinct collections compared or ordered (the
+   same error), an integer or decimal of 10,800 digits and a range of more than 1,048,576
+   items spread by a filter (`Memory limits exceeded`). `tools fuzz` of liquid-spec can
+   reach each of them. Parsing reads a template once: a scanner
    resumes after the text it just read instead of starting again one byte later, so time grows
    with the length and not with its square. `tests/never_panics.rs` feeds the engine random,
    mutated and endlessly nested templates and requires each to return, and parses 200 KB of
@@ -159,7 +166,7 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   since the operations are few, and no other module sees how they are stored. An integer has
   at most 10,800 digits, which Ruby does not stop at: a result past that is the error
   `Memory limits exceeded`, as is a digit string of that length that any of the three
-  conversions reads. Within the cap, multiplying and dividing two integers
+  conversions reads, and an integer literal of that length fails the parse with it. Within the cap, multiplying and dividing two integers
   costs the product of their lengths, and reading one from text costs its length in decimal
   and at most its length times its limbs in another radix.
 - **Symbols, hashes and ranges.** A symbol is only a hash key or a nested element, and becomes a
@@ -465,7 +472,7 @@ A `HashMap<String, String>` of sources by name is a `Partials`.
 | `block()` | The body of a tag with one body, up to `end` + its name. Any other ending is the standard error |
 | `end_name()`, `unexpected(&ended)`, `never_closed()` | The end tag's name and the standard errors for an unexpected name and a tag never closed |
 | `markup_error(error)`, `markup_error_in(markup, error)` | A markup error stamped with the tag's line and `in "markup"` |
-| `next_token()`, `trim_next_text(bool)`, `in_liquid_tag()` | The next unparsed token and the trim-next-text flag, for `raw`, `comment`, `doc` or a `schema`. `syntax::{tag_token, closing_tag, liquid_line, trims_after}` read such a token |
+| `next_token()`, `trim_next_text(bool)`, `in_liquid_tag()`, `check_depth()` | The next unparsed token and the trim-next-text flag, for `raw`, `comment`, `doc` or a `schema`, and the `Nesting too deep` of `body()` for one of them that counts as a block, as `comment` does. `syntax::{tag_token, closing_tag, liquid_line, trims_after}` read such a token |
 | `id()` | A number unique to this tag instance and stable for a cached partial, so `cycle` can key state by it |
 | `slot::<T>()` | A typed slot for what the host should get back with `template.slot::<T>()`, such as a schema's JSON |
 

@@ -251,6 +251,47 @@ fn a_lazy_object_is_asked_only_for_what_the_template_reads() {
 }
 
 #[test]
+fn a_tag_that_reads_its_own_body_can_count_as_a_block() {
+    // A `note` that skips to its end tag, as `comment` does, and asks for the depth error a
+    // parsed body would give.
+    fn parse_note(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
+        parser.check_depth()?;
+        while let Some(token) = parser.next_token() {
+            if closing_tag(&token).is_some_and(|(_, name)| name == "endnote") {
+                break;
+            }
+        }
+        Ok(Box::new(Nothing))
+    }
+    #[derive(Debug)]
+    struct Nothing;
+    impl Node for Nothing {
+        fn render(&self, _cx: &mut Context, _out: &mut Output) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    let env = Environment::builder().tag("note", parse_note).build();
+    let nested = |depth: usize| {
+        let source = format!(
+            "{}{{% note %}}x{{% endnote %}}ok{}",
+            "{% if true %}".repeat(depth),
+            "{% endif %}".repeat(depth)
+        );
+        env.parse(&source, &ParseOptions::default()).map(|_| ())
+    };
+    assert!(nested(99).is_ok());
+    assert_eq!(nested(100).unwrap_err().kind(), ErrorKind::StackLevel);
+
+    // An integer literal longer than the engine holds fails the parse as the same digits
+    // fail a conversion: with the memory error.
+    let long = |digits: usize| {
+        env.parse(&format!("{{{{ {} }}}}", "7".repeat(digits)), &ParseOptions::default())
+    };
+    assert!(long(10_799).is_ok());
+    assert_eq!(long(10_800).unwrap_err().kind(), ErrorKind::Memory);
+}
+
+#[test]
 fn a_host_hands_in_a_string_that_is_html_already() {
     // What a Rails host has as a SafeBuffer: text joined to it is escaped, a piece of it is
     // html safe too, and a filter that rewrites it gives an ordinary string.

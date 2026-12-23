@@ -23,6 +23,9 @@ fn skip_raw(parser: &mut TagParser) -> Result<(), Error> {
 }
 
 fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
+    // The reference counts a comment as a block before it reads on, so the hundred and first
+    // is too deep, though nothing in it is parsed.
+    parser.check_depth()?;
     let in_liquid_tag = parser.in_liquid_tag();
     let mut depth = 1usize;
     while let Some(token) = parser.next_token() {

@@ -446,12 +446,20 @@ impl TagParser<'_> {
         error.on_line(self.line).in_markup(strip_text(markup))
     }
 
-    /// Parses the nodes that follow, up to a name that is no registered tag or to the end of
-    /// the input, and says which. This is how `else`, `when` and the end tag reach the tag.
-    pub fn body(&mut self) -> Result<(Body, Ended), Error> {
+    /// Fails with `Nesting too deep` where [`TagParser::body`] would: inside a hundred
+    /// bodies. It is for a tag that counts as a block and reads its body itself, with
+    /// [`TagParser::next_token`], as `comment` does. `raw` and `doc` do not ask.
+    pub fn check_depth(&self) -> Result<(), Error> {
         if self.state.depth >= MAX_DEPTH {
             return Err(nesting_too_deep());
         }
+        Ok(())
+    }
+
+    /// Parses the nodes that follow, up to a name that is no registered tag or to the end of
+    /// the input, and says which. This is how `else`, `when` and the end tag reach the tag.
+    pub fn body(&mut self) -> Result<(Body, Ended), Error> {
+        self.check_depth()?;
         self.state.depth = self.state.depth.saturating_add(1);
         let mut body = Body::new();
         let ended = parse_into(&mut body, self.state);
