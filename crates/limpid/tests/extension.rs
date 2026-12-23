@@ -1802,6 +1802,106 @@ fn self_is_strict_by_the_frame_that_looks_a_name_up_on_it() {
     );
 }
 
+/// What Ruby Liquid answers when a filter reads a property of `self`, as `map` and `where` do.
+/// That is `SelfDrop#[]`, which looks the variable up and makes nil of one nobody set
+/// (`rescue UndefinedVariable`), so strict variables never fail it, and which finds `self`
+/// under its own name. A drop read the same way still misses a method it does not have.
+#[test]
+fn a_filter_reads_a_property_of_self_as_a_variable_that_is_never_undefined() {
+    let partials: HashMap<String, String> = [
+        ("spf", "[{{ s | map: 'missing' | join: ',' }}|{{ s | map: 'a' | join: ',' }}]"),
+        ("spw", "[{{ s | where: 'missing' | size }}{{ s | where: 'a' | size }}]"),
+        (
+            "smap",
+            "[{{ s | map: 'self' | map: 'a' }}{{ self | map: 's' | map: 'missing' }}\
+             {{ s | map: 'd' | map: 'nothing' }}]",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, source)| (name.to_string(), source.to_string()))
+    .collect();
+    let env = Environment::builder().partials(partials).build();
+    let globals =
+        Value::hash([("a", Value::str("A")), ("n", Value::Nil), ("d", Value::object(Titled))]);
+    let options = ParseOptions {
+        line_numbers: true,
+        name: Some("index".to_string()),
+        ..ParseOptions::default()
+    };
+    let strict = |mode| RenderOptions { mode, strict_variables: true, ..Default::default() };
+    // The output and every error recorded in inline mode, and what raise mode gives.
+    let run = |source: &str| {
+        let template = env.parse(source, &options).unwrap();
+        let rendered = template.render(&globals, strict(RenderMode::Inline)).unwrap();
+        let errors: Vec<String> = rendered.errors.iter().map(Error::to_string).collect();
+        let raised = match template.render(&globals, strict(RenderMode::Raise)) {
+            Ok(rendered) => String::from_utf8(rendered.output).unwrap(),
+            Err(error) => format!("RAISED {error}"),
+        };
+        (String::from_utf8(rendered.output).unwrap(), errors.join(" ; "), raised)
+    };
+    let clean = |text: &str| (text.to_string(), String::new(), text.to_string());
+    let failing =
+        |text: &str, error: &str| (text.to_string(), error.to_string(), format!("RAISED {error}"));
+
+    // A name nobody set is nil to every filter that reads a property.
+    assert_eq!(run("[{{ self | map: 'missing' | join: ',' }}]|ok"), clean("[]|ok"));
+    assert_eq!(run("[{{ self | where: 'missing' | size }}]|ok"), clean("[0]|ok"));
+    assert_eq!(run("[{{ self | sum: 'missing' }}]|ok"), clean("[0]|ok"));
+    assert_eq!(
+        run("[{{ self | uniq: 'missing' | size }}{{ self | compact: 'missing' | size }}]|ok"),
+        clean("[10]|ok")
+    );
+    assert_eq!(
+        run("[{{ self | find: 'missing', 1 }}{{ self | has: 'missing' }}\
+             {{ self | find_index: 'missing', 1 }}]|ok"),
+        clean("[false]|ok")
+    );
+    assert_eq!(
+        run(
+            "[{{ self | reject: 'missing' | size }}{{ self | sort_natural: 'missing' | size }}]|ok"
+        ),
+        clean("[11]|ok")
+    );
+    // The lookup of the same name on the same `self` is the error it was.
+    assert_eq!(
+        run("{% assign s = self %}[{{ s | map: 'missing' | size }}{{ s.missing }}]|ok"),
+        failing("[1]|ok", "Liquid error (index line 1): undefined variable missing")
+    );
+    // Under its own name it finds itself, where a lookup of `self.self` finds nothing.
+    assert_eq!(
+        run("[{{ self | map: 'self' }}|{{ self | map: 'self' | map: 'a' }}\
+             |{{ self | where: 'self' | size }}]|ok"),
+        clean("[Liquid::SelfDrop|A|1]|ok")
+    );
+    assert_eq!(
+        run("[{{ self.self }}]|ok"),
+        failing("[]|ok", "Liquid error (index line 1): undefined variable self")
+    );
+    // What it finds is a value like any other: a drop there still misses a method, as a drop
+    // that is the filter's own input does.
+    let nothing = "Liquid error (index line 1): undefined method nothing";
+    assert_eq!(
+        run("[{{ self | map: 'n' }}{{ self | map: 'd' | map: 'title' }}\
+             {{ self | map: 'd' | map: 'nothing' }}]|ok"),
+        failing("[T]|ok", nothing)
+    );
+    assert_eq!(
+        run("[{{ d | map: 'title' }}{{ d | map: 'nothing' }}]|ok"),
+        failing("[T]|ok", nothing)
+    );
+    // In a partial either way, where only the drop's method depends on which.
+    assert_eq!(run("{% include 'spf', s: self %}|ok"), clean("[|A]|ok"));
+    assert_eq!(run("{% include 'spw', s: self %}|ok"), clean("[01]|ok"));
+    assert_eq!(run("{% render 'spf', s: self %}|ok"), clean("[|A]|ok"));
+    assert_eq!(run("{% render 'spw', s: self %}|ok"), clean("[01]|ok"));
+    assert_eq!(run("{% render 'smap', s: self %}|ok"), clean("[A]|ok"));
+    assert_eq!(
+        run("{% include 'smap', s: self %}|ok"),
+        failing("[A]|ok", "Liquid error (smap line 1): undefined method nothing")
+    );
+}
+
 #[test]
 fn an_error_renderer_decides_what_an_inline_error_writes() {
     let env = Environment::builder().build();

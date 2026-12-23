@@ -165,7 +165,7 @@ impl Context {
 
     /// Like [`Context::get`], for a name that an expression produced and that may be any value.
     pub fn find_variable(&mut self, key: &Value) -> Result<Value, Error> {
-        self.find_in(self.parents.len(), key)
+        self.find_in(self.parents.len(), key, self.current.strict_variables)
     }
 
     fn frame(&self, depth: usize) -> &Frame {
@@ -200,11 +200,14 @@ impl Context {
         }
     }
 
-    fn find_in(&mut self, depth: usize, key: &Value) -> Result<Value, Error> {
+    /// The reference's `find_variable` in the frame at `depth`: the variable, Liquid's `self`
+    /// for that name when nothing is set under it, and for any other name nobody set nil, or
+    /// the error when `strict` says so.
+    fn find_in(&mut self, depth: usize, key: &Value, strict: bool) -> Result<Value, Error> {
         match self.resolve(depth, key)? {
             Some(found) => Ok(found),
             None if key.as_str().and_then(Str::as_str) == Some("self") => Ok(self_drop(depth)),
-            None if self.frame(depth).strict_variables => {
+            None if strict => {
                 let key = value::to_s(key, self)?;
                 Err(undefined_variable(&key.to_string_lossy()))
             }
@@ -590,6 +593,17 @@ pub(crate) struct SelfDrop {
 
 fn self_drop(depth: usize) -> Value {
     Value::Object(Arc::new(SelfDrop { depth }))
+}
+
+impl SelfDrop {
+    /// Ruby's `SelfDrop#[]`, which a filter reads a property of `self` with, as `map` and
+    /// `where` do: the variable of that name as the frame `self` was made in finds it. The
+    /// reference makes nil of an undefined variable there, so no name fails it, whatever
+    /// strict variables say, and under the name `self` it finds itself. A lookup step,
+    /// `self.name`, is [`Object::get`] instead, which asks first whether the name is defined.
+    pub(crate) fn subscript(&self, key: &Value, cx: &mut Context) -> Result<Value, Error> {
+        cx.find_in(self.depth, key, false)
+    }
 }
 
 impl Object for SelfDrop {

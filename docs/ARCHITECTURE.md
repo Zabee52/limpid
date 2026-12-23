@@ -312,7 +312,9 @@ caller and in what `include` renders.
   those of the frame that made it, also once it is handed to a partial. Whether a name it
   does not have is an error under strict variables is said by the frame that looks the name
   up, as for any other value: nil in a partial that `render` renders, an error in the
-  template and in what `include` renders.
+  template and in what `include` renders. A filter that reads a property of it, as `map`
+  and `where` do, asks Ruby's `SelfDrop#[]` instead (`value::property`): the variable, nil
+  for a name nobody set whatever strict variables say, and itself under the name `self`.
 - **Memory.** `cx.state::<T>()` is a tag's own state, per frame: empty inside `render`, shared
   with `include`. `cx.register::<T>()` reads a host value (`Any + Send + Sync`, not a Liquid
   value) from any frame. Templates cannot see registers.

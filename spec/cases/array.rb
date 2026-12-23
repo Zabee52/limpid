@@ -30,6 +30,13 @@ counted = -> { { "arr" => [{ "x" => 1 }, ToSDrop.new("foo" => 0)] } }
   # An item's property that is a string is Ruby's `String#[]`: the key when the string holds it.
   { t: "{{ l | map: 'aab' | join: ',' }}|{{ l | map: '' | join: ',' }}|{{ l | map: bad | join: ',' }}", env: { "l" => ["aaab", "ab", ""], "bad" => "\xff" } },
 
+  # An item that is Liquid's `self` has its own `[]`, a variable lookup: a name nobody set is
+  # nil, the name `self` that nothing is set under gives it again, and in a partial it still
+  # reads the variables of the template it came from.
+  { t: "[{{ self | map: 'self' }}|{{ self | map: 'self' | map: 'a' }}|{{ self | where: 'self' | size }}|{{ self | map: 'missing' }}]", env: { "a" => "A" } },
+  { t: "{% assign s = self %}{% render 'p', s: s %}", env: { "a" => "A" },
+    fs: { "p" => "[{{ s | map: 'self' | map: 'a' }}|{{ self | map: 's' | map: 'a' }}|{{ self | map: 'a' }}]" } },
+
   # `find`, `has` and `find_index` convert an item when they reach it, and none after a match.
   { t: "{{ arr | find: 'x', 1 | size }}|{{ arr | last }}", env: counted.call },
   { t: "{{ arr | has: 'x', 1 }}|{{ arr | last }}", env: counted.call },

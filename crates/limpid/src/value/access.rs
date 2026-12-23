@@ -82,12 +82,17 @@ fn position(len: usize, index: i64) -> Option<usize> {
 /// Ruby's `item[key]`, which `map`, `where`, `sort`, `uniq`, `compact` and `sum` read an item's
 /// property with. It is the `[]` of the item's Ruby class and not a variable lookup: a hash
 /// and an object look the key up, a string answers with a character or with the substring it
-/// was asked for, an array with an item and an integer with a bit.
+/// was asked for, an array with an item and an integer with a bit. Liquid's `self` has a `[]`
+/// of its own, which finds a variable and is nil for a name nobody set, also under strict
+/// variables, where an object's missing method is an error.
 ///
 /// `Ok(None)` is an item that has no `[]` at all: nil, a boolean, a float, a range, a time or
 /// a date. Each of the reference's filters answers that in its own way. A key the item's `[]`
 /// refuses, such as a name on an integer, is the error `cannot select the property`.
 pub fn property(item: &Value, key: &Value, cx: &mut Context) -> Result<Option<Value>, Error> {
+    if let Some(this) = item.downcast::<SelfDrop>() {
+        return this.subscript(key, cx).map(Some);
+    }
     Ok(Some(match item {
         Value::Nil | Value::Bool(_) | Value::Float(_) | Value::Range(_) => return Ok(None),
         Value::Object(_) if !has_subscript(item) => return Ok(None),
