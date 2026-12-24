@@ -7,12 +7,17 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cargo build --quiet --manifest-path "$root/Cargo.toml" -p limpid-spec-server
 
-# With --active-support as the first argument the engine renders the specs with
-# `active_support` on. The adapter reads the variable, so one left in the caller's shell must
-# not decide.
+# With --active-support anywhere among the arguments the engine renders the specs with
+# `active_support` on. The flag is this script's and does not go on to liquid-spec, which
+# ignores a flag it does not know without a word. The adapter reads the variable, so one left
+# in the caller's shell must not decide.
 unset LIMPID_ACTIVE_SUPPORT
-if [ "${1:-}" = "--active-support" ]; then
+for arg do
   shift
-  export LIMPID_ACTIVE_SUPPORT=1
-fi
+  if [ "$arg" = "--active-support" ]; then
+    export LIMPID_ACTIVE_SUPPORT=1
+  else
+    set -- "$@" "$arg"
+  fi
+done
 exec "$root/scripts/liquid-spec" run "$root/spec/adapter.rb" --timeout=10 "$@"
