@@ -693,6 +693,8 @@ fn exercise(
                 mode: render_mode,
                 strict_variables: strict,
                 strict_filters: strict,
+                // The generated templates reach the rules ActiveSupport changes both ways.
+                active_support: strict,
                 limits: Limits {
                     render_score: Some(20_000),
                     render_length: Some(1 << 20),

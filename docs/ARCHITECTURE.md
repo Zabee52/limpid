@@ -2,9 +2,9 @@
 
 limpid renders Liquid templates to the same bytes as Shopify's Ruby Liquid. A host program, such
 as a storefront, plugs its own data, filters and tags into it without changing the engine.
-Ruby Liquid here is the reference `AGENTS.md` names, with ActiveSupport loaded: the table there
-lists what that changes, and the sections below say "ActiveSupport's" where a rule is one of
-them.
+Ruby Liquid here is the `liquid` gem in a Ruby that has loaded nothing else. What ActiveSupport
+changes in Ruby is behind one option, `RenderOptions::active_support`: `AGENTS.md` lists the four
+rules, and the sections below say "under `active_support`" where a rule is one of them.
 
 ## Crates
 
@@ -88,8 +88,11 @@ error, and the filter is unknown to the engine.
    its children only as `Expr` and `Body`, opaque handles that `TagParser` gave it, and evaluates
    or renders them through `Context`. Nothing outside `syntax/` and `render/` knows what is behind
    a handle, so that it can change.
-8. **What Ruby Liquid does not do is opt-in.** With default options, output is Ruby Liquid's.
-   Nothing beyond it exists yet: a deterministic step budget would be a field of
+8. **What Ruby Liquid does not do is opt-in.** With default options, output is Ruby Liquid's:
+   the `liquid` gem in a Ruby that has loaded nothing else. What ActiveSupport changes in
+   Ruby's own classes is one field, `active_support`, off by default, for the four rules
+   together, because a Ruby process has loaded ActiveSupport or has not.
+   Nothing beyond Ruby Liquid exists yet: a deterministic step budget would be a field of
    `RenderOptions` that defaults to off. Ruby Liquid's own render options are fields of
    `RenderOptions` too. Strict variables and strict filters: a variable nobody set, a drop
    method that is not there or a filter nobody registered is an error instead of nil. One
@@ -97,8 +100,9 @@ error, and the filter is unknown to the engine.
    only, and limpid looks in every scope, the counters and the globals. liquid-spec does not
    exercise it. `global_filter` is how a host escapes HTML: a function the value of every
    `{{ }}`, `echo` and `assign` passes through after its own filters. `exception_renderer`
-   gives the text an error writes in inline mode. Of these four, a partial that `render`
-   renders keeps only the last, as in Ruby Liquid ([Rendering](#rendering)).
+   gives the text an error writes in inline mode. Of these four options, a partial that
+   `render` renders keeps only the last, as in Ruby Liquid ([Rendering](#rendering)).
+   `active_support` is not one of them: it holds in every partial.
 9. **No input can crash or hang the process.** No panics and no `unsafe`: the workspace lints in
    `Cargo.toml` forbid `unsafe` and deny `unwrap`, `expect`, `panic!`, indexing and unchecked
    integer arithmetic outside tests. Arithmetic never overflows: integers promote. Nesting is
@@ -137,7 +141,8 @@ partials.rs     the trait a host implements to supply `include` and `render` tem
 
 `crates/limpid/tests/extension.rs` uses the crate from outside, as a host does, and exercises
 every extension point. When an extension point changes, that test changes with it.
-`tests/time.rs` does the same for `Time`, `Date` and the render's clock.
+`tests/time.rs` does the same for `Time`, `Date` and the render's clock, and
+`tests/active_support.rs` for each rule of `active_support`, with the option off and on.
 
 **Registration.** Each file of `tags/` and `filters/` has one function,
 `register(env: EnvironmentBuilder) -> EnvironmentBuilder`, that adds what the file defines through
@@ -154,8 +159,9 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `value/` and nothing else assumes UTF-8. The tag shows in Ruby Liquid, where
   `{{ 'é' | base64_encode | base64_decode | size }}` is 2, so length, character filters, equality
   and concatenation follow it, even on bytes that are not valid text. `Output` is such a string.
-  A string may be marked html safe (`Str::html_safe`), which is ActiveSupport's `SafeBuffer`:
-  the rule for what keeps the mark and what is escaped on the way into such a string is in
+  A string may be marked html safe (`Str::html_safe`), which is ActiveSupport's `SafeBuffer`,
+  whatever `active_support` is: the mark is the host's data. The rule for what keeps the mark
+  and what is escaped on the way into such a string is in
   `value/str.rs` (`concat`, `piece`, `rebuilt`, `rewritten`), and a filter that returns its
   input unchanged where Ruby would build a new string says so with `rewritten`.
 - **Numbers.** An integer has any size: operations promote and never wrap, and a result that fits
@@ -185,9 +191,10 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   properties. Where Ruby tells them from a drop the engine does too, by rules that all live in
   `value/time.rs`: two equal times, or dates, are one hash key and one item to `uniq`; they are
   `Comparable`, so `<` against a value they have no order with is an error where a drop makes
-  the condition false; as ActiveSupport has `<=>`, both read a number as an astronomical
-  Julian day and they have an order with each other, a date as the midnight UTC it starts
-  at, and `==` is that `<=>`, so a time equals the date or the number it is level with;
+  the condition false; a date reads a number as an astronomical Julian day, as Ruby's own
+  `Date#<=>` does, and its `==` is that `<=>`, so a date equals the number its day is; a time
+  has an order among times alone, and under `active_support` also with a date, as the
+  midnight UTC it starts at, and with a number, as a date reads it, and its `==` follows;
   errors name them `Time` and `Date`; an array filter iterates a time as Ruby's `Time#to_a`; and under strict
   variables a property of one is an undefined variable, not a drop's undefined method.
   A host builds one with a plain constructor: `Time::utc(seconds, nanos)`,
@@ -196,8 +203,10 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   Inside, seconds and years are integers of any size, as in Ruby, and the calendar is the
   proleptic Gregorian one, computed here without a dependency. Ruby's `Date` is not: by
   default it follows the Julian calendar before 15 October 1582, so a host's date before that
-  day is another day here. A date nested in an array or a hash prints as ActiveSupport has
-  `Date#inspect`, `Sat, 03 Feb 2001`. `value::to_date` is Liquid's
+  day is another day here. A date nested in an array or a hash prints as Ruby's
+  `Date#inspect`, `#<Date: 2001-02-03 ((2451944j,0s,0n),+0s,2299161j)>`: its Julian day
+  number and the day of calendar reform that Ruby's `Date.new` gives, since a date here
+  holds no other. Under `active_support` it prints `Sat, 03 Feb 2001`. `value::to_date` is Liquid's
   `Utils.to_date`: the `Temporal`, a `Time` or a `Date`, that the `date` filter formats, for a
   host's own filter to take the same values.
   `strftime` is a port of Ruby's `strftime.c`, and for a `Date` of the date gem's, which
@@ -230,8 +239,8 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   before it reads them. Key equality and a filter's flattening follow nesting of any depth
   without recursion. `==` and `<=>` follow 256 levels, and two collections that are not one
   object and differ only below that are the error `Nesting too deep`. A string is blank when
-  it is all white space, Unicode's in UTF-8 and ASCII's in bytes, and a range contains a
-  range within it: both are ActiveSupport's. `contains`,
+  it is all white space: ASCII's, and under `active_support` Unicode's in a UTF-8 string. A
+  range contains a number within it, and under `active_support` a range within it. `contains`,
   empty and blank ask an object too, so they take the context: a collection that is an object
   answers `contains` itself or is searched through `slice`, and `== empty`, `== blank` and
   `default` are what its `is_empty` and `is_blank` say.
@@ -291,7 +300,7 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 
 | Per frame | Shared by all frames |
 |---|---|
-| Scope stack, counters, interrupt stack, tag state, strict variables, strict filters, the global filter | Globals, registers, partials and their cache, the resource meter, recorded errors, disabled-tag counts, the nesting count, the `Environment`, the render mode, the exception renderer, the clock and the zone |
+| Scope stack, counters, interrupt stack, tag state, strict variables, strict filters, the global filter | Globals, registers, partials and their cache, the resource meter, recorded errors, disabled-tag counts, the nesting count, the `Environment`, the render mode, the exception renderer, the clock and the zone, the `active_support` option |
 
 The frame of the template has the three options the render was given, and the frame `render`
 pushes has none of them: the reference builds a partial's context anew
@@ -300,7 +309,8 @@ errors, the disabled tags, the filters, the static environments and the exceptio
 and not `strict_variables`, `strict_filters` or `global_filter`. So inside `{% render %}` a
 missing variable is nil, an unknown filter passes its input on and output is not passed
 through the global filter, whatever the render was given, and all three hold again in the
-caller and in what `include` renders.
+caller and in what `include` renders. `active_support` is not among them: it stands for a
+property of the Ruby process, so every frame has it.
 
 - **Variables.** Lookup goes through the frame's scopes from the top, then its counters, then the
   globals. `cx.set` writes the bottom scope (`assign`, `capture`), `cx.set_local` the top scope
@@ -539,6 +549,7 @@ a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first
 `RenderOptions` carries `mode` (raise or inline, inline by default), `strict_variables`,
 `strict_filters`, `limits`, `registers`, `partials`, `now`, the zone as `utc_offset` in seconds,
 UTC by default, or as `zone`, the rules of one whose offset changes with the date, which
-replace it, and Ruby Liquid's two hooks, both absent by default: `global_filter`, a function
+replace it, Ruby Liquid's two hooks, both absent by default: `global_filter`, a function
 `Fn(Value, &mut Context) -> Result<Value, Error>`, and `exception_renderer`, a function
-`Fn(&Error) -> String`.
+`Fn(&Error) -> String`, and `active_support`, off by default, which turns on what
+ActiveSupport changes in Ruby and which `cx.active_support()` reads.

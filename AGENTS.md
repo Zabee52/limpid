@@ -10,26 +10,37 @@ Ruby Liquid with ActiveSupport loaded, which is how Shopify runs it. `scripts/ve
 same reference: it loads ActiveSupport and liquid-spec's test drops and filters, as the
 reference of a spec has them.
 
-ActiveSupport changes what Ruby answers, and the engine follows it. Plain Ruby answers each of
-these differently, so each is held by cases in `spec/cases/`. This table is the one place that
-lists them: add a row with the rule.
+The engine's default is the plain `liquid` gem: what Ruby Liquid renders in a Ruby that has
+loaded nothing else. ActiveSupport, the library Rails is built on, redefines methods of Ruby's
+own classes, and four of them change what a template renders. `RenderOptions::active_support`
+turns the four on together, for a host that wants the answers of a Ruby process that has loaded
+ActiveSupport. The spec server renders with it on, as the reference has it.
 
-| What ActiveSupport changes | Where the rule is | Cases |
-|---|---|---|
-| `String#blank?` goes by Unicode's white space | `value::is_blank` | `condition.rb` |
-| `Range#include?` takes a range and answers `cover?` | `value::contains` | `condition.rb` |
-| `Time#<=>` and `Date#<=>` coerce: a Time has an order with a Date and with a number, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb` |
-| `Date#inspect` is `Mon, 01 Jan 2024` | `value/time.rs` | `inspect.rb` |
-| A string marked `html_safe` (a `SafeBuffer`) escapes what is joined to it, and a piece of it stays marked | `value/str.rs` | `string.rb` |
-| In the bridge: `to_json` escapes `<`, `>`, `&` and has its own forms of a time, a date, a decimal and a plain object; `BigDecimal#to_s` is plain notation; every object answers `html_safe?` | `crates/spec-server` | `drop.rb`, `string.rb` |
+This table is the one place that lists the four. Each is held by cases in `spec/cases/`. A
+rule of this kind that is found later goes behind the same option, with a row here.
 
-`.first` and `.last` on a string are not in the table: Liquid's own lookup answers them
-(`variable_lookup.rb`), with the same characters where ActiveSupport is not loaded.
+| What ActiveSupport changes | Plain Ruby Liquid, the default | With `active_support` | Where the rule is | Cases |
+|---|---|---|---|---|
+| `String#blank?` | a string `== blank` when it is empty or ASCII white space | also when it is Unicode white space, in UTF-8 | `value::is_blank` | `condition.rb` |
+| `Range#include?` of a range | a range never contains a range | Ruby's `cover?`: it contains a range that lies within it | `value::contains` | `condition.rb` |
+| `Time#<=>` and `Date#<=>` | a Time has an order with a Time alone: against a Date or a number `<` and `sort` raise, and `==` is false | a Time has an order with a Date, as the midnight UTC it starts at, and with a number, as a Julian day, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb`, `filter.rb` |
+| `Date#inspect` | `#<Date: 2024-01-01 ((2460311j,0s,0n),+0s,2299161j)>` | `Mon, 01 Jan 2024` | `value/time.rs` | `inspect.rb` |
 
-One thing ActiveSupport does is not followed, and a probe will show it:
-- A Time against a string. ActiveSupport parses the string as a `DateTime`, so
-  `{% if time > '2024-01-01' %}` answers where the engine raises `comparison of Time with
-  String failed`, as plain Ruby does. A string `DateTime.parse` refuses raises on both sides.
+Not behind the option:
+- A string marked `html_safe` (a `SafeBuffer`) escapes what is joined to it, and a piece of it
+  stays marked, whatever the option: the mark is in the data a host passes (`value/str.rs`,
+  cases in `string.rb`).
+- `.first` and `.last` on a string: Liquid's own lookup answers them (`variable_lookup.rb`),
+  with the same characters where ActiveSupport is not loaded.
+- A Time against a string, which is not followed with the option on either, and a probe will
+  show it. ActiveSupport parses the string as a `DateTime`, so `{% if time > '2024-01-01' %}`
+  answers where the engine raises `comparison of Time with String failed`, as plain Ruby does.
+  A string `DateTime.parse` refuses raises on both sides.
+
+The spec server's own Ruby is ActiveSupport's, as the reference of a spec has it: `to_json`
+escapes `<`, `>`, `&` and has its own forms of a time, a date, a decimal and a plain object,
+`BigDecimal#to_s` is plain notation, and every object answers `html_safe?`
+(`crates/spec-server`, cases in `drop.rb` and `string.rb`).
 
 ## The loop
 
@@ -105,7 +116,9 @@ name it in your report instead.
   `a_search_reads_megabytes_once`, whose size is what a search that starts again at every byte
   cannot finish in time, and every filter into `FILTER_NAMES`, which the generated templates
   call with arguments it was not written for.
-- **Liquid's output is the default.** Behaviour Ruby Liquid does not have is opt-in, through a
+- **Plain Ruby Liquid's output is the default.** What ActiveSupport changes is behind
+  `RenderOptions::active_support`, read with `cx.active_support()` at the rule's one home and
+  never at a call site. Behaviour Ruby Liquid does not have is opt-in the same way, through a
   field of `RenderOptions` or `ParseOptions` that defaults to off.
 - **A new dependency needs a reason** in the commit message. Prefer the standard library.
 - **Keep the architecture document true.** Change it in the commit that changes an extension point.
@@ -172,7 +185,8 @@ fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
   internal error of that class into Liquid's `ArgumentError` with the same message, whatever
   raised it while the filter ran.
 - **The context.** `cx.now()`, `cx.utc_offset()` and `cx.zone_at(seconds)` are the clock and
-  the zone, `cx.register::<T>()` a host value, and `cx.invoke(name, input, args)` another
+  the zone, `cx.active_support()` whether the render follows a Ruby that has loaded
+  ActiveSupport, `cx.register::<T>()` a host value, and `cx.invoke(name, input, args)` another
   filter.
 - If `value/` lacks what you need, add it there, small and additive, and say so in your report.
   Everything `pub` in a file of `value/` is exported to hosts as well, so `value/mod.rs` does

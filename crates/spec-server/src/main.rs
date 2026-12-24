@@ -155,6 +155,9 @@ impl Server {
             partials,
             now,
             utc_offset,
+            // The reference `scripts/versus` asks has loaded ActiveSupport, and nothing on the
+            // wire says so yet.
+            active_support: true,
             ..RenderOptions::default()
         };
         Ok(match compiled.template.render(&globals, options) {
