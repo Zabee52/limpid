@@ -98,9 +98,9 @@ fn times_compare_by_the_instant_and_dates_by_the_day() {
 }
 
 /// Ruby's Time and Date are `Comparable`: against a value they have no order with they raise,
-/// where a drop answers false. A time has an order with a time alone. A date reads a number
-/// as an astronomical Julian day, and a number has no order with either. What ActiveSupport
-/// adds to a time is in `tests/active_support.rs`.
+/// where a drop answers false. A time has no order with a number or a date. A date reads a
+/// number as an astronomical Julian day, and a number has no order with either. What
+/// ActiveSupport adds to a time is in `tests/active_support.rs`.
 #[test]
 fn a_time_ordered_against_another_kind_of_value_is_an_error() {
     let show = |source: &str| render(source, times(), RenderOptions::default());

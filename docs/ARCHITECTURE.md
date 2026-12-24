@@ -197,8 +197,10 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   `Comparable`, so `<` against a value they have no order with is an error where a drop makes
   the condition false; a date reads a number as an astronomical Julian day, as Ruby's own
   `Date#<=>` does, and its `==` is that `<=>`, so a date equals the number its day is; a time
-  has an order among times alone, and under `active_support` also with a date, as the
-  midnight UTC it starts at, and with a number, as a date reads it, and its `==` follows;
+  has an order among times and none with a date or a number, and under `active_support` it
+  has one with a date, as the midnight UTC it starts at, and with a number, as a date reads
+  it, and its `==` follows; a time does not ask a host's object for its order, where plain
+  Ruby's `Time#<=>` does;
   errors name them `Time` and `Date`; an array filter iterates a time as Ruby's `Time#to_a`; and under strict
   variables a property of one is an undefined variable, not a drop's undefined method.
   A host builds one with a plain constructor: `Time::utc(seconds, nanos)`,

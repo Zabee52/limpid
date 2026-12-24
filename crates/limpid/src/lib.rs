@@ -280,7 +280,7 @@ pub struct RenderOptions {
     /// text is then dropped. Raise mode does not call it.
     pub exception_renderer: Option<ErrorRenderer>,
     /// Renders as Ruby Liquid does in a Ruby process that has loaded ActiveSupport, the
-    /// library Rails is built on. Off by default: a render then equals the `liquid` gem on
+    /// library Rails is built on. Off by default: a render then follows the `liquid` gem on
     /// its own.
     ///
     /// ActiveSupport redefines methods of Ruby's own classes, and four of them change what a
@@ -305,9 +305,15 @@ pub struct RenderOptions {
     ///
     /// Two things ActiveSupport brings do not depend on it. A string marked with
     /// [`Str::html_safe`], ActiveSupport's `SafeBuffer`, escapes what is joined to it either
-    /// way: the mark is in the data a host passes. And a [`Time`] compared with a string is
-    /// the error `comparison of Time with String failed` either way, where ActiveSupport
-    /// reads the string as a time.
+    /// way: the mark is in the data a host passes. And a [`Time`] against a string answers
+    /// as plain Ruby does either way, where ActiveSupport reads the string as a time: `<` is
+    /// the error `comparison of Time with String failed` and `==` is false.
+    ///
+    /// One thing plain Ruby does is not followed with it off. Ruby's own `Time#<=>` hands a
+    /// value that is no time to that value's `<=>`, so there an object that has an order
+    /// with a time is sorted with one and can equal one. Here a [`Time`] on the left of a
+    /// host's object does not ask it: the two have no order and are not equal. With the
+    /// object on the left its own `compare` and `equals` answer.
     pub active_support: bool,
 }
 

@@ -14,15 +14,16 @@ ActiveSupport. That is how Shopify runs Liquid and how liquid-spec's adapter
 in full with the option off and with it on, and `scripts/gate` runs it both ways.
 `scripts/versus` asks plain Ruby Liquid, and `scripts/versus --active-support` the other.
 
-This table is the one place that lists the four. Each is held by cases in `spec/cases/` that
-are asked of both references. A rule of this kind that is found later goes behind the same
-option, with a row here.
+This table lists the four, and so does the documentation of `RenderOptions::active_support`,
+which is what a host reads. Each is held by cases in `spec/cases/` that are asked of both
+references. A rule of this kind that is found later goes behind the same option, with a row
+here and a line there.
 
 | What ActiveSupport changes | Plain Ruby Liquid, the default | With `active_support` | Where the rule is | Cases |
 |---|---|---|---|---|
 | `String#blank?` | a string `== blank` when it is empty or ASCII white space | also when it is Unicode white space, in UTF-8 | `value::is_blank` | `condition.rb` |
 | `Range#include?` of a range | a range never contains a range | Ruby's `cover?`: it contains a range that lies within it | `value::contains` | `condition.rb` |
-| `Time#<=>` and `Date#<=>` | a Time has an order with a Time alone: against a Date or a number `<` and `sort` raise, and `==` is false | a Time has an order with a Date, as the midnight UTC it starts at, and with a number, as a Julian day, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb`, `filter.rb` |
+| `Time#<=>` and `Date#<=>` | a Time has no order with a Date or a number: `<` and `sort` raise, and `==` is false | a Time has an order with a Date, as the midnight UTC it starts at, and with a number, as a Julian day, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb`, `filter.rb` |
 | `Date#inspect` | `#<Date: 2024-01-01 ((2460311j,0s,0n),+0s,2299161j)>` | `Mon, 01 Jan 2024` | `value/time.rs` | `inspect.rb` |
 
 Not behind the option:
@@ -37,6 +38,13 @@ Not behind the option:
   `{% if time > '2024-01-01' %}` answers where the engine raises
   `comparison of Time with String failed`, as plain Ruby does. A string `DateTime.parse`
   refuses raises on both sides.
+- A Time against an object that has an order of its own, which is not followed with the
+  option off, and a probe without the flag will show it. Plain Ruby's `Time#<=>` hands a
+  value that is no Time to that value's `<=>`, so `sort` orders a Time and such an object and
+  `where` finds a Time the object is level with. ActiveSupport's does not: the sort raises
+  `cannot sort values of incompatible types` and nothing is found, which is what the engine
+  answers under both settings. With the object on the left the references and the engine
+  agree.
 
 The spec server's own Ruby follows the same option. Where a test filter's source calls a method
 ActiveSupport replaces (`to_json`, `BigDecimal#to_s`, `html_safe?`), the server answers as plain

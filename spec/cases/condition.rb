@@ -5,7 +5,7 @@ day = Date.new(2024, 2, 29)
   # A Time and a Date are Comparable: ordered against a value they have no order with they
   # raise, where nil, an array or a drop makes the condition false. A Date has an order with a
   # number, read as an astronomical Julian day, and a number has none with a Date or a Time.
-  # In plain Ruby a Time has an order with a Time alone: against a number or a Date it raises
+  # In plain Ruby a Time has no order with a number or a Date: against one it raises
   # `comparison of Time with 5 failed`, and a Date raises against a Time. ActiveSupport gives
   # a Time the order a Date has with a number, and gives a Time and a Date one with each
   # other, where the Date's day starts at midnight UTC.
@@ -17,10 +17,10 @@ day = Date.new(2024, 2, 29)
   { t: "{% if d < t %}y{% else %}n{% endif %}", env: { "t" => noon, "d" => day } },
   { t: "{% if d > 'a' %}y{% else %}n{% endif %}", env: { "d" => day } },
   { t: "{% if t > nope %}y{% else %}n{% endif %}{% if t < list %}y{% else %}n{% endif %}", env: { "t" => noon, "list" => [1] } },
-  # In plain Ruby a Time equals a Time alone: against a Date or a number `==`, `case` and
-  # `contains` find no match and raise nothing. With ActiveSupport a Time's `==` is its `<=>`:
-  # it equals the Date and the number it is level with, and a float as near as the nearest
-  # float to its day, some forty microseconds.
+  # In plain Ruby a Time equals no Date and no number: `==`, `case` and `contains` find no
+  # match and raise nothing. With ActiveSupport a Time's `==` is its `<=>`: it equals the Date
+  # and the number it is level with, and a float as near as the nearest float to its day, some
+  # forty microseconds.
   { t: "{% if t == 2460370 %}y{% else %}n{% endif %}{% if 2460370 == t %}y{% else %}n{% endif %}{% if t == 2460370.5 %}y{% else %}n{% endif %}", env: { "t" => noon } },
   { t: "{% if t == d %}y{% else %}n{% endif %}{% if d == t %}y{% else %}n{% endif %}{% if d >= t %}y{% else %}n{% endif %}", env: { "t" => Time.new(2024, 2, 29, 9, 0, 0, "+09:00"), "d" => day } },
   { t: "{% if t == f %}y{% else %}n{% endif %}{% if u > f %}y{% else %}n{% endif %}", env: { "t" => Time.utc(2024, 2, 29, 13, 5, 9), "u" => Time.at(1709211909, 500_000_000, :nsec), "f" => 2460370.0 + (3909.0 / 86400) } },

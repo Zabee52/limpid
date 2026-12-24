@@ -541,10 +541,16 @@ impl Object for Time {
         Ok(Some(self.compare(rhs, cx)? == Some(Ordering::Equal)))
     }
 
-    /// Ruby's `Time#<=>`: among times by the instant. Under `RenderOptions::active_support`
-    /// it is ActiveSupport's: against anything else as the `DateTime` of the same instant,
-    /// which has an order with a date, whose day starts at midnight UTC, and with a number,
-    /// read as an astronomical Julian day. A string is not parsed either way.
+    /// Ruby's `Time#<=>`: among times by the instant, and no order with a date, a number or
+    /// a string. Under `RenderOptions::active_support` it is ActiveSupport's: against
+    /// anything else as the `DateTime` of the same instant, which has an order with a date,
+    /// whose day starts at midnight UTC, and with a number, read as an astronomical Julian
+    /// day. A string is not parsed either way, where ActiveSupport reads it as a time.
+    ///
+    /// Ruby's own `Time#<=>` hands a value that is no time to that value's `<=>` and
+    /// reverses the answer, which is how it finds no order with a date or a number. That
+    /// step is not taken here: a host's object on the right of a time is not asked, so the
+    /// two have no order, where plain Ruby gives them the one the object has.
     fn compare(&self, rhs: &Value, cx: &mut Context) -> Result<Option<Ordering>, Error> {
         if let Some(other) = rhs.downcast::<Time>() {
             return Ok(Some(self.instant().cmp(&other.instant())));
