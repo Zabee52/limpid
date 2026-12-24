@@ -25,14 +25,18 @@ other and uses the public API alone:
 
 | File of `crates/spec-server/src` | Holds |
 |---|---|
-| `main.rs` | The JSON-RPC loop: `compile` and `render` of liquid-spec's protocol. A malformed request is a protocol error, and a Liquid error is a result |
+| `main.rs` | The JSON-RPC loop: `compile` and `render` of liquid-spec's protocol. A malformed request is a protocol error, and a Liquid error is a result. `render` takes the option `active_support`, which `spec/adapter.rb` sends, and sets `RenderOptions::active_support` from it |
 | `wire.rs` | The wire format, documented at its top: values in with `_ruby_type` markers, output out as text or base64 with its encoding, errors out with the class Ruby Liquid raises |
 | `ruby.rs` | Ruby, as far as the test classes and filters lean on it: a class as a table of the methods its Ruby source defines, the `Object` that answers the engine's hooks for an instance the way Ruby Liquid treats a drop or a plain object, and Ruby's own `[]` and `NoMethodError`. Ruby's own `to_s`, `inspect`, order and sort are the engine's, called from here |
 | `drops.rs` | liquid-spec's test drops, each described as such a class, behind one registry function keyed by Ruby class name |
 | `markers.rs` | The values of the wire markers the engine has no value for: a Ruby class, a `BigDecimal`, and a reference from inside a value to one that encloses it |
 | `filters.rs` | liquid-spec's test filters, registered through `EnvironmentBuilder` and kept out of the standard set |
-| `json.rs` | The `json` test filter, with the output of `to_json` as ActiveSupport has it, which the reference of the specs loads: its escapes and its forms of a time, a date, a decimal and a plain object, and the json gem's layout of a float over the digits `value::float_digits` gives |
+| `json.rs` | The `json` test filter, with the output of `to_json`: the json gem's, and under `active_support` ActiveSupport's, with its escapes and its forms of a float that is not finite, a decimal and a plain object. The json gem's layout of a float over the digits `value::float_digits` gives |
 | `files.rs` | A spec's partials, as a `Partials` |
+
+Three of the server's rules are Ruby's own and not the engine's, and each reads the render's
+option with `cx.active_support()`: `to_json` in `json.rs`, a `BigDecimal`'s `to_s` in `ruby.rs`
+and `html_safe?` in `filters.rs`.
 
 A class `drops.rs` does not know, a marker `wire.rs` cannot rebuild and a filter `filters.rs` does
 not have fail only the specs that use them: the value becomes an object whose every hook is an

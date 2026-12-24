@@ -10,10 +10,11 @@
 //!
 //! - `append` is not listed, because the source repeats the standard filter.
 //! - `sleepy` names a variable that does not exist, so it fails before it sleeps.
-//! - `handleize` is not ported. In the reference, which loads ActiveSupport, it makes a handle
-//!   out of the text, with Unicode's NFC form and Ruby's `\p{Word}`, which this server has no
+//! - `handleize` is not ported. In a Ruby that has loaded ActiveSupport it makes a handle out
+//!   of the text, with Unicode's NFC form and Ruby's `\p{Word}`, which this server has no
 //!   tables for. It fails here with the `NameError` the source raises where ActiveSupport is
-//!   not loaded, so `scripts/versus` shows the difference. No spec that runs uses it.
+//!   not loaded, whatever the render's `active_support` is, so `scripts/versus
+//!   --active-support` shows the difference. No spec that runs uses it.
 
 use limpid::filters::arg;
 use limpid::value::{concat, to_s, truthy};
@@ -21,7 +22,7 @@ use limpid::{Arity, Context, EnvironmentBuilder, Error, Str, Value};
 
 use crate::json::json;
 use crate::markers::BigDecimal;
-use crate::ruby::{as_hash, each_pair, index, ruby_inspect, ruby_to_s};
+use crate::ruby::{as_hash, each_pair, index, no_method, ruby_inspect, ruby_to_s};
 
 /// Adds the test filters to an environment.
 pub fn register(env: EnvironmentBuilder) -> EnvironmentBuilder {
@@ -134,9 +135,16 @@ fn raisy(_input: Value, _args: &[Value], _cx: &mut Context) -> Result<Value, Err
     Err(Error::internal_with_class("RuntimeError", "Error"))
 }
 
-/// `text.html_safe?`, which ActiveSupport gives every object: true for a `SafeBuffer` and for
-/// a number, false for everything else.
-fn html_safe_in_ruby(input: Value, _args: &[Value], _cx: &mut Context) -> Result<Value, Error> {
+/// `text.html_safe?`. In plain Ruby only a string that arrived html-safe has the method, and
+/// everything else raises `NoMethodError`. When the render's `active_support` is on every
+/// object has it: true for a `SafeBuffer` and for a number, false for everything else.
+fn html_safe_in_ruby(input: Value, _args: &[Value], cx: &mut Context) -> Result<Value, Error> {
+    if !cx.active_support() {
+        return match &input {
+            Value::Str(text) if text.is_html_safe() => Ok(Value::Bool(true)),
+            other => Err(no_method("html_safe?", other)),
+        };
+    }
     Ok(Value::Bool(match &input {
         Value::Str(text) => text.is_html_safe(),
         Value::Int(_) | Value::Float(_) => true,

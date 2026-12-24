@@ -11,6 +11,11 @@
 # strings and sends Ruby's `inspect` text for typed hashes. So values cross the pipe in the typed
 # form of LimpidWire, which `crates/spec-server/src/wire.rs` documents and reads, and errors come
 # back with the class Ruby Liquid would raise.
+#
+# The adapter does not load ActiveSupport. Whether the engine renders with
+# `RenderOptions::active_support` on is one key of a render's options on the wire:
+# `scripts/spec --active-support` turns it on for a spec run, and spec/versus.rb names it on
+# every render.
 
 require "date"
 require "time"
@@ -48,6 +53,17 @@ module LimpidWire
   end
 
   module_function
+
+  # Whether a spec run renders with `RenderOptions::active_support` on. `scripts/spec
+  # --active-support` sets the variable. A render that names the option itself, as
+  # spec/versus.rb does, does not look here.
+  def active_support?
+    case ENV["LIMPID_ACTIVE_SUPPORT"]
+    when nil, "", "0" then false
+    when "1" then true
+    else abort "LIMPID_ACTIVE_SUPPORT is #{ENV["LIMPID_ACTIVE_SUPPORT"].inspect}: 1 turns active_support on, 0 or nothing leaves it off"
+    end
+  end
 
   def wrap(obj, seen = {}.compare_by_identity)
     case obj
@@ -166,6 +182,8 @@ module LimpidWire
         wire_options["resource_limits"] = limits.to_h { |name, limit| [name.to_s, limit] } if limits
         registers = options[:registers] || options["registers"]
         wire_options["registers"] = LimpidWire.registers(registers) if registers
+        on = options.key?(:active_support) ? options[:active_support] : LimpidWire.active_support?
+        wire_options["active_support"] = true if on
         params = { "template_id" => template_id, "environment" => LimpidWire.wrap(environment), "options" => wire_options }
 
         result = request("render", params)
@@ -197,6 +215,10 @@ LiquidSpec.setup do |ctx|
   # CLI --command flag overrides DEFAULT_COMMAND
   command = LiquidSpec.cli_options[:command] || DEFAULT_COMMAND
   timeout = LiquidSpec.cli_options[:timeout]&.to_i || DEFAULT_TIMEOUT
+
+  # The score is the same with the option off and on, so the run says which one it sends. The
+  # line goes to stderr, which leaves the output of `--json` as it is.
+  warn "limpid: active_support #{LimpidWire.active_support? ? "on" : "off"}"
 
   ctx[:adapter] = LimpidWire.adapter_class.new(command, timeout: timeout)
   ctx[:adapter].start

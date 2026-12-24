@@ -74,7 +74,8 @@ def limpid(adapter, kase, mode, raise_mode, files)
   options = { line_numbers: true, error_mode: mode }
   options[:file_system] = files if files
   id = adapter.compile(kase[:t], options)
-  render_options = { strict_errors: raise_mode, registers: (files ? { file_system: files } : {}) }
+  # The reference has loaded ActiveSupport, so limpid renders with `active_support` on.
+  render_options = { strict_errors: raise_mode, active_support: true, registers: (files ? { file_system: files } : {}) }
   render_options[:resource_limits] = kase[:limits] if kase[:limits]
   render_options[:registers][:current_time] = kase[:now] if kase[:now]
   adapter.render(id, environment(kase), render_options)

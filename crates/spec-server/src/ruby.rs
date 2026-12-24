@@ -28,6 +28,8 @@ use limpid::error::undefined_variable;
 use limpid::value;
 use limpid::{Context, Error, Hash, Object, Str, Value};
 
+use crate::markers::BigDecimal;
+
 /// A Ruby method that takes no argument and gives a `T`.
 pub type Getter<T> = fn(&Instance, &mut Context) -> Result<T, Error>;
 
@@ -425,6 +427,7 @@ pub fn no_method(name: &str, receiver: &Value) -> Error {
         Value::Bool(flag) => flag.to_string(),
         other => {
             let class = other.downcast::<Instance>().map(|instance| instance.class.name);
+            let class = class.or(other.downcast::<BigDecimal>().map(|_| "BigDecimal"));
             format!("an instance of {}", class.unwrap_or_else(|| other.class_name()))
         }
     };
@@ -437,12 +440,16 @@ pub fn no_method_for(name: &str, receiver: &str) -> Error {
 }
 
 /// Ruby's own `to_s`, which string interpolation calls: the engine's. An array and a hash
-/// print as they inspect. A `BigDecimal` is in plain notation here too, which ActiveSupport
-/// makes the default of its `to_s`, and in scientific notation only where it is inspected.
+/// print as they inspect. A `BigDecimal` is in scientific notation, as in `0.15e1`. When the
+/// render's `active_support` is on it is in plain notation, which ActiveSupport makes the
+/// default of its `to_s`, and in scientific notation only where it is inspected.
 pub fn ruby_to_s(value: &Value, cx: &mut Context) -> Result<Str, Error> {
     match value {
         Value::Array(_) | Value::Hash(_) => value::ruby_inspect(&as_ruby_inspects(value, 0), cx),
-        other => value::ruby_to_s(other, cx),
+        other => match other.downcast::<BigDecimal>() {
+            Some(decimal) if !cx.active_support() => Ok(Str::new(decimal.scientific())),
+            _ => value::ruby_to_s(other, cx),
+        },
     }
 }
 

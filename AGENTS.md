@@ -14,7 +14,8 @@ The engine's default is the plain `liquid` gem: what Ruby Liquid renders in a Ru
 loaded nothing else. ActiveSupport, the library Rails is built on, redefines methods of Ruby's
 own classes, and four of them change what a template renders. `RenderOptions::active_support`
 turns the four on together, for a host that wants the answers of a Ruby process that has loaded
-ActiveSupport. The spec server renders with it on, as the reference has it.
+ActiveSupport. `scripts/versus` and the spec run of `scripts/gate` render with it on, as the
+reference has it.
 
 This table is the one place that lists the four. Each is held by cases in `spec/cases/`. A
 rule of this kind that is found later goes behind the same option, with a row here.
@@ -37,10 +38,10 @@ Not behind the option:
   answers where the engine raises `comparison of Time with String failed`, as plain Ruby does.
   A string `DateTime.parse` refuses raises on both sides.
 
-The spec server's own Ruby is ActiveSupport's, as the reference of a spec has it: `to_json`
-escapes `<`, `>`, `&` and has its own forms of a time, a date, a decimal and a plain object,
-`BigDecimal#to_s` is plain notation, and every object answers `html_safe?`
-(`crates/spec-server`, cases in `drop.rb` and `string.rb`).
+The spec server's own Ruby follows the same option. Where a test filter's source calls a method
+ActiveSupport replaces (`to_json`, `BigDecimal#to_s`, `html_safe?`), the server answers as plain
+Ruby does, and as ActiveSupport has it when the render's `active_support` is on
+(`crates/spec-server`, cases in `drop.rb`).
 
 ## The loop
 
@@ -281,8 +282,9 @@ methods the Ruby source defines, each reading the instance variables the Ruby co
 and `crates/spec-server/src/ruby.rs` gives every such class the behaviour Ruby Liquid gives a
 drop. So a rule of `Liquid::Drop` is written once, in `ruby.rs`, and a class says only what its
 source says. A test filter is written the way its Ruby source reads, with Ruby's own `to_s` and
-`inspect` from `ruby.rs` where the source interpolates. Ask the reference what a drop or a
-filter does with inputs no spec has, as for any other rule.
+`inspect` from `ruby.rs` where the source interpolates. A test filter whose Ruby calls a method
+ActiveSupport replaces reads `cx.active_support()` and answers as the render's Ruby does. Ask
+the reference what a drop or a filter does with inputs no spec has, as for any other rule.
 
 `crates/spec-server` and `spec/adapter.rb` belong to one task at a time, the spec server's. A
 filter or tag task does not add a drop, a test filter or a wire marker, even when its own specs
