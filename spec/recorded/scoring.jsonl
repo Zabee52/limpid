@@ -1,0 +1,573 @@
+{"rule":"core","text":"Liquid error (line 1): wrong number of arguments (given 2, expected 1)","answer":"wrong number of arguments (given 2, expected 1)"}
+{"rule":"core","text":"Liquid error (line 1): wrong number of arguments (given 4, expected 2..3)","answer":"wrong number of arguments (given 4, expected 2..3)"}
+{"rule":"core","text":"\nLiquid error (line 4): divided by 0","answer":"divided by 0"}
+{"rule":"core","text":"Liquid error (line 1): divided by 0|Liquid error (line 1): divided by 0|Liquid error (line 1): divided by 0","answer":"divided by 0|Liquid error (line 1): divided by 0|Liquid error (line 1): divided by 0"}
+{"rule":"core","text":"Liquid error (line 1): Argument error in tag 'include' - Illegal template name","answer":"Argument error in tag 'include' - Illegal template name"}
+{"rule":"core","text":"Liquid error (test_include line 1): include usage is not allowed in this context","answer":"include usage is not allowed in this context"}
+{"rule":"core","text":"Liquid error (test_include line 1): include usage is not allowed in this contextLiquid error (nested_render_with_sibling_include line 1): include usage is not allowed in this context","answer":"include usage is not allowed in this contextLiquid error (nested_render_with_sibling_include line 1): include usage is not allowed in this context"}
+{"rule":"core","text":"Liquid error (foo line 1): ErrorDrop: access triggered an error","answer":"ErrorDrop: access triggered an error"}
+{"rule":"core","text":"Liquid error (some/path/foo line 1): ErrorDrop: access triggered an error","answer":"ErrorDrop: access triggered an error"}
+{"rule":"core","text":"Liquid error: Could not find asset foo","answer":"Could not find asset foo"}
+{"rule":"core","text":"Liquid error: Could not find asset missing","answer":"Could not find asset missing"}
+{"rule":"core","text":"Liquid error (line 1): wrong number of arguments (given 1, expected 2)","answer":"wrong number of arguments (given 1, expected 2)"}
+{"rule":"core","text":"Liquid error (line 1): comparison of Integer with String failed","answer":"comparison of Integer with String failed"}
+{"rule":"core","text":"Liquid error: Nesting too deep","answer":"Nesting too deep"}
+{"rule":"core","text":"Liquid error: Could not find asset foo/../bar","answer":"Could not find asset foo/../bar"}
+{"rule":"core","text":"start,before\nLiquid error (part line 2): invalid integer\nafter,end","answer":"invalid integer\nafter,end"}
+{"rule":"core","text":"Liquid error (line 1): invalid integer","answer":"invalid integer"}
+{"rule":"core","text":"Liquid error (line 1): comparison of String with 1.0 failed","answer":"comparison of String with 1.0 failed"}
+{"rule":"core","text":"Liquid error (line 1): comparison of String with 1 failed","answer":"comparison of String with 1 failed"}
+{"rule":"core","text":"Liquid error (line 1): comparison of Float with String failed","answer":"comparison of Float with String failed"}
+{"rule":"core","text":"Liquid error (line 1): invalid integer\n","answer":"invalid integer"}
+{"rule":"core","text":"Liquid error (line 1): wrong number of arguments (given 1, expected 2..3)","answer":"wrong number of arguments (given 1, expected 2..3)"}
+{"rule":"core","text":"1. toto\n2. oo\nLiquid error (line 3): internal\n4. toto\n5. otoooo\n6. 6. o6. too\n7. oo","answer":"internal\n4. toto\n5. otoooo\n6. 6. o6. too\n7. oo"}
+{"rule":"core","text":"Liquid error (recursive line 1): Nesting too deep","answer":"Nesting too deep"}
+{"rule":"core","text":"","answer":""}
+{"rule":"core","text":":","answer":":"}
+{"rule":"core","text":"):","answer":"):"}
+{"rule":"core","text":"a:","answer":"a:"}
+{"rule":"core","text":"a):","answer":"a):"}
+{"rule":"core","text":"a): ","answer":""}
+{"rule":"core","text":"a):  \n ","answer":""}
+{"rule":"core","text":"a:b:c","answer":"b:c"}
+{"rule":"core","text":"a): b): c","answer":"b): c"}
+{"rule":"core","text":"x (line 1): y: z","answer":"y: z"}
+{"rule":"core","text":": \u0000 a \u0000","answer":"a"}
+{"rule":"core","text":"a:\n\nb\n","answer":"b"}
+{"rule":"core","text":"a):\tb \r\n","answer":"b"}
+{"rule":"core","text":"Liquid error (line 1): Could not find asset foo","answer":"Could not find asset foo"}
+{"rule":"core","text":"no colon here","answer":"no colon here"}
+{"rule":"core","text":"trailing colon:","answer":"trailing colon:"}
+{"rule":"core","text":"a) : b","answer":"b"}
+{"rule":"core","text":" ): lead","answer":"lead"}
+{"rule":"core","text":"é): ü ","answer":"ü"}
+{"rule":"core","text":"a: b","answer":" b"}
+{"rule":"core","text":"a:\u000bb\f","answer":"b"}
+{"rule":"core","text":"tab\t:\tsep","answer":"sep"}
+{"rule":"core","text":"a: b\u0000","answer":"b"}
+{"rule":"core","text":"a):\u0000b","answer":"b"}
+{"rule":"core","text":"Liquid::SyntaxError","answer":":SyntaxError"}
+{"rule":"core","text":"NoMethodError","answer":"NoMethodError"}
+{"rule":"core","text":"Liquid syntax error (line 1): Unknown tag 'nope'","answer":"Unknown tag 'nope'"}
+{"rule":"holds","pattern":"cannot sort","text":"cannot sort","answer":true}
+{"rule":"holds","pattern":"cannot sort","text":"CANNOT SORT","answer":true}
+{"rule":"holds","pattern":"cannot sort","text":"cannot sor","answer":false}
+{"rule":"holds","pattern":"cannot sort","text":"xcannot sorty","answer":true}
+{"rule":"holds","pattern":"cannot sort","text":"c annot sort","answer":false}
+{"rule":"holds","pattern":"syntax","text":"syntax","answer":true}
+{"rule":"holds","pattern":"syntax","text":"SYNTAX","answer":true}
+{"rule":"holds","pattern":"syntax","text":"synta","answer":false}
+{"rule":"holds","pattern":"syntax","text":"xsyntaxy","answer":true}
+{"rule":"holds","pattern":"syntax","text":"s yntax","answer":false}
+{"rule":"holds","pattern":"ErrorDrop","text":"ErrorDrop","answer":true}
+{"rule":"holds","pattern":"ErrorDrop","text":"ERRORDROP","answer":true}
+{"rule":"holds","pattern":"ErrorDrop","text":"errordrop","answer":true}
+{"rule":"holds","pattern":"ErrorDrop","text":"eRRORdROP","answer":true}
+{"rule":"holds","pattern":"ErrorDrop","text":"ErrorDro","answer":false}
+{"rule":"holds","pattern":"ErrorDrop","text":"xErrorDropy","answer":true}
+{"rule":"holds","pattern":"ErrorDrop","text":"E rrorDrop","answer":false}
+{"rule":"holds","pattern":"include usage is not allowed in this context","text":"include usage is not allowed in this context","answer":true}
+{"rule":"holds","pattern":"include usage is not allowed in this context","text":"INCLUDE USAGE IS NOT ALLOWED IN THIS CONTEXT","answer":true}
+{"rule":"holds","pattern":"include usage is not allowed in this context","text":"include usage is not allowed in this contex","answer":false}
+{"rule":"holds","pattern":"include usage is not allowed in this context","text":"xinclude usage is not allowed in this contexty","answer":true}
+{"rule":"holds","pattern":"include usage is not allowed in this context","text":"i nclude usage is not allowed in this context","answer":false}
+{"rule":"holds","pattern":"syntax error","text":"syntax error","answer":true}
+{"rule":"holds","pattern":"syntax error","text":"SYNTAX ERROR","answer":true}
+{"rule":"holds","pattern":"syntax error","text":"syntax erro","answer":false}
+{"rule":"holds","pattern":"syntax error","text":"xsyntax errory","answer":true}
+{"rule":"holds","pattern":"syntax error","text":"s yntax error","answer":false}
+{"rule":"holds","pattern":"string","text":"string","answer":true}
+{"rule":"holds","pattern":"string","text":"STRING","answer":true}
+{"rule":"holds","pattern":"string","text":"strin","answer":false}
+{"rule":"holds","pattern":"string","text":"xstringy","answer":true}
+{"rule":"holds","pattern":"string","text":"s tring","answer":false}
+{"rule":"holds","pattern":"Unknown tag","text":"Unknown tag","answer":true}
+{"rule":"holds","pattern":"Unknown tag","text":"UNKNOWN TAG","answer":true}
+{"rule":"holds","pattern":"Unknown tag","text":"unknown tag","answer":true}
+{"rule":"holds","pattern":"Unknown tag","text":"uNKNOWN TAG","answer":true}
+{"rule":"holds","pattern":"Unknown tag","text":"Unknown ta","answer":false}
+{"rule":"holds","pattern":"Unknown tag","text":"xUnknown tagy","answer":true}
+{"rule":"holds","pattern":"Unknown tag","text":"U nknown tag","answer":false}
+{"rule":"holds","pattern":"divided by 0","text":"divided by 0","answer":true}
+{"rule":"holds","pattern":"divided by 0","text":"DIVIDED BY 0","answer":true}
+{"rule":"holds","pattern":"divided by 0","text":"divided by ","answer":false}
+{"rule":"holds","pattern":"divided by 0","text":"xdivided by 0y","answer":true}
+{"rule":"holds","pattern":"divided by 0","text":"d ivided by 0","answer":false}
+{"rule":"holds","pattern":"concat filter requires an array argument","text":"concat filter requires an array argument","answer":true}
+{"rule":"holds","pattern":"concat filter requires an array argument","text":"CONCAT FILTER REQUIRES AN ARRAY ARGUMENT","answer":true}
+{"rule":"holds","pattern":"concat filter requires an array argument","text":"concat filter requires an array argumen","answer":false}
+{"rule":"holds","pattern":"concat filter requires an array argument","text":"xconcat filter requires an array argumenty","answer":true}
+{"rule":"holds","pattern":"concat filter requires an array argument","text":"c oncat filter requires an array argument","answer":false}
+{"rule":"holds","pattern":"invalid base64","text":"invalid base64","answer":true}
+{"rule":"holds","pattern":"invalid base64","text":"INVALID BASE64","answer":true}
+{"rule":"holds","pattern":"invalid base64","text":"invalid base6","answer":false}
+{"rule":"holds","pattern":"invalid base64","text":"xinvalid base64y","answer":true}
+{"rule":"holds","pattern":"invalid base64","text":"i nvalid base64","answer":false}
+{"rule":"holds","pattern":"Expected id","text":"Expected id","answer":true}
+{"rule":"holds","pattern":"Expected id","text":"EXPECTED ID","answer":true}
+{"rule":"holds","pattern":"Expected id","text":"expected id","answer":true}
+{"rule":"holds","pattern":"Expected id","text":"eXPECTED ID","answer":true}
+{"rule":"holds","pattern":"Expected id","text":"Expected i","answer":false}
+{"rule":"holds","pattern":"Expected id","text":"xExpected idy","answer":true}
+{"rule":"holds","pattern":"Expected id","text":"E xpected id","answer":false}
+{"rule":"holds","pattern":"Unexpected character","text":"Unexpected character","answer":true}
+{"rule":"holds","pattern":"Unexpected character","text":"UNEXPECTED CHARACTER","answer":true}
+{"rule":"holds","pattern":"Unexpected character","text":"unexpected character","answer":true}
+{"rule":"holds","pattern":"Unexpected character","text":"uNEXPECTED CHARACTER","answer":true}
+{"rule":"holds","pattern":"Unexpected character","text":"Unexpected characte","answer":false}
+{"rule":"holds","pattern":"Unexpected character","text":"xUnexpected charactery","answer":true}
+{"rule":"holds","pattern":"Unexpected character","text":"U nexpected character","answer":false}
+{"rule":"holds","pattern":"Could not find","text":"Could not find","answer":true}
+{"rule":"holds","pattern":"Could not find","text":"COULD NOT FIND","answer":true}
+{"rule":"holds","pattern":"Could not find","text":"could not find","answer":true}
+{"rule":"holds","pattern":"Could not find","text":"cOULD NOT FIND","answer":true}
+{"rule":"holds","pattern":"Could not find","text":"Could not fin","answer":false}
+{"rule":"holds","pattern":"Could not find","text":"xCould not findy","answer":true}
+{"rule":"holds","pattern":"Could not find","text":"C ould not find","answer":false}
+{"rule":"holds","pattern":"Illegal template name","text":"Illegal template name","answer":true}
+{"rule":"holds","pattern":"Illegal template name","text":"ILLEGAL TEMPLATE NAME","answer":true}
+{"rule":"holds","pattern":"Illegal template name","text":"illegal template name","answer":true}
+{"rule":"holds","pattern":"Illegal template name","text":"iLLEGAL TEMPLATE NAME","answer":true}
+{"rule":"holds","pattern":"Illegal template name","text":"Illegal template nam","answer":false}
+{"rule":"holds","pattern":"Illegal template name","text":"xIllegal template namey","answer":true}
+{"rule":"holds","pattern":"Illegal template name","text":"I llegal template name","answer":false}
+{"rule":"holds","pattern":"invalid integer","text":"invalid integer","answer":true}
+{"rule":"holds","pattern":"invalid integer","text":"INVALID INTEGER","answer":true}
+{"rule":"holds","pattern":"invalid integer","text":"invalid intege","answer":false}
+{"rule":"holds","pattern":"invalid integer","text":"xinvalid integery","answer":true}
+{"rule":"holds","pattern":"invalid integer","text":"i nvalid integer","answer":false}
+{"rule":"holds","pattern":"is not a valid expression","text":"is not a valid expression","answer":true}
+{"rule":"holds","pattern":"is not a valid expression","text":"IS NOT A VALID EXPRESSION","answer":true}
+{"rule":"holds","pattern":"is not a valid expression","text":"is not a valid expressio","answer":false}
+{"rule":"holds","pattern":"is not a valid expression","text":"xis not a valid expressiony","answer":true}
+{"rule":"holds","pattern":"is not a valid expression","text":"i s not a valid expression","answer":false}
+{"rule":"holds","pattern":"nesting too deep","text":"nesting too deep","answer":true}
+{"rule":"holds","pattern":"nesting too deep","text":"NESTING TOO DEEP","answer":true}
+{"rule":"holds","pattern":"nesting too deep","text":"nesting too dee","answer":false}
+{"rule":"holds","pattern":"nesting too deep","text":"xnesting too deepy","answer":true}
+{"rule":"holds","pattern":"nesting too deep","text":"n esting too deep","answer":false}
+{"rule":"holds","pattern":"Could not find asset","text":"Could not find asset","answer":true}
+{"rule":"holds","pattern":"Could not find asset","text":"COULD NOT FIND ASSET","answer":true}
+{"rule":"holds","pattern":"Could not find asset","text":"could not find asset","answer":true}
+{"rule":"holds","pattern":"Could not find asset","text":"cOULD NOT FIND ASSET","answer":true}
+{"rule":"holds","pattern":"Could not find asset","text":"Could not find asse","answer":false}
+{"rule":"holds","pattern":"Could not find asset","text":"xCould not find assety","answer":true}
+{"rule":"holds","pattern":"Could not find asset","text":"C ould not find asset","answer":false}
+{"rule":"holds","pattern":"wrong number of arguments","text":"wrong number of arguments","answer":true}
+{"rule":"holds","pattern":"wrong number of arguments","text":"WRONG NUMBER OF ARGUMENTS","answer":true}
+{"rule":"holds","pattern":"wrong number of arguments","text":"wrong number of argument","answer":false}
+{"rule":"holds","pattern":"wrong number of arguments","text":"xwrong number of argumentsy","answer":true}
+{"rule":"holds","pattern":"wrong number of arguments","text":"w rong number of arguments","answer":false}
+{"rule":"holds","pattern":"Liquid error","text":"Liquid error","answer":true}
+{"rule":"holds","pattern":"Liquid error","text":"LIQUID ERROR","answer":true}
+{"rule":"holds","pattern":"Liquid error","text":"liquid error","answer":true}
+{"rule":"holds","pattern":"Liquid error","text":"lIQUID ERROR","answer":true}
+{"rule":"holds","pattern":"Liquid error","text":"Liquid erro","answer":false}
+{"rule":"holds","pattern":"Liquid error","text":"xLiquid errory","answer":true}
+{"rule":"holds","pattern":"Liquid error","text":"L iquid error","answer":false}
+{"rule":"holds","pattern":"line 3","text":"line 3","answer":true}
+{"rule":"holds","pattern":"line 3","text":"LINE 3","answer":true}
+{"rule":"holds","pattern":"line 3","text":"line ","answer":false}
+{"rule":"holds","pattern":"line 3","text":"xline 3y","answer":true}
+{"rule":"holds","pattern":"line 3","text":"l ine 3","answer":false}
+{"rule":"holds","pattern":"cannot select the property 'bar'","text":"cannot select the property 'bar'","answer":true}
+{"rule":"holds","pattern":"cannot select the property 'bar'","text":"CANNOT SELECT THE PROPERTY 'BAR'","answer":true}
+{"rule":"holds","pattern":"cannot select the property 'bar'","text":"cannot select the property 'bar","answer":false}
+{"rule":"holds","pattern":"cannot select the property 'bar'","text":"xcannot select the property 'bar'y","answer":true}
+{"rule":"holds","pattern":"cannot select the property 'bar'","text":"c annot select the property 'bar'","answer":false}
+{"rule":"holds","pattern":"Nesting too deep","text":"Nesting too deep","answer":true}
+{"rule":"holds","pattern":"Nesting too deep","text":"NESTING TOO DEEP","answer":true}
+{"rule":"holds","pattern":"Nesting too deep","text":"nesting too deep","answer":true}
+{"rule":"holds","pattern":"Nesting too deep","text":"nESTING TOO DEEP","answer":true}
+{"rule":"holds","pattern":"Nesting too deep","text":"Nesting too dee","answer":false}
+{"rule":"holds","pattern":"Nesting too deep","text":"xNesting too deepy","answer":true}
+{"rule":"holds","pattern":"Nesting too deep","text":"N esting too deep","answer":false}
+{"rule":"holds","pattern":"SyntaxError","text":"SyntaxError","answer":true}
+{"rule":"holds","pattern":"SyntaxError","text":"SYNTAXERROR","answer":true}
+{"rule":"holds","pattern":"SyntaxError","text":"syntaxerror","answer":true}
+{"rule":"holds","pattern":"SyntaxError","text":"sYNTAXeRROR","answer":true}
+{"rule":"holds","pattern":"SyntaxError","text":"SyntaxErro","answer":false}
+{"rule":"holds","pattern":"SyntaxError","text":"xSyntaxErrory","answer":true}
+{"rule":"holds","pattern":"SyntaxError","text":"S yntaxError","answer":false}
+{"rule":"holds","pattern":"For loops require","text":"For loops require","answer":true}
+{"rule":"holds","pattern":"For loops require","text":"FOR LOOPS REQUIRE","answer":true}
+{"rule":"holds","pattern":"For loops require","text":"for loops require","answer":true}
+{"rule":"holds","pattern":"For loops require","text":"fOR LOOPS REQUIRE","answer":true}
+{"rule":"holds","pattern":"For loops require","text":"For loops requir","answer":false}
+{"rule":"holds","pattern":"For loops require","text":"xFor loops requirey","answer":true}
+{"rule":"holds","pattern":"For loops require","text":"F or loops require","answer":false}
+{"rule":"holds","pattern":"start","text":"start","answer":true}
+{"rule":"holds","pattern":"start","text":"START","answer":true}
+{"rule":"holds","pattern":"start","text":"star","answer":false}
+{"rule":"holds","pattern":"start","text":"xstarty","answer":true}
+{"rule":"holds","pattern":"start","text":"s tart","answer":false}
+{"rule":"holds","pattern":"99|","text":"99|","answer":true}
+{"rule":"holds","pattern":"99|","text":"99","answer":false}
+{"rule":"holds","pattern":"99|","text":"x99|y","answer":true}
+{"rule":"holds","pattern":"99|","text":"9 9|","answer":false}
+{"rule":"holds","pattern":"done","text":"done","answer":true}
+{"rule":"holds","pattern":"done","text":"DONE","answer":true}
+{"rule":"holds","pattern":"done","text":"don","answer":false}
+{"rule":"holds","pattern":"done","text":"xdoney","answer":true}
+{"rule":"holds","pattern":"done","text":"d one","answer":false}
+{"rule":"holds","pattern":"NoMethodError","text":"NoMethodError","answer":true}
+{"rule":"holds","pattern":"NoMethodError","text":"NOMETHODERROR","answer":true}
+{"rule":"holds","pattern":"NoMethodError","text":"nomethoderror","answer":true}
+{"rule":"holds","pattern":"NoMethodError","text":"nOmETHODeRROR","answer":true}
+{"rule":"holds","pattern":"NoMethodError","text":"NoMethodErro","answer":false}
+{"rule":"holds","pattern":"NoMethodError","text":"xNoMethodErrory","answer":true}
+{"rule":"holds","pattern":"NoMethodError","text":"N oMethodError","answer":false}
+{"rule":"holds","pattern":"to_liquid","text":"to_liquid","answer":true}
+{"rule":"holds","pattern":"to_liquid","text":"TO_LIQUID","answer":true}
+{"rule":"holds","pattern":"to_liquid","text":"to_liqui","answer":false}
+{"rule":"holds","pattern":"to_liquid","text":"xto_liquidy","answer":true}
+{"rule":"holds","pattern":"to_liquid","text":"t o_liquid","answer":false}
+{"rule":"holds","pattern":"start,before","text":"start,before","answer":true}
+{"rule":"holds","pattern":"start,before","text":"START,BEFORE","answer":true}
+{"rule":"holds","pattern":"start,before","text":"start,befor","answer":false}
+{"rule":"holds","pattern":"start,before","text":"xstart,beforey","answer":true}
+{"rule":"holds","pattern":"start,before","text":"s tart,before","answer":false}
+{"rule":"holds","pattern":"after,end","text":"after,end","answer":true}
+{"rule":"holds","pattern":"after,end","text":"AFTER,END","answer":true}
+{"rule":"holds","pattern":"after,end","text":"after,en","answer":false}
+{"rule":"holds","pattern":"after,end","text":"xafter,endy","answer":true}
+{"rule":"holds","pattern":"after,end","text":"a fter,end","answer":false}
+{"rule":"holds","pattern":"Template name must be a quoted string","text":"Template name must be a quoted string","answer":true}
+{"rule":"holds","pattern":"Template name must be a quoted string","text":"TEMPLATE NAME MUST BE A QUOTED STRING","answer":true}
+{"rule":"holds","pattern":"Template name must be a quoted string","text":"template name must be a quoted string","answer":true}
+{"rule":"holds","pattern":"Template name must be a quoted string","text":"tEMPLATE NAME MUST BE A QUOTED STRING","answer":true}
+{"rule":"holds","pattern":"Template name must be a quoted string","text":"Template name must be a quoted strin","answer":false}
+{"rule":"holds","pattern":"Template name must be a quoted string","text":"xTemplate name must be a quoted stringy","answer":true}
+{"rule":"holds","pattern":"Template name must be a quoted string","text":"T emplate name must be a quoted string","answer":false}
+{"rule":"holds","pattern":"comparison of Integer with String failed","text":"comparison of Integer with String failed","answer":true}
+{"rule":"holds","pattern":"comparison of Integer with String failed","text":"COMPARISON OF INTEGER WITH STRING FAILED","answer":true}
+{"rule":"holds","pattern":"comparison of Integer with String failed","text":"comparison of integer with string failed","answer":true}
+{"rule":"holds","pattern":"comparison of Integer with String failed","text":"COMPARISON OF iNTEGER WITH sTRING FAILED","answer":true}
+{"rule":"holds","pattern":"comparison of Integer with String failed","text":"comparison of Integer with String faile","answer":false}
+{"rule":"holds","pattern":"comparison of Integer with String failed","text":"xcomparison of Integer with String failedy","answer":true}
+{"rule":"holds","pattern":"comparison of Integer with String failed","text":"c omparison of Integer with String failed","answer":false}
+{"rule":"holds","pattern":"but found pipe","text":"but found pipe","answer":true}
+{"rule":"holds","pattern":"but found pipe","text":"BUT FOUND PIPE","answer":true}
+{"rule":"holds","pattern":"but found pipe","text":"but found pip","answer":false}
+{"rule":"holds","pattern":"but found pipe","text":"xbut found pipey","answer":true}
+{"rule":"holds","pattern":"but found pipe","text":"b ut found pipe","answer":false}
+{"rule":"holds","pattern":"not a valid expression","text":"not a valid expression","answer":true}
+{"rule":"holds","pattern":"not a valid expression","text":"NOT A VALID EXPRESSION","answer":true}
+{"rule":"holds","pattern":"not a valid expression","text":"not a valid expressio","answer":false}
+{"rule":"holds","pattern":"not a valid expression","text":"xnot a valid expressiony","answer":true}
+{"rule":"holds","pattern":"not a valid expression","text":"n ot a valid expression","answer":false}
+{"rule":"holds","pattern":"Expected close_square","text":"Expected close_square","answer":true}
+{"rule":"holds","pattern":"Expected close_square","text":"EXPECTED CLOSE_SQUARE","answer":true}
+{"rule":"holds","pattern":"Expected close_square","text":"expected close_square","answer":true}
+{"rule":"holds","pattern":"Expected close_square","text":"eXPECTED CLOSE_SQUARE","answer":true}
+{"rule":"holds","pattern":"Expected close_square","text":"Expected close_squar","answer":false}
+{"rule":"holds","pattern":"Expected close_square","text":"xExpected close_squarey","answer":true}
+{"rule":"holds","pattern":"Expected close_square","text":"E xpected close_square","answer":false}
+{"rule":"holds","pattern":"Bare bracket access is not allowed","text":"Bare bracket access is not allowed","answer":true}
+{"rule":"holds","pattern":"Bare bracket access is not allowed","text":"BARE BRACKET ACCESS IS NOT ALLOWED","answer":true}
+{"rule":"holds","pattern":"Bare bracket access is not allowed","text":"bare bracket access is not allowed","answer":true}
+{"rule":"holds","pattern":"Bare bracket access is not allowed","text":"bARE BRACKET ACCESS IS NOT ALLOWED","answer":true}
+{"rule":"holds","pattern":"Bare bracket access is not allowed","text":"Bare bracket access is not allowe","answer":false}
+{"rule":"holds","pattern":"Bare bracket access is not allowed","text":"xBare bracket access is not allowedy","answer":true}
+{"rule":"holds","pattern":"Bare bracket access is not allowed","text":"B are bracket access is not allowed","answer":false}
+{"rule":"holds","pattern":"self","text":"self","answer":true}
+{"rule":"holds","pattern":"self","text":"SELF","answer":true}
+{"rule":"holds","pattern":"self","text":"sel","answer":false}
+{"rule":"holds","pattern":"self","text":"xselfy","answer":true}
+{"rule":"holds","pattern":"self","text":"s elf","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2024","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"20245","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"x2024","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2024\n","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"a\n2024\nb","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"1999","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2019","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2099","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2024-01-01","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2024-01-01 00:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2024-01-01T00:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"17040673189","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"170406731","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"a1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"1704067318\nx","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"x\n1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"２０２４","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2024-1-01","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"2024-01-01 0:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"row1col1acol2brow2col1ccol2d","answer":true}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"row1\ncol1\na\ncol2\nb\nrow2\ncol1\nc\ncol2\nd","answer":true}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"row1 col1 a col2 b row2 col1 c","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"col1 row1 a","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"row1col1ccol2dcol3e","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"row1 col1 c col2 d col3","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c.*col2.*d","text":"<tr class=\"row1\">\n<td class=\"col1\">a</td><td class=\"col2\">b</td></tr>\n<tr class=\"row2\"><td class=\"col1\">c</td><td class=\"col2\">d</td></tr>\n","answer":true}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2024","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"20245","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"x2024","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2024\n","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"a\n2024\nb","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"1999","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2019","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2099","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2024-01-01","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2024-01-01 00:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2024-01-01T00:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"17040673189","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"170406731","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"a1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"1704067318\nx","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"x\n1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"２０２４","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2024-1-01","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"2024-01-01 0:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"row1col1acol2brow2col1ccol2d","answer":true}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"row1\ncol1\na\ncol2\nb\nrow2\ncol1\nc\ncol2\nd","answer":true}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"row1 col1 a col2 b row2 col1 c","answer":true}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"col1 row1 a","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"row1col1ccol2dcol3e","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"row1 col1 c col2 d col3","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*a.*col2.*b.*row2.*col1.*c","text":"<tr class=\"row1\">\n<td class=\"col1\">a</td><td class=\"col2\">b</td></tr>\n<tr class=\"row2\"><td class=\"col1\">c</td><td class=\"col2\">d</td></tr>\n","answer":true}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2024","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"20245","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"x2024","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2024\n","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"a\n2024\nb","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"1999","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2019","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2099","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2024-01-01","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2024-01-01 00:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2024-01-01T00:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"17040673189","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"170406731","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"a1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"1704067318\nx","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"x\n1704067318","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"２０２４","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2024-1-01","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"2024-01-01 0:01:58","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"row1col1acol2brow2col1ccol2d","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"row1\ncol1\na\ncol2\nb\nrow2\ncol1\nc\ncol2\nd","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"row1 col1 a col2 b row2 col1 c","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"col1 row1 a","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"row1col1ccol2dcol3e","answer":true}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"row1 col1 c col2 d col3","answer":false}
+{"rule":"pattern","pattern":"(?m)row1.*col1.*c.*col2.*d.*col3.*e","text":"<tr class=\"row1\">\n<td class=\"col1\">a</td><td class=\"col2\">b</td></tr>\n<tr class=\"row2\"><td class=\"col1\">c</td><td class=\"col2\">d</td></tr>\n","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2024","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"20245","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"x2024","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2024\n","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"a\n2024\nb","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"1999","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2019","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2099","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2024-01-01","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2024-01-01 00:01:58","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2024-01-01T00:01:58","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"1704067318","answer":true}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"17040673189","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"170406731","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"a1704067318","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"1704067318\nx","answer":true}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"x\n1704067318","answer":true}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"２０２４","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2024-1-01","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"2024-01-01 0:01:58","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"row1col1acol2brow2col1ccol2d","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"row1\ncol1\na\ncol2\nb\nrow2\ncol1\nc\ncol2\nd","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"row1 col1 a col2 b row2 col1 c","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"col1 row1 a","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"row1col1ccol2dcol3e","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"row1 col1 c col2 d col3","answer":false}
+{"rule":"pattern","pattern":"^\\d{10}$","text":"<tr class=\"row1\">\n<td class=\"col1\">a</td><td class=\"col2\">b</td></tr>\n<tr class=\"row2\"><td class=\"col1\">c</td><td class=\"col2\">d</td></tr>\n","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2024","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"20245","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"x2024","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2024\n","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"a\n2024\nb","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"1999","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2019","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2099","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2024-01-01","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2024-01-01 00:01:58","answer":true}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2024-01-01T00:01:58","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"1704067318","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"17040673189","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"170406731","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"a1704067318","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"1704067318\nx","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"x\n1704067318","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"２０２４","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2024-1-01","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"2024-01-01 0:01:58","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"row1col1acol2brow2col1ccol2d","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"row1\ncol1\na\ncol2\nb\nrow2\ncol1\nc\ncol2\nd","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"row1 col1 a col2 b row2 col1 c","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"col1 row1 a","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"row1col1ccol2dcol3e","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"row1 col1 c col2 d col3","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$","text":"<tr class=\"row1\">\n<td class=\"col1\">a</td><td class=\"col2\">b</td></tr>\n<tr class=\"row2\"><td class=\"col1\">c</td><td class=\"col2\">d</td></tr>\n","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2024","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"20245","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"x2024","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2024\n","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"a\n2024\nb","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"1999","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2019","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2099","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2024-01-01","answer":true}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2024-01-01 00:01:58","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2024-01-01T00:01:58","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"1704067318","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"17040673189","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"170406731","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"a1704067318","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"1704067318\nx","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"x\n1704067318","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"２０２４","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2024-1-01","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"2024-01-01 0:01:58","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"row1col1acol2brow2col1ccol2d","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"row1\ncol1\na\ncol2\nb\nrow2\ncol1\nc\ncol2\nd","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"row1 col1 a col2 b row2 col1 c","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"col1 row1 a","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"row1col1ccol2dcol3e","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"row1 col1 c col2 d col3","answer":false}
+{"rule":"pattern","pattern":"^\\d{4}-\\d{2}-\\d{2}$","text":"<tr class=\"row1\">\n<td class=\"col1\">a</td><td class=\"col2\">b</td></tr>\n<tr class=\"row2\"><td class=\"col1\">c</td><td class=\"col2\">d</td></tr>\n","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2024","answer":true}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"20245","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"x2024","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2024\n","answer":true}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"a\n2024\nb","answer":true}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"1999","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2019","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2099","answer":true}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2024-01-01","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2024-01-01 00:01:58","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2024-01-01T00:01:58","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"1704067318","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"17040673189","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"170406731","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"a1704067318","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"1704067318\nx","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"x\n1704067318","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"２０２４","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2024-1-01","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"2024-01-01 0:01:58","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"row1col1acol2brow2col1ccol2d","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"row1\ncol1\na\ncol2\nb\nrow2\ncol1\nc\ncol2\nd","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"row1 col1 a col2 b row2 col1 c","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"col1 row1 a","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"row1col1ccol2dcol3e","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"row1 col1 c col2 d col3","answer":false}
+{"rule":"pattern","pattern":"^20[2-9][0-9]$","text":"<tr class=\"row1\">\n<td class=\"col1\">a</td><td class=\"col2\">b</td></tr>\n<tr class=\"row2\"><td class=\"col1\">c</td><td class=\"col2\">d</td></tr>\n","answer":false}
+{"rule":"percent","part":0,"whole":5276,"answer":"0%"}
+{"rule":"percent","part":1,"whole":5276,"answer":"0%"}
+{"rule":"percent","part":2637,"whole":5276,"answer":"50%"}
+{"rule":"percent","part":2638,"whole":5276,"answer":"50%"}
+{"rule":"percent","part":4931,"whole":5276,"answer":"93.5%"}
+{"rule":"percent","part":5238,"whole":5276,"answer":"99.3%"}
+{"rule":"percent","part":5239,"whole":5276,"answer":"99.3%"}
+{"rule":"percent","part":5270,"whole":5276,"answer":"99.9%"}
+{"rule":"percent","part":5271,"whole":5276,"answer":"99.9%"}
+{"rule":"percent","part":5273,"whole":5276,"answer":"99.9%"}
+{"rule":"percent","part":5275,"whole":5276,"answer":"100%"}
+{"rule":"percent","part":5276,"whole":5276,"answer":"100%"}
+{"rule":"percent","part":0,"whole":1000,"answer":"0%"}
+{"rule":"percent","part":5,"whole":1000,"answer":"0.5%"}
+{"rule":"percent","part":35,"whole":1000,"answer":"3.5%"}
+{"rule":"percent","part":124,"whole":1000,"answer":"12.4%"}
+{"rule":"percent","part":125,"whole":1000,"answer":"12.5%"}
+{"rule":"percent","part":126,"whole":1000,"answer":"12.6%"}
+{"rule":"percent","part":995,"whole":1000,"answer":"99.5%"}
+{"rule":"percent","part":999,"whole":1000,"answer":"99.9%"}
+{"rule":"percent","part":1000,"whole":1000,"answer":"100%"}
+{"rule":"percent","part":0,"whole":8,"answer":"0%"}
+{"rule":"percent","part":1,"whole":8,"answer":"12.5%"}
+{"rule":"percent","part":2,"whole":8,"answer":"25%"}
+{"rule":"percent","part":3,"whole":8,"answer":"37.5%"}
+{"rule":"percent","part":4,"whole":8,"answer":"50%"}
+{"rule":"percent","part":5,"whole":8,"answer":"62.5%"}
+{"rule":"percent","part":6,"whole":8,"answer":"75%"}
+{"rule":"percent","part":7,"whole":8,"answer":"87.5%"}
+{"rule":"percent","part":8,"whole":8,"answer":"100%"}
+{"rule":"percent","part":0,"whole":16,"answer":"0%"}
+{"rule":"percent","part":1,"whole":16,"answer":"6.3%"}
+{"rule":"percent","part":2,"whole":16,"answer":"12.5%"}
+{"rule":"percent","part":3,"whole":16,"answer":"18.8%"}
+{"rule":"percent","part":4,"whole":16,"answer":"25%"}
+{"rule":"percent","part":5,"whole":16,"answer":"31.3%"}
+{"rule":"percent","part":6,"whole":16,"answer":"37.5%"}
+{"rule":"percent","part":7,"whole":16,"answer":"43.8%"}
+{"rule":"percent","part":8,"whole":16,"answer":"50%"}
+{"rule":"percent","part":9,"whole":16,"answer":"56.3%"}
+{"rule":"percent","part":10,"whole":16,"answer":"62.5%"}
+{"rule":"percent","part":11,"whole":16,"answer":"68.8%"}
+{"rule":"percent","part":12,"whole":16,"answer":"75%"}
+{"rule":"percent","part":13,"whole":16,"answer":"81.3%"}
+{"rule":"percent","part":14,"whole":16,"answer":"87.5%"}
+{"rule":"percent","part":15,"whole":16,"answer":"93.8%"}
+{"rule":"percent","part":16,"whole":16,"answer":"100%"}
+{"rule":"percent","part":0,"whole":3,"answer":"0%"}
+{"rule":"percent","part":1,"whole":3,"answer":"33.3%"}
+{"rule":"percent","part":2,"whole":3,"answer":"66.7%"}
+{"rule":"percent","part":3,"whole":3,"answer":"100%"}
+{"rule":"percent","part":0,"whole":7,"answer":"0%"}
+{"rule":"percent","part":1,"whole":7,"answer":"14.3%"}
+{"rule":"percent","part":2,"whole":7,"answer":"28.6%"}
+{"rule":"percent","part":3,"whole":7,"answer":"42.9%"}
+{"rule":"percent","part":4,"whole":7,"answer":"57.1%"}
+{"rule":"percent","part":5,"whole":7,"answer":"71.4%"}
+{"rule":"percent","part":6,"whole":7,"answer":"85.7%"}
+{"rule":"percent","part":7,"whole":7,"answer":"100%"}
+{"rule":"percent","part":0,"whole":40,"answer":"0%"}
+{"rule":"percent","part":1,"whole":40,"answer":"2.5%"}
+{"rule":"percent","part":2,"whole":40,"answer":"5%"}
+{"rule":"percent","part":3,"whole":40,"answer":"7.5%"}
+{"rule":"percent","part":4,"whole":40,"answer":"10%"}
+{"rule":"percent","part":5,"whole":40,"answer":"12.5%"}
+{"rule":"percent","part":6,"whole":40,"answer":"15%"}
+{"rule":"percent","part":7,"whole":40,"answer":"17.5%"}
+{"rule":"percent","part":8,"whole":40,"answer":"20%"}
+{"rule":"percent","part":9,"whole":40,"answer":"22.5%"}
+{"rule":"percent","part":10,"whole":40,"answer":"25%"}
+{"rule":"percent","part":11,"whole":40,"answer":"27.5%"}
+{"rule":"percent","part":12,"whole":40,"answer":"30%"}
+{"rule":"percent","part":13,"whole":40,"answer":"32.5%"}
+{"rule":"percent","part":14,"whole":40,"answer":"35%"}
+{"rule":"percent","part":15,"whole":40,"answer":"37.5%"}
+{"rule":"percent","part":16,"whole":40,"answer":"40%"}
+{"rule":"percent","part":17,"whole":40,"answer":"42.5%"}
+{"rule":"percent","part":18,"whole":40,"answer":"45%"}
+{"rule":"percent","part":19,"whole":40,"answer":"47.5%"}
+{"rule":"percent","part":20,"whole":40,"answer":"50%"}
+{"rule":"percent","part":21,"whole":40,"answer":"52.5%"}
+{"rule":"percent","part":22,"whole":40,"answer":"55%"}
+{"rule":"percent","part":23,"whole":40,"answer":"57.5%"}
+{"rule":"percent","part":24,"whole":40,"answer":"60%"}
+{"rule":"percent","part":25,"whole":40,"answer":"62.5%"}
+{"rule":"percent","part":26,"whole":40,"answer":"65%"}
+{"rule":"percent","part":27,"whole":40,"answer":"67.5%"}
+{"rule":"percent","part":28,"whole":40,"answer":"70%"}
+{"rule":"percent","part":29,"whole":40,"answer":"72.5%"}
+{"rule":"percent","part":30,"whole":40,"answer":"75%"}
+{"rule":"percent","part":31,"whole":40,"answer":"77.5%"}
+{"rule":"percent","part":32,"whole":40,"answer":"80%"}
+{"rule":"percent","part":33,"whole":40,"answer":"82.5%"}
+{"rule":"percent","part":34,"whole":40,"answer":"85%"}
+{"rule":"percent","part":35,"whole":40,"answer":"87.5%"}
+{"rule":"percent","part":36,"whole":40,"answer":"90%"}
+{"rule":"percent","part":37,"whole":40,"answer":"92.5%"}
+{"rule":"percent","part":38,"whole":40,"answer":"95%"}
+{"rule":"percent","part":39,"whole":40,"answer":"97.5%"}
+{"rule":"percent","part":40,"whole":40,"answer":"100%"}

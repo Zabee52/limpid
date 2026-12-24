@@ -1,0 +1,27 @@
+{"name":"blank_if_body_suppresses_error_text_lax","skip":"declares only lax"}
+{"name":"blank_unless_body_suppresses_error_text_lax","skip":"declares only lax"}
+{"name":"blank_for_body_suppresses_error_text_lax","skip":"declares only lax"}
+{"name":"nonblank_for_body_shows_error_text_lax","skip":"declares only lax"}
+{"name":"assign_body_is_blank_lax","skip":"declares only lax"}
+{"name":"comment_body_is_blank_lax","skip":"declares only lax"}
+{"name":"capture_body_is_blank_lax","skip":"declares only lax"}
+{"name":"echo_body_is_not_blank_lax","skip":"declares only lax"}
+{"name":"empty_output_body_is_not_blank_lax","skip":"declares only lax"}
+{"name":"nonblank_else_branch_makes_tag_nonblank_lax","skip":"declares only lax"}
+{"name":"blank_body_condition_still_evaluated_lax","skip":"declares only lax"}
+{"name":"blank_if_body_suppresses_error_text_strict [error_mode=strict2]","complexity":750,"compile":{"template":"{% if 5 > \"x\" %}{% endif %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[]},"options":{"strict_errors":false,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"expected":""}}
+{"name":"blank_unless_body_suppresses_error_text_strict [error_mode=strict2]","complexity":750,"compile":{"template":"{% unless 5 > \"x\" %} {% endunless %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[]},"options":{"strict_errors":false,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"expected":""}}
+{"name":"blank_for_body_suppresses_error_text_strict [error_mode=strict2]","complexity":750,"compile":{"template":"{% for i in (1..3) offset: xs %}{% endfor %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[["xs","bad"]]},"options":{"strict_errors":false,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"expected":""}}
+{"name":"blank_if_body_shows_error_text_strict2","skip":"needs strict2_blank_body_errors"}
+{"name":"whitespace_if_body_shows_error_text_strict2","skip":"needs strict2_blank_body_errors"}
+{"name":"assign_if_body_shows_error_text_strict2","skip":"needs strict2_blank_body_errors"}
+{"name":"comment_if_body_shows_error_text_strict2","skip":"needs strict2_blank_body_errors"}
+{"name":"capture_if_body_shows_error_text_strict2","skip":"needs strict2_blank_body_errors"}
+{"name":"blank_unless_body_shows_error_text_strict2","skip":"needs strict2_blank_body_errors"}
+{"name":"blank_for_body_shows_error_text_strict2","skip":"needs strict2_blank_body_errors"}
+{"name":"blank_if_body_raises_error_lax","skip":"declares only lax"}
+{"name":"blank_if_body_raises_error_strict [error_mode=strict2]","complexity":750,"compile":{"template":"{% if 5 > \"x\" %}{% endif %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[]},"options":{"strict_errors":true,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"render_error":["comparison of Integer with String failed"]}}
+{"name":"blank_if_body_raises_error_strict2 [error_mode=strict2]","complexity":750,"compile":{"template":"{% if 5 > \"x\" %}{% endif %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[]},"options":{"strict_errors":true,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"render_error":["comparison of Integer with String failed"]}}
+{"name":"blank_for_body_raises_error_lax","skip":"declares only lax"}
+{"name":"blank_for_body_raises_error_strict [error_mode=strict2]","complexity":750,"compile":{"template":"{% for i in (1..3) offset: xs %}{% endfor %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[["xs","bad"]]},"options":{"strict_errors":true,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"render_error":["invalid integer"]}}
+{"name":"blank_for_body_raises_error_strict2 [error_mode=strict2]","complexity":750,"compile":{"template":"{% for i in (1..3) offset: xs %}{% endfor %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[["xs","bad"]]},"options":{"strict_errors":true,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"render_error":["invalid integer"]}}

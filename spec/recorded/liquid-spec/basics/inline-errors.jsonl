@@ -1,0 +1,11 @@
+{"name":"inline_error_basic_format","skip":"declares only lax"}
+{"name":"inline_error_shows_line_number","skip":"declares only lax"}
+{"name":"inline_error_shows_partial_name","skip":"declares only lax"}
+{"name":"inline_error_multiple_errors","skip":"declares only lax"}
+{"name":"inline_error_in_loop_per_iteration","skip":"declares only lax"}
+{"name":"inline_error_preserves_surrounding_content","skip":"declares only lax"}
+{"name":"inline_error_modulo_by_zero","skip":"declares only lax"}
+{"name":"inline_error_invalid_slice_argument","skip":"declares only lax"}
+{"name":"inline_error_in_nested_partial","skip":"declares only lax"}
+{"name":"inline_error_with_successful_content","skip":"declares only lax"}
+{"name":"inline_error_line_number_multiline_tag [error_mode=strict2]","complexity":620,"compile":{"template":"\n{%\ninclude tpl %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[["tpl",123]]},"options":{"strict_errors":false,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"output":["Liquid error","line 3","Illegal template name"]}}

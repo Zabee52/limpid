@@ -1,0 +1,2 @@
+# The records carry checksums of their own bytes: no checkout may rewrite their line ends.
+spec/recorded/** -text
