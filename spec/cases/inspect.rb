@@ -11,7 +11,9 @@ keys = { :"→" => 1, :"a b" => 2, :a? => 3, :"a=" => 4, :"9x" => 5, :"x²" => 6
   { t: "{% cycle h %}", env: { "h" => keys } },
   { t: "{{ d }}", env: { "d" => ValueDrop.new([keys]) } },
 
-  # A Date nested in a hash or in an array of one prints as ActiveSupport has `Date#inspect`.
+  # A Date nested in a hash or in an array of one prints as Ruby's `Date#inspect`, as in
+  # `#<Date: 2024-02-29 ((2460370j,0s,0n),+0s,2299161j)>`: its Julian day number, and the day
+  # of calendar reform that `Date.new` gives. With ActiveSupport it prints `Thu, 29 Feb 2024`.
   { t: "{{ h }}", env: { "h" => { "on" => Date.new(2024, 2, 29), "then" => [Date.new(1600, 1, 2), Date.new(12345, 12, 31)] } } },
 
   # A hash subclass nested in an array or a hash is inspected as the hash it is, in Ruby's form.
