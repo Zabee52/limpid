@@ -469,13 +469,14 @@ pub fn is_empty(value: &Value, cx: &mut Context) -> Result<bool, Error> {
 pub fn is_blank(value: &Value, cx: &mut Context) -> Result<bool, Error> {
     Ok(match value {
         Value::Nil | Value::Bool(false) => true,
-        Value::Str(s) if !s.is_valid() => {
-            return Err(unmatchable_string(s.encoding().name()));
-        }
-        Value::Str(s) => match (s.encoding(), s.as_str()) {
-            (Encoding::Utf8, Some(text)) => text.chars().all(super::is_space_char),
-            _ => s.as_bytes().iter().all(|&b| super::is_space_byte(b)),
+        // One pass says both that the bytes are text and what the text is. Unicode's white
+        // space is the standard library's, which a test below holds to Ruby's `[[:space:]]`.
+        Value::Str(s) if s.encoding() == Encoding::Utf8 => match s.as_str() {
+            Some(text) => text.chars().all(char::is_whitespace),
+            None => return Err(unmatchable_string(s.encoding().name())),
         },
+        Value::Str(s) if s.is_valid() => s.as_bytes().iter().all(|&b| super::is_space_byte(b)),
+        Value::Str(s) => return Err(unmatchable_string(s.encoding().name())),
         Value::Array(items) => items.is_empty(),
         Value::Hash(hash) => hash.is_empty(),
         Value::Object(host) => match host.is_blank(cx)? {
@@ -580,6 +581,13 @@ mod tests {
         for other in [" \0", "\u{200b}", "\u{180e}", "\u{feff}", "\u{1c}"] {
             assert!(!is_blank(&Value::str(other), &mut cx).unwrap(), "{other:?}");
         }
+        // Unicode's white space is the standard library's list, which has to be the 25
+        // characters of Ruby's `[[:space:]]`: a toolchain whose list differs fails here.
+        let spaces: Vec<char> = ('\0'..=char::MAX).filter(|c| c.is_whitespace()).collect();
+        let ruby = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+            \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\
+            \u{205f}\u{3000}";
+        assert_eq!(spaces, ruby.chars().collect::<Vec<char>>());
         // In a string of bytes only ASCII's white space is.
         let bytes =
             Value::Str(crate::Str::from_bytes("\u{a0}".as_bytes(), crate::Encoding::Binary));
@@ -588,6 +596,9 @@ mod tests {
         let error = is_blank(&broken, &mut cx).unwrap_err();
         assert_eq!(error.cause_class(), Some("ArgumentError"));
         assert_eq!(error.cause(), Some("invalid byte sequence in UTF-8"));
+        let ascii = Value::Str(crate::Str::from_bytes(*b" \xff", crate::Encoding::UsAscii));
+        let error = is_blank(&ascii, &mut cx).unwrap_err();
+        assert_eq!(error.cause(), Some("invalid byte sequence in US-ASCII"));
         let binary = Value::Str(crate::Str::from_bytes(*b" \xff", crate::Encoding::Binary));
         assert!(!is_blank(&binary, &mut cx).unwrap());
     }
