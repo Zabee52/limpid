@@ -70,10 +70,9 @@ Ruby does, and as ActiveSupport has it when the render's `active_support` is on
    render modes, with liquid-spec's test drops and filters loaded, and prints where the
    output, the error class or the message differ. Without a flag the reference is plain Ruby
    Liquid and limpid renders with its defaults. With `--active-support` the reference has
-   loaded ActiveSupport and limpid renders with `active_support` on: ask both when the
-   behaviour touches `blank`, a range, a time or a date. The last line names the reference
-   that answered. `-v` prints the reference's answer when they agree too. A Ruby file of cases
-   gives a template its data, partials and limits: `spec/versus.rb` shows the format.
+   loaded ActiveSupport and limpid renders with `active_support` on. The last line names the
+   reference that answered. `-v` prints the reference's answer when they agree too. A Ruby file
+   of cases gives a template its data, partials and limits: `spec/versus.rb` shows the format.
    `scripts/liquid-spec tools eval spec/adapter.rb --compare` is not a substitute: it runs the
    reference in `lax` mode, which no spec here uses, and reports every error class as
    `StandardError`.
@@ -302,9 +301,8 @@ and `crates/spec-server/src/ruby.rs` gives every such class the behaviour Ruby L
 drop. So a rule of `Liquid::Drop` is written once, in `ruby.rs`, and a class says only what its
 source says. A test filter is written the way its Ruby source reads, with Ruby's own `to_s` and
 `inspect` from `ruby.rs` where the source interpolates. A test filter whose Ruby calls a method
-ActiveSupport replaces reads `cx.active_support()` and answers as the render's Ruby does. Its
-case goes in `drop.rb` and is asked of both references. Ask the reference what a drop or a
-filter does with inputs no spec has, as for any other rule.
+ActiveSupport replaces reads `cx.active_support()` and answers as the render's Ruby does. Ask
+the reference what a drop or a filter does with inputs no spec has, as for any other rule.
 
 `crates/spec-server` and `spec/adapter.rb` belong to one task at a time, the spec server's. A
 filter or tag task does not add a drop, a test filter or a wire marker, even when its own specs
