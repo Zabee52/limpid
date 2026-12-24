@@ -3,6 +3,9 @@
 # both render modes, and prints where they differ. See spec/versus.rb for the case format.
 #   scripts/versus "{{ 'a,b' | split: ',' | join: '-' }}" "{% if %}"
 #   scripts/versus -v cases.rb
+# The reference is plain Ruby Liquid. With --active-support it is Ruby Liquid in a Ruby that has
+# loaded ActiveSupport, and limpid renders with `active_support` on:
+#   scripts/versus --active-support "{% if (1..5) contains (2..3) %}y{% endif %}"
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cargo build --quiet --manifest-path "$root/Cargo.toml" -p limpid-spec-server

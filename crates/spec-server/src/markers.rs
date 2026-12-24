@@ -43,7 +43,7 @@ impl Object for RubyClass {
 pub struct BigDecimal {
     /// `to_s("F")`, as in `1.5`.
     plain: String,
-    /// `to_s`, as in `0.15e1`.
+    /// `to_s("E")`, as in `0.15e1`.
     scientific: String,
 }
 
@@ -52,9 +52,9 @@ impl BigDecimal {
         Value::object(BigDecimal { plain: plain.to_string(), scientific: scientific.to_string() })
     }
 
-    /// `to_s` as ActiveSupport has it, which is what the `json` filter writes for one.
-    pub fn plain(&self) -> &str {
-        &self.plain
+    /// Ruby's own `to_s`, as in `0.15e1`. ActiveSupport makes the plain notation the default.
+    pub fn scientific(&self) -> &str {
+        &self.scientific
     }
 
     /// Whether it is a number, and neither a NaN nor an infinity.

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Reports the spec score and keeps spec/known_failures.txt honest.
 
-  scripts/known-failures            print the score and what changed against the list
+The specs run twice, with the engine's `active_support` off and on, and each run prints its
+score. A spec that fails under either setting counts as failing.
+
+  scripts/known-failures            print the scores and what changed against the list
   scripts/known-failures --prune    also drop the names that now pass
   scripts/known-failures --init     write the list from scratch (only for a new baseline)
   scripts/known-failures --resolve  during a merge that conflicts in the list: keep the names
@@ -17,6 +20,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIST = ROOT / "spec" / "known_failures.txt"
 HEADER = "# Specs limpid does not pass yet. Remove a name in the change that makes it pass; never add one.\n"
+# The two settings of `RenderOptions::active_support` the specs run under.
+SETTINGS = (("active_support off", []), ("active_support on", ["--active-support"]))
 
 
 def names(text):
@@ -45,19 +50,21 @@ def main():
     if mode == "--resolve":
         resolve()
         return
-    run = subprocess.run([ROOT / "scripts" / "spec", "--json"], capture_output=True, text=True)
-    try:
-        report = json.loads(run.stdout)
-    except json.JSONDecodeError:
-        sys.exit(f"liquid-spec gave no report:\n{run.stdout[-2000:]}\n{run.stderr[-2000:]}")
-
-    failing = {f["name"] for f in report["failures"]}
-    totals = report["totals"]
-    total = totals["passed"] + totals["failed"] + totals["errors"]
-    # Cut, not rounded: one failing spec in five thousand must not read as 100.0%.
-    percent = 1000 * totals["passed"] // total / 10
-    print(f"passed {totals['passed']} of {total} ({percent:.1f}%), "
-          f"complexity cleared {report['max_complexity_reached']} of {report['max_possible_complexity']}")
+    # A spec fails when it fails under either setting, so the list is one list.
+    failing = set()
+    for label, flag in SETTINGS:
+        run = subprocess.run([ROOT / "scripts" / "spec", *flag, "--json"], capture_output=True, text=True)
+        try:
+            report = json.loads(run.stdout)
+        except json.JSONDecodeError:
+            sys.exit(f"liquid-spec gave no report, {label}:\n{run.stdout[-2000:]}\n{run.stderr[-2000:]}")
+        failing |= {f["name"] for f in report["failures"]}
+        totals = report["totals"]
+        total = totals["passed"] + totals["failed"] + totals["errors"]
+        # Cut, not rounded: one failing spec in five thousand must not read as 100.0%.
+        percent = 1000 * totals["passed"] // total / 10
+        print(f"{label}: passed {totals['passed']} of {total} ({percent:.1f}%), "
+              f"complexity cleared {report['max_complexity_reached']} of {report['max_possible_complexity']}")
 
     if mode == "--init":
         LIST.write_text(HEADER + "".join(f"{name}\n" for name in sorted(failing)))

@@ -5,35 +5,56 @@ limpid is a Liquid template engine in Rust. It must render the same bytes as Sho
 "Correct" is decided by [liquid-spec](https://github.com/Shopify/liquid-spec), run with the settings
 its own adapter for Ruby Liquid uses. The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-That adapter (`examples/liquid_ruby.rb` in the gem) loads ActiveSupport, so the reference is
-Ruby Liquid with ActiveSupport loaded, which is how Shopify runs it. `scripts/versus` asks that
-same reference: it loads ActiveSupport and liquid-spec's test drops and filters, as the
-reference of a spec has them.
+The engine's default is the plain `liquid` gem: what Ruby Liquid renders in a Ruby that has
+loaded nothing else. ActiveSupport, the library Rails is built on, redefines methods of Ruby's
+own classes, and four of them change what a template renders. `RenderOptions::active_support`
+turns the four on together, for a host that wants the answers of a Ruby process that has loaded
+ActiveSupport. That is how Shopify runs Liquid and how liquid-spec's adapter
+(`examples/liquid_ruby.rb` in the gem) does, but no spec depends on the four: the suite passes
+in full with the option off and with it on, and `scripts/gate` runs it both ways.
+`scripts/versus` asks plain Ruby Liquid, and `scripts/versus --active-support` the other.
 
-ActiveSupport changes what Ruby answers, and the engine follows it. Plain Ruby answers each of
-these differently, so each is held by cases in `spec/cases/`. This table is the one place that
-lists them: add a row with the rule.
+This table lists the four, and so does the documentation of `RenderOptions::active_support`,
+which is what a host reads. Each is held by cases in `spec/cases/` that are asked of both
+references. A rule of this kind that is found later goes behind the same option, with a row
+here and a line there.
 
-| What ActiveSupport changes | Where the rule is | Cases |
-|---|---|---|
-| `String#blank?` goes by Unicode's white space | `value::is_blank` | `condition.rb` |
-| `Range#include?` takes a range and answers `cover?` | `value::contains` | `condition.rb` |
-| `Time#<=>` and `Date#<=>` coerce: a Time has an order with a Date and with a number, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb` |
-| `Date#inspect` is `Mon, 01 Jan 2024` | `value/time.rs` | `inspect.rb` |
-| A string marked `html_safe` (a `SafeBuffer`) escapes what is joined to it, and a piece of it stays marked | `value/str.rs` | `string.rb` |
-| In the bridge: `to_json` escapes `<`, `>`, `&` and has its own forms of a time, a date, a decimal and a plain object; `BigDecimal#to_s` is plain notation; every object answers `html_safe?` | `crates/spec-server` | `drop.rb`, `string.rb` |
+| What ActiveSupport changes | Plain Ruby Liquid, the default | With `active_support` | Where the rule is | Cases |
+|---|---|---|---|---|
+| `String#blank?` | a string `== blank` when it is empty or ASCII white space | also when it is Unicode white space, in UTF-8 | `value::is_blank` | `condition.rb` |
+| `Range#include?` of a range | a range never contains a range | Ruby's `cover?`: it contains a range that lies within it | `value::contains` | `condition.rb` |
+| `Time#<=>` and `Date#<=>` | a Time has no order with a Date or a number: `<` and `sort` raise, and `==` is false | a Time has an order with a Date, as the midnight UTC it starts at, and with a number, as a Julian day, and its `==` is that order | `value/time.rs` | `condition.rb`, `array.rb`, `filter.rb` |
+| `Date#inspect` | `#<Date: 2024-01-01 ((2460311j,0s,0n),+0s,2299161j)>` | `Mon, 01 Jan 2024` | `value/time.rs` | `inspect.rb` |
 
-`.first` and `.last` on a string are not in the table: Liquid's own lookup answers them
-(`variable_lookup.rb`), with the same characters where ActiveSupport is not loaded.
+Not behind the option:
+- A string marked `html_safe` (a `SafeBuffer`) escapes what is joined to it, and a piece of it
+  stays marked, whatever the option: the mark is in the data a host passes (`value/str.rs`).
+  Only a Ruby with ActiveSupport can build one, so its cases are in
+  `spec/cases/active_support_only/string.rb`.
+- `.first` and `.last` on a string: Liquid's own lookup answers them (`variable_lookup.rb`),
+  with the same characters where ActiveSupport is not loaded.
+- A Time against a string, which is not followed with the option on either, and a probe with
+  `--active-support` will show it. ActiveSupport parses the string as a `DateTime`, so
+  `{% if time > '2024-01-01' %}` answers where the engine raises
+  `comparison of Time with String failed`, as plain Ruby does. A string `DateTime.parse`
+  refuses raises on both sides.
+- A Time against an object that has an order of its own, which is not followed with the
+  option off, and a probe without the flag will show it. Plain Ruby's `Time#<=>` hands a
+  value that is no Time to that value's `<=>`, so `sort` orders a Time and such an object and
+  `where` finds a Time the object is level with. ActiveSupport's does not: the sort raises
+  `cannot sort values of incompatible types` and nothing is found, which is what the engine
+  answers under both settings. With the object on the left the references and the engine
+  agree.
 
-One thing ActiveSupport does is not followed, and a probe will show it:
-- A Time against a string. ActiveSupport parses the string as a `DateTime`, so
-  `{% if time > '2024-01-01' %}` answers where the engine raises `comparison of Time with
-  String failed`, as plain Ruby does. A string `DateTime.parse` refuses raises on both sides.
+The spec server's own Ruby follows the same option. Where a test filter's source calls a method
+ActiveSupport replaces (`to_json`, `BigDecimal#to_s`, `html_safe?`), the server answers as plain
+Ruby does, and as ActiveSupport has it when the render's `active_support` is on
+(`crates/spec-server`, cases in `drop.rb`).
 
 ## The loop
 
-1. `scripts/known-failures` prints the score. `spec/known_failures.txt` is the queue of work.
+1. `scripts/known-failures` prints the score, with the option off and with it on.
+   `spec/known_failures.txt` is the queue of work.
 2. Take failing specs in your area, lowest complexity first. `scripts/queue` lists them in that
    order with their file and template: `scripts/queue --filter truncate`, `--tag tablerow`,
    `--match REGEX`, and `--summary` for the counts by file, tag and filter. Run one with
@@ -43,11 +64,15 @@ One thing ActiveSupport does is not followed, and a probe will show it:
 4. When the behaviour is unclear, ask the reference instead of guessing:
    ```sh
    scripts/versus "{{ '0.2' | plus: '0.1' }}" "{% if %}"
+   scripts/versus --active-support "{% if (1..5) contains (2..3) %}y{% endif %}"
    ```
-   It renders each template with Ruby Liquid and with limpid the way the specs run them, in
-   both parse modes and both render modes, and prints where the output, the error class or the
-   message differ. `-v` prints the reference's answer when they agree too. A Ruby file of cases
-   gives a template its data, partials and limits: `spec/versus.rb` shows the format.
+   It renders each template with Ruby Liquid and with limpid, in both parse modes and both
+   render modes, with liquid-spec's test drops and filters loaded, and prints where the
+   output, the error class or the message differ. Without a flag the reference is plain Ruby
+   Liquid and limpid renders with its defaults. With `--active-support` the reference has
+   loaded ActiveSupport and limpid renders with `active_support` on. The last line names the
+   reference that answered. `-v` prints the reference's answer when they agree too. A Ruby file
+   of cases gives a template its data, partials and limits: `spec/versus.rb` shows the format.
    `scripts/liquid-spec tools eval spec/adapter.rb --compare` is not a substitute: it runs the
    reference in `lax` mode, which no spec here uses, and reports every error class as
    `StandardError`.
@@ -61,10 +86,15 @@ One thing ActiveSupport does is not followed, and a probe will show it:
 liquid-spec samples the reference, and probing with `scripts/versus` finds behaviour it does not
 sample. `spec/cases/*.rb` keeps that behaviour: one file of `scripts/versus` cases per filter
 family, tag or construct, each case the smallest template that showed a difference from Ruby
-Liquid, under a comment that states the rule. `scripts/gate` runs them all
-(`TZ=UTC scripts/versus spec/cases/*.rb`) and fails when one differs. A difference found by
-probing is added there in the commit that fixes it. A case that still differs does not go in:
-name it in your report instead.
+Liquid, under a comment that states the rule. `scripts/gate` asks every case of
+`spec/cases/*.rb` twice and fails when one differs: of plain Ruby Liquid with the engine's
+defaults (`TZ=UTC scripts/versus spec/cases/*.rb`), and of Ruby Liquid with ActiveSupport with
+`active_support` on (`--active-support`). So a case there agrees with both, and a case of one
+of the four rules holds both answers: its comment states the two.
+`spec/cases/active_support_only/` holds cases whose data only a Ruby with ActiveSupport can
+build, a `SafeBuffer` so far, and they are asked of that reference alone. A difference found
+by probing is added there in the commit that fixes it. A case that still differs does not go
+in: name it in your report instead.
 
 ## Rules
 
@@ -105,7 +135,9 @@ name it in your report instead.
   `a_search_reads_megabytes_once`, whose size is what a search that starts again at every byte
   cannot finish in time, and every filter into `FILTER_NAMES`, which the generated templates
   call with arguments it was not written for.
-- **Liquid's output is the default.** Behaviour Ruby Liquid does not have is opt-in, through a
+- **Plain Ruby Liquid's output is the default.** What ActiveSupport changes is behind
+  `RenderOptions::active_support`, read with `cx.active_support()` at the rule's one home and
+  never at a call site. Behaviour Ruby Liquid does not have is opt-in the same way, through a
   field of `RenderOptions` or `ParseOptions` that defaults to off.
 - **A new dependency needs a reason** in the commit message. Prefer the standard library.
 - **Keep the architecture document true.** Change it in the commit that changes an extension point.
@@ -172,7 +204,8 @@ fn append(input: Value, args: &[Value], cx: &mut Context) -> Result<Value, Error
   internal error of that class into Liquid's `ArgumentError` with the same message, whatever
   raised it while the filter ran.
 - **The context.** `cx.now()`, `cx.utc_offset()` and `cx.zone_at(seconds)` are the clock and
-  the zone, `cx.register::<T>()` a host value, and `cx.invoke(name, input, args)` another
+  the zone, `cx.active_support()` whether the render follows a Ruby that has loaded
+  ActiveSupport, `cx.register::<T>()` a host value, and `cx.invoke(name, input, args)` another
   filter.
 - If `value/` lacks what you need, add it there, small and additive, and say so in your report.
   Everything `pub` in a file of `value/` is exported to hosts as well, so `value/mod.rs` does
@@ -267,8 +300,9 @@ methods the Ruby source defines, each reading the instance variables the Ruby co
 and `crates/spec-server/src/ruby.rs` gives every such class the behaviour Ruby Liquid gives a
 drop. So a rule of `Liquid::Drop` is written once, in `ruby.rs`, and a class says only what its
 source says. A test filter is written the way its Ruby source reads, with Ruby's own `to_s` and
-`inspect` from `ruby.rs` where the source interpolates. Ask the reference what a drop or a
-filter does with inputs no spec has, as for any other rule.
+`inspect` from `ruby.rs` where the source interpolates. A test filter whose Ruby calls a method
+ActiveSupport replaces reads `cx.active_support()` and answers as the render's Ruby does. Ask
+the reference what a drop or a filter does with inputs no spec has, as for any other rule.
 
 `crates/spec-server` and `spec/adapter.rb` belong to one task at a time, the spec server's. A
 filter or tag task does not add a drop, a test filter or a wire marker, even when its own specs

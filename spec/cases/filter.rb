@@ -6,8 +6,10 @@ unordered = -> { { "l" => [ArrayDrop.new([1, "a"]), ArrayDrop.new([1, "a"])] } }
 loader = -> { { "l" => [LoaderDrop.new([1])] } }
 [
   # Ruby's own ArgumentError is Liquid's argument error once it leaves a filter, and prints its
-  # message: the strainer rescues it around every filter. A Date or a Time against a NaN raises
-  # it from the comparison, in each filter that compares.
+  # message: the strainer rescues it around every filter. A Date against a NaN raises it from
+  # the comparison, in each filter that compares, and so does a Time with ActiveSupport, which
+  # gives it Date's comparison. In plain Ruby a Time has no order with a number: `sort` raises
+  # `cannot sort values of incompatible types`, and a filter that asks `==` finds no match.
   { t: "{{ l | sort | size }}", env: { "l" => [day, nan] } },
   { t: "{{ l | sort | size }}", env: { "l" => [noon, nan] } },
   { t: "{{ l | sort | size }}", env: { "l" => [nan, day] } },
@@ -32,7 +34,7 @@ loader = -> { { "l" => [LoaderDrop.new([1])] } }
   { t: "{{ l | uniq: 'load_slice' | size }}|{{ l | compact: 'load_slice' | size }}", env: loader },
 
   # Nothing rescues it outside a filter: the same method read by name is `internal`, and so
-  # is the NaN in `contains` and `case`.
+  # is a Date against the NaN in `contains` and `case`, with ActiveSupport and without.
   { t: "{{ l.first.sort }}|{% for d in l %}{{ d.min }}{% endfor %}", env: unordered },
   { t: "{{ l.first.load_slice }}|{{ l.first.load_slice | upcase }}|{{ 'a' | append: l.first.load_slice }}", env: loader },
   { t: "{% if l contains nan %}y{% else %}n{% endif %}|{% case day %}{% when nan %}y{% else %}n{% endcase %}", env: { "l" => [day], "day" => day, "nan" => nan } },

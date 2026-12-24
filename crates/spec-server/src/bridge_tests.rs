@@ -1,12 +1,13 @@
 //! The bridge end to end: a value crosses the wire, a template uses it, and the output is what
-//! Ruby Liquid renders for the same object. Each expectation is the reference's own answer.
+//! Ruby Liquid renders for the same object. Each expectation is the reference's own answer:
+//! plain Ruby Liquid's, and under `active_support` that of Ruby Liquid with ActiveSupport.
 
 use serde_json::{Value as Json, json};
 
 use super::{Server, answer};
 
-/// What a render answers: the output in inline mode, and the error of raise mode.
-fn rendered(environment: &Json, template: &str, raise: bool) -> Json {
+/// What a render with these options answers: the output, or the error of raise mode.
+fn rendered(environment: &Json, template: &str, options: Json) -> Json {
     let mut server = Server::new();
     let mut ask = |method: &str, params: Json| {
         let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
@@ -14,19 +15,30 @@ fn rendered(environment: &Json, template: &str, raise: bool) -> Json {
     };
     let compile = json!({ "template": template, "options": { "line_numbers": true } });
     let id = ask("compile", compile)["template_id"].clone();
-    let options = json!({ "strict_errors": raise });
     ask("render", json!({ "template_id": id, "environment": environment, "options": options }))
 }
 
+/// The output of a render that names no `active_support`, in inline mode.
 fn output(environment: &Json, template: &str) -> String {
-    rendered(environment, template, false)["output"].as_str().expect("an output").to_string()
+    let answer = rendered(environment, template, json!({ "strict_errors": false }));
+    answer["output"].as_str().expect("an output").to_string()
+}
+
+/// The output with `active_support` on.
+fn output_with_active_support(environment: &Json, template: &str) -> String {
+    let options = json!({ "strict_errors": false, "active_support": true });
+    rendered(environment, template, options)["output"].as_str().expect("an output").to_string()
 }
 
 /// The class and the message of the error a render raises.
 fn raised(environment: &Json, template: &str) -> (String, String) {
-    let error = rendered(environment, template, true)["error"].clone();
+    let error = rendered(environment, template, json!({ "strict_errors": true }))["error"].clone();
     let field = |name: &str| error[name].as_str().expect("an error").to_string();
     (field("class"), field("message"))
+}
+
+fn no_method(receiver: &str) -> (String, String) {
+    ("NoMethodError".to_string(), format!("undefined method 'html_safe?' for {receiver}"))
 }
 
 fn object(class: &str, ivars: Json) -> Json {
@@ -172,7 +184,14 @@ fn a_class_and_a_big_decimal_cross_the_wire() {
     );
     assert_eq!(output(&env, "{{ b }}|{{ h }}|{{ b | plus: 1 }}"), "1.5|{\"x\"=>0.15e1}|2.5");
     assert_eq!(output(&env, "{% if b > 1 %}gt{% endif %}{% if b == 1.5 %}eq{% endif %}"), "gteq");
-    assert_eq!(output(&env, "{{ b | json }}|{{ h | json }}"), "1.5|{\"x\":\"1.5\"}");
+    // Ruby's own `to_s`, which a test filter calls, is the scientific notation. ActiveSupport
+    // makes it the plain one.
+    let asked = "{{ b | json }}|{{ h | json }}|{{ b | asset_url }}";
+    assert_eq!(output(&env, asked), "0.15e1|{\"x\":\"0.15e1\"}|ruby asset_url for 0.15e1");
+    assert_eq!(
+        output_with_active_support(&env, asked),
+        "1.5|{\"x\":\"1.5\"}|ruby asset_url for 1.5"
+    );
 }
 
 #[test]
@@ -223,14 +242,39 @@ fn a_safe_buffer_arrives_html_safe() {
         "stand_in": { "_ruby_type": "Object", "class": "SafeString", "ivars": [], "base": "<b>" },
         "plain": "<p>",
     });
+    // ActiveSupport gives every object `html_safe?`.
     let asked = "{{ buffer | html_safe_in_ruby? }}|{{ cleared | html_safe_in_ruby? }}|{{ stand_in | html_safe_in_ruby? }}|{{ plain | html_safe_in_ruby? }}|{{ 1 | html_safe_in_ruby? }}|{{ nil | html_safe_in_ruby? }}";
-    assert_eq!(output(&env, asked), "true|false|true|false|true|false");
-    // What is joined to one is escaped, by the engine's `append` and by a test filter's `+`.
+    assert_eq!(output_with_active_support(&env, asked), "true|false|true|false|true|false");
+    // In plain Ruby the stand-in alone has the method.
+    assert_eq!(output(&env, "{{ stand_in | html_safe_in_ruby? }}"), "true");
+    assert_eq!(output(&env, "{{ plain | html_safe_in_ruby? }}"), "Liquid error (line 1): internal");
     assert_eq!(
-        output(&env, "{{ buffer | append: '&' }}|{{ stand_in | fakey | append: '&' }}"),
-        "<i>&amp;|<b> (fake)&amp;"
+        raised(&env, "{{ plain | html_safe_in_ruby? }}"),
+        no_method("an instance of String")
     );
-    assert_eq!(output(&env, "{{ cleared | append: '&' }}|{{ plain | append: '&' }}"), "<i>&|<p>&");
+    assert_eq!(raised(&env, "{{ 1 | html_safe_in_ruby? }}"), no_method("an instance of Integer"));
+    assert_eq!(raised(&env, "{{ nil | html_safe_in_ruby? }}"), no_method("nil"));
+    // What is joined to one is escaped, by the engine's `append` and by a test filter's `+`,
+    // whatever the option: the mark is the data's.
+    for output in [output, output_with_active_support] {
+        assert_eq!(
+            output(&env, "{{ buffer | append: '&' }}|{{ stand_in | fakey | append: '&' }}"),
+            "<i>&amp;|<b> (fake)&amp;"
+        );
+        assert_eq!(
+            output(&env, "{{ cleared | append: '&' }}|{{ plain | append: '&' }}"),
+            "<i>&|<p>&"
+        );
+    }
+}
+
+#[test]
+fn a_render_takes_active_support_from_its_options() {
+    let template = "{% if (1..5) contains (2..3) %}y{% else %}n{% endif %}";
+    let asked = |options: Json| rendered(&json!({}), template, options);
+    assert_eq!(asked(json!({}))["output"], "n");
+    assert_eq!(asked(json!({ "active_support": false }))["output"], "n");
+    assert_eq!(asked(json!({ "active_support": true }))["output"], "y");
 }
 
 #[test]
@@ -277,13 +321,13 @@ fn a_test_filter_does_what_its_ruby_source_does() {
     );
 }
 
-#[test]
-fn json_writes_what_to_json_writes_with_active_support() {
+/// What the two tests of `to_json` write.
+fn json_environment() -> Json {
     let symbol = json!({ "_ruby_type": "Symbol", "value": "val" });
     let range = json!({ "_ruby_type": "Range", "begin": 1, "end": 3, "exclude_end": false });
     let time = json!({ "_ruby_type": "Time", "iso8601": "2024-02-29T13:05:09.000000000Z", "utc_offset": 0, "zone": "UTC" });
     let date = json!({ "_ruby_type": "Date", "iso8601": "2024-02-29" });
-    let env = json!({
+    json!({
         "h": { "_ruby_type": "Hash", "pairs": [["a", [1, null, 2.5, "q\"\n"]], [symbol, symbol], [3, range], [null, true]] },
         "drops": [object("SecurityVictimDrop", json!([])), object("TestEnumerable", json!([])), object("ToLiquidHashObject", json!([]))],
         "nan": { "_ruby_type": "Float", "value": "NaN" },
@@ -291,30 +335,29 @@ fn json_writes_what_to_json_writes_with_active_support() {
         "times": [time, date, { "_ruby_type": "Hash", "pairs": [[time, date]] }],
         "plain": [object("FakeDropObject", json!([]))],
         "twice": { "_ruby_type": "Hash", "pairs": [[1, "a"], ["1", [symbol]]] },
-    });
-    assert_eq!(
-        output(&env, "{{ h | json }}"),
-        "{\"a\":[1,null,2.5,\"q\\\"\\n\"],\"val\":\"val\",\"3\":[1,2,3],\"\":true}"
-    );
-    assert_eq!(
-        output(&env, "{{ drops | json }}"),
-        "[{\"error\":\"json not allowed for this object\"},[{\"foo\":1,\"bar\":2},{\"foo\":2,\"bar\":1},{\"foo\":3,\"bar\":3}],{\"name\":\"from_to_liquid\",\"status\":\"ok\"}]"
-    );
-    // ActiveSupport's `to_json`: a float that is not finite is null, and what HTML or
-    // JavaScript would read as its own is escaped.
-    assert_eq!(output(&env, "{{ nan | json }}"), "null");
-    assert_eq!(
-        output(&env, "{{ html | json }}"),
-        "[\"\\u003ca\\u003e\\u0026\",\"\\u2028\\u2029\"]"
-    );
-    // A Time has `to_a`, a Date is its text, and as a key each is its `to_s`.
-    assert_eq!(
-        output(&env, "{{ times | json }}"),
-        "[[9,5,13,29,2,2024,4,60,false,\"UTC\"],\"2024-02-29\",\
-         {\"2024-02-29 13:05:09 UTC\":\"2024-02-29\"}]"
-    );
-    // An object that is no drop is the hash of its instance variables.
-    assert_eq!(output(&env, "{{ plain | json }}"), "[{}]");
+    })
+}
+
+#[test]
+fn json_writes_what_to_json_writes_with_and_without_active_support() {
+    let env = json_environment();
+    for output in [output, output_with_active_support] {
+        assert_eq!(
+            output(&env, "{{ h | json }}"),
+            "{\"a\":[1,null,2.5,\"q\\\"\\n\"],\"val\":\"val\",\"3\":[1,2,3],\"\":true}"
+        );
+        assert_eq!(
+            output(&env, "{{ drops | json }}"),
+            "[{\"error\":\"json not allowed for this object\"},[{\"foo\":1,\"bar\":2},{\"foo\":2,\"bar\":1},{\"foo\":3,\"bar\":3}],{\"name\":\"from_to_liquid\",\"status\":\"ok\"}]"
+        );
+        // A Time has `to_a`, a Date is its text, and as a key each is its `to_s`.
+        assert_eq!(
+            output(&env, "{{ times | json }}"),
+            "[[9,5,13,29,2,2024,4,60,false,\"UTC\"],\"2024-02-29\",\
+             {\"2024-02-29 13:05:09 UTC\":\"2024-02-29\"}]"
+        );
+        assert_eq!(output(&env, "{{ twice | json }}"), "Liquid error (line 1): internal");
+    }
     // Two keys written as one string are the json gem's error, which shows the hash.
     assert_eq!(
         raised(&env, "{{ twice | json }}"),
@@ -323,6 +366,40 @@ fn json_writes_what_to_json_writes_with_active_support() {
             "detected duplicate key \"1\" in {1 => \"a\", \"1\" => [\"val\"]}".to_string()
         )
     );
+}
+
+#[test]
+fn json_writes_what_the_json_gem_writes() {
+    let env = json_environment();
+    // The gem refuses a float that is not finite, and writes what HTML or JavaScript would
+    // read as its own as it is.
+    assert_eq!(
+        raised(&env, "{{ nan | json }}"),
+        ("JSON::GeneratorError".to_string(), "NaN not allowed in JSON".to_string())
+    );
+    assert_eq!(output(&env, "{{ html | json }}"), "[\"<a>&\",\"\u{2028}\u{2029}\"]");
+    // The gem writes an object that is no drop as its `to_s`, which holds an address.
+    assert_eq!(
+        raised(&env, "{{ plain | json }}"),
+        (
+            "NotImplementedError".to_string(),
+            "the spec server cannot write the address Ruby prints for a FakeDropObject".to_string()
+        )
+    );
+}
+
+#[test]
+fn json_writes_what_to_json_writes_with_active_support() {
+    let env = json_environment();
+    // ActiveSupport's `to_json`: a float that is not finite is null, and what HTML or
+    // JavaScript would read as its own is escaped.
+    assert_eq!(output_with_active_support(&env, "{{ nan | json }}"), "null");
+    assert_eq!(
+        output_with_active_support(&env, "{{ html | json }}"),
+        "[\"\\u003ca\\u003e\\u0026\",\"\\u2028\\u2029\"]"
+    );
+    // An object that is no drop is the hash of its instance variables.
+    assert_eq!(output_with_active_support(&env, "{{ plain | json }}"), "[{}]");
 }
 
 #[test]

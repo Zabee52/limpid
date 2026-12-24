@@ -357,7 +357,7 @@ fn comparison_operand(value: &Value) -> String {
 
 /// The `contains` operator. False unless both sides are truthy and the left is a string, an
 /// array, a hash, a range, or an object that answers `contains` or is a collection. A range
-/// contains a number within it and, as ActiveSupport has it, a range within it.
+/// contains a number within it and, under `RenderOptions::active_support`, a range within it.
 pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, Error> {
     if !truthy(left) || !truthy(right) {
         return Ok(false);
@@ -393,8 +393,8 @@ pub fn contains(left: &Value, right: &Value, cx: &mut Context) -> Result<bool, E
                 Value::Int(n) => within(n),
                 // ActiveSupport's `Range#include?` takes a range and answers Ruby's `cover?`:
                 // one that does not run backwards, starts within this one and does not end
-                // past it.
-                Value::Range(inner) => {
+                // past it. Ruby's own `include?` finds no range in a range.
+                Value::Range(inner) if cx.active_support() => {
                     let Some(last) = &inner.end else {
                         // Only an endless range holds an endless one, and one that leaves its
                         // end out does not hold one that keeps it.
@@ -461,21 +461,24 @@ pub fn is_empty(value: &Value, cx: &mut Context) -> Result<bool, Error> {
 /// What `== blank` tests: nil, false, a string of only whitespace, an empty array or hash, or
 /// an object that says it is blank or, when it does not say, empty.
 ///
-/// The reference asks a string ActiveSupport's `blank?`, which matches it against
-/// `/\A[[:space:]]*\z/`: in UTF-8 that is Unicode's white space, so a no-break space and an
-/// ideographic space are blank, and in a string of bytes it is ASCII's. A regular expression
-/// refuses a string that is not text in its encoding with an error no filter stands by to make
-/// Liquid's.
+/// Liquid's own test of a string is `/\A\s*\z/`, whose white space is ASCII's in every
+/// encoding. Under `RenderOptions::active_support` it is ActiveSupport's `blank?`,
+/// `/\A[[:space:]]*\z/`, which in UTF-8 is Unicode's: a no-break space and an ideographic
+/// space are blank, and a zero-width space is not. Either expression refuses a string that is
+/// not text in its encoding, with an error no filter stands by to make Liquid's.
 pub fn is_blank(value: &Value, cx: &mut Context) -> Result<bool, Error> {
     Ok(match value {
         Value::Nil | Value::Bool(false) => true,
-        Value::Str(s) if !s.is_valid() => {
-            return Err(unmatchable_string(s.encoding().name()));
+        // One pass says both that the bytes are text and what the text is. Unicode's white
+        // space is the standard library's, which a test below holds to Ruby's `[[:space:]]`.
+        Value::Str(s) if cx.active_support() && s.encoding() == Encoding::Utf8 => {
+            match s.as_str() {
+                Some(text) => text.chars().all(char::is_whitespace),
+                None => return Err(unmatchable_string(s.encoding().name())),
+            }
         }
-        Value::Str(s) => match (s.encoding(), s.as_str()) {
-            (Encoding::Utf8, Some(text)) => text.chars().all(super::is_space_char),
-            _ => s.as_bytes().iter().all(|&b| super::is_space_byte(b)),
-        },
+        Value::Str(s) if s.is_valid() => s.as_bytes().iter().all(|&b| super::is_space_byte(b)),
+        Value::Str(s) => return Err(unmatchable_string(s.encoding().name())),
         Value::Array(items) => items.is_empty(),
         Value::Hash(hash) => hash.is_empty(),
         Value::Object(host) => match host.is_blank(cx)? {
@@ -569,27 +572,45 @@ mod tests {
     }
 
     #[test]
-    fn blank_is_unicode_white_space_and_refuses_what_is_not_text() {
+    fn blank_is_white_space_and_refuses_what_is_not_text() {
         let env = Environment::builder().build();
-        let mut cx =
-            Context::new(env, ParseOptions::default(), Value::Nil, RenderOptions::default());
-        assert!(is_blank(&Value::str(" \t\r\n\u{b}\u{c}"), &mut cx).unwrap());
-        for space in ["\u{a0}", "\u{85}", "\u{2028}", "\u{3000}", " \u{1680}\u{200a}\u{205f}"] {
-            assert!(is_blank(&Value::str(space), &mut cx).unwrap(), "{space:?}");
+        let context = |active_support| {
+            let options = RenderOptions { active_support, ..RenderOptions::default() };
+            Context::new(env.clone(), ParseOptions::default(), Value::Nil, options)
+        };
+        let unicode = ["\u{a0}", "\u{85}", "\u{2028}", "\u{3000}", " \u{1680}\u{200a}\u{205f}"];
+        let bytes = |text: &[u8], encoding| Value::Str(crate::Str::from_bytes(text, encoding));
+        for active_support in [false, true] {
+            let mut cx = context(active_support);
+            assert!(is_blank(&Value::str(" \t\r\n\u{b}\u{c}"), &mut cx).unwrap());
+            // Liquid's own test knows ASCII's white space alone, and ActiveSupport's knows
+            // Unicode's in a UTF-8 string.
+            for space in unicode {
+                let blank = is_blank(&Value::str(space), &mut cx).unwrap();
+                assert_eq!(blank, active_support, "{space:?}");
+            }
+            for other in [" \0", "\u{200b}", "\u{180e}", "\u{feff}", "\u{1c}"] {
+                assert!(!is_blank(&Value::str(other), &mut cx).unwrap(), "{other:?}");
+            }
+            // In a string of bytes only ASCII's white space is, either way.
+            let no_break_space = bytes("\u{a0}".as_bytes(), crate::Encoding::Binary);
+            assert!(!is_blank(&no_break_space, &mut cx).unwrap());
+            assert!(is_blank(&bytes(b" \t", crate::Encoding::Binary), &mut cx).unwrap());
+            assert!(!is_blank(&bytes(b" \xff", crate::Encoding::Binary), &mut cx).unwrap());
+            // A string that is not text in its encoding is refused, either way.
+            let error = is_blank(&bytes(b" \xff", crate::Encoding::Utf8), &mut cx).unwrap_err();
+            assert_eq!(error.cause_class(), Some("ArgumentError"));
+            assert_eq!(error.cause(), Some("invalid byte sequence in UTF-8"));
+            let error = is_blank(&bytes(b" \xff", crate::Encoding::UsAscii), &mut cx).unwrap_err();
+            assert_eq!(error.cause(), Some("invalid byte sequence in US-ASCII"));
         }
-        for other in [" \0", "\u{200b}", "\u{180e}", "\u{feff}", "\u{1c}"] {
-            assert!(!is_blank(&Value::str(other), &mut cx).unwrap(), "{other:?}");
-        }
-        // In a string of bytes only ASCII's white space is.
-        let bytes =
-            Value::Str(crate::Str::from_bytes("\u{a0}".as_bytes(), crate::Encoding::Binary));
-        assert!(!is_blank(&bytes, &mut cx).unwrap());
-        let broken = Value::Str(crate::Str::from_bytes(*b" \xff", crate::Encoding::Utf8));
-        let error = is_blank(&broken, &mut cx).unwrap_err();
-        assert_eq!(error.cause_class(), Some("ArgumentError"));
-        assert_eq!(error.cause(), Some("invalid byte sequence in UTF-8"));
-        let binary = Value::Str(crate::Str::from_bytes(*b" \xff", crate::Encoding::Binary));
-        assert!(!is_blank(&binary, &mut cx).unwrap());
+        // Unicode's white space is the standard library's list, which has to be the 25
+        // characters of Ruby's `[[:space:]]`: a toolchain whose list differs fails here.
+        let spaces: Vec<char> = ('\0'..=char::MAX).filter(|c| c.is_whitespace()).collect();
+        let ruby = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+            \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\
+            \u{205f}\u{3000}";
+        assert_eq!(spaces, ruby.chars().collect::<Vec<char>>());
     }
 
     #[test]

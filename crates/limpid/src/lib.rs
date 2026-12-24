@@ -279,6 +279,42 @@ pub struct RenderOptions {
     /// of a blank tag, of an undefined variable and of a limit that ends a partial, and its
     /// text is then dropped. Raise mode does not call it.
     pub exception_renderer: Option<ErrorRenderer>,
+    /// Renders as Ruby Liquid does in a Ruby process that has loaded ActiveSupport, the
+    /// library Rails is built on. Off by default: a render then follows the `liquid` gem on
+    /// its own.
+    ///
+    /// ActiveSupport redefines methods of Ruby's own classes, and four of them change what a
+    /// template renders. With this on:
+    ///
+    /// - A UTF-8 string is `blank` when it is only Unicode white space, such as a no-break
+    ///   space. Off, and in every other encoding, only ASCII white space counts: space, tab,
+    ///   line feed, vertical tab, form feed and carriage return.
+    /// - A range `contains` a range that lies within it: `(1..5) contains (2..3)`. Off, a
+    ///   range contains numbers only.
+    /// - A [`Time`] has an order with a [`Date`], taken as the midnight UTC it starts at, and
+    ///   with a number, read as a Julian day, and `==` holds where the two are level. Off,
+    ///   `<` is the error `comparison of Time with Date failed`, `sort` is `cannot sort
+    ///   values of incompatible types`, and `==` is false.
+    /// - A [`Date`] inside an array or a hash prints as `Thu, 29 Feb 2024`. Off, it prints as
+    ///   Ruby's own `#<Date: 2024-02-29 ((2460370j,0s,0n),+0s,2299161j)>`.
+    ///
+    /// The four go together, as in Ruby, where a process has loaded ActiveSupport or has
+    /// not. For the same reason the option holds for the whole render, inside every partial,
+    /// where `strict_variables` stops at `render`. [`Context::active_support`] reads it, for
+    /// a filter, tag or object of the host whose own answer depends on the same thing.
+    ///
+    /// Two things ActiveSupport brings do not depend on it. A string marked with
+    /// [`Str::html_safe`], ActiveSupport's `SafeBuffer`, escapes what is joined to it either
+    /// way: the mark is in the data a host passes. And a [`Time`] against a string answers
+    /// as plain Ruby does either way, where ActiveSupport reads the string as a time: `<` is
+    /// the error `comparison of Time with String failed` and `==` is false.
+    ///
+    /// One thing plain Ruby does is not followed with it off. Ruby's own `Time#<=>` hands a
+    /// value that is no time to that value's `<=>`, so there an object that has an order
+    /// with a time is sorted with one and can equal one. Here a [`Time`] on the left of a
+    /// host's object does not ask it: the two have no order and are not equal. With the
+    /// object on the left its own `compare` and `equals` answer.
+    pub active_support: bool,
 }
 
 /// What a render produced.

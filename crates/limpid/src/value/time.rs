@@ -38,6 +38,9 @@ const EPOCH_FROM_MARCH_OF_YEAR_0: i64 = 719_468;
 const DAYS_PER_400_YEARS: i64 = 146_097;
 /// The Julian day number of 1970-01-01, which `Date#inspect` counts from.
 const JULIAN_DAY_OF_EPOCH: i64 = 2_440_588;
+/// The day of calendar reform a Ruby `Date` carries and `Date#inspect` prints last:
+/// `Date::ITALY`, which `Date.new`, `Date.parse` and `Time#to_date` give a date.
+const REFORM_JULIAN_DAY: i64 = 2_299_161;
 
 /// A moment and the zone it is shown in: Ruby's `Time`.
 ///
@@ -532,18 +535,28 @@ impl Object for Time {
     }
 
     /// Ruby's `Time#==` is `<=>` giving zero: two times are equal when they are the same
-    /// instant, whatever their zones, and a time equals the date or the number that `<=>`
-    /// finds it level with.
+    /// instant, whatever their zones, and under `active_support` a time equals the date or
+    /// the number that `<=>` finds it level with.
     fn equals(&self, rhs: &Value, cx: &mut Context) -> Result<Option<bool>, Error> {
         Ok(Some(self.compare(rhs, cx)? == Some(Ordering::Equal)))
     }
 
-    /// `Time#<=>` as ActiveSupport has it: among times by the instant, and against anything
-    /// else as the `DateTime` of the same instant, which has an order with a date, whose day
-    /// starts at midnight UTC, and with a number, read as an astronomical Julian day.
-    fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
+    /// Ruby's `Time#<=>`: among times by the instant, and no order with a date, a number or
+    /// a string. Under `RenderOptions::active_support` it is ActiveSupport's: against
+    /// anything else as the `DateTime` of the same instant, which has an order with a date,
+    /// whose day starts at midnight UTC, and with a number, read as an astronomical Julian
+    /// day. A string is not parsed either way, where ActiveSupport reads it as a time.
+    ///
+    /// Ruby's own `Time#<=>` hands a value that is no time to that value's `<=>` and
+    /// reverses the answer, which is how it finds no order with a date or a number. That
+    /// step is not taken here: a host's object on the right of a time is not asked, so the
+    /// two have no order, where plain Ruby gives them the one the object has.
+    fn compare(&self, rhs: &Value, cx: &mut Context) -> Result<Option<Ordering>, Error> {
         if let Some(other) = rhs.downcast::<Time>() {
             return Ok(Some(self.instant().cmp(&other.instant())));
+        }
+        if !cx.active_support() {
+            return Ok(None);
         }
         if let Some(date) = rhs.downcast::<Date>() {
             return Ok(Some(self.instant().cmp(&(&date.seconds(), 0, ""))));
@@ -595,7 +608,9 @@ impl From<Time> for Value {
 /// A day of the calendar: Ruby's `Date`. It prints as `2001-02-03`.
 ///
 /// The calendar is the proleptic Gregorian one throughout, which is what a date read from
-/// YAML has in Ruby. Ruby's own `Date.new` switches to the Julian calendar before 1582.
+/// YAML has in Ruby. Ruby's own `Date.new` switches to the Julian calendar before 1582, and
+/// its `inspect` ends in the day of that switch: a date here prints the day `Date.new`
+/// gives, since it holds no other.
 #[derive(Clone, Debug)]
 pub struct Date {
     /// Days since 1970-01-01.
@@ -700,9 +715,19 @@ impl Object for Date {
         Ok(Str::from_bytes(self.print(), Encoding::UsAscii))
     }
 
-    /// `Date#inspect` as ActiveSupport has it: `Sat, 03 Feb 2001`.
-    fn inspect(&self, _cx: &mut Context) -> Result<Str, Error> {
-        let text = strftime::strftime(&self.moment(&self.seconds()), b"%a, %d %b %Y")?;
+    /// Ruby's `Date#inspect`, `#<Date: 2001-02-03 ((2451944j,0s,0n),+0s,2299161j)>`: the
+    /// date, its Julian day number, and the day of calendar reform. Under
+    /// `RenderOptions::active_support` it is ActiveSupport's: `Sat, 03 Feb 2001`.
+    fn inspect(&self, cx: &mut Context) -> Result<Str, Error> {
+        if cx.active_support() {
+            let text = strftime::strftime(&self.moment(&self.seconds()), b"%a, %d %b %Y")?;
+            return Ok(Str::from_bytes(text, Encoding::UsAscii));
+        }
+        let julian_day = self.days.add(&Int::from(JULIAN_DAY_OF_EPOCH))?;
+        let mut text = b"#<Date: ".to_vec();
+        text.extend_from_slice(&self.print());
+        let tail = format!(" (({julian_day}j,0s,0n),+0s,{REFORM_JULIAN_DAY}j)>");
+        text.extend_from_slice(tail.as_bytes());
         Ok(Str::from_bytes(text, Encoding::UsAscii))
     }
 
@@ -712,14 +737,14 @@ impl Object for Date {
     }
 
     /// Ruby's `Date#<=>`: a date has an order among dates, against a number, which it reads
-    /// as an astronomical Julian day, and, as ActiveSupport has it, against a time, as the
-    /// midnight UTC its day starts at.
-    fn compare(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<Ordering>, Error> {
+    /// as an astronomical Julian day, and, under `RenderOptions::active_support`, against a
+    /// time, as the midnight UTC its day starts at.
+    fn compare(&self, rhs: &Value, cx: &mut Context) -> Result<Option<Ordering>, Error> {
         if let Some(other) = rhs.downcast::<Date>() {
             return Ok(Some(self.days.cmp(&other.days)));
         }
         if let Some(time) = rhs.downcast::<Time>() {
-            return Ok(Some((&self.seconds(), 0, "").cmp(&time.instant())));
+            return Ok(cx.active_support().then(|| (&self.seconds(), 0, "").cmp(&time.instant())));
         }
         compare_julian(julian_ticks(&self.seconds(), 0), rhs)
     }

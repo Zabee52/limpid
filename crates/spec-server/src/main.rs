@@ -3,6 +3,11 @@
 //! The protocol is liquid-spec's `docs/json-rpc-protocol.md`. The server is a host like any
 //! other: it uses the engine through its public API alone.
 //!
+//! One option of `render` is this server's own: `active_support`, a boolean, which is
+//! `RenderOptions::active_support` for that render. `spec/adapter.rb` sends it, and a render
+//! without it has the engine's default. The server's own Ruby, in the modules `json`, `ruby`
+//! and `filters`, follows the same option.
+//!
 //! | Module | Holds |
 //! |---|---|
 //! | [`wire`] | The typed wire format: values in, output and errors out |
@@ -10,7 +15,7 @@
 //! | [`drops`] | liquid-spec's test drops, each as such a class |
 //! | [`markers`] | The values of the wire markers `Class`, `BigDecimal` and `Circular` |
 //! | [`filters`] | liquid-spec's test filters |
-//! | [`json`] | The `json` test filter, as the json gem writes |
+//! | [`json`] | The `json` test filter, as the json gem writes and as ActiveSupport does |
 //! | [`files`] | A spec's partials |
 
 mod drops;
@@ -145,7 +150,7 @@ impl Server {
             }
             None => (None, 0),
         };
-        let options = RenderOptions {
+        let mut render_options = RenderOptions {
             mode: if options["strict_errors"].as_bool().unwrap_or(false) {
                 RenderMode::Raise
             } else {
@@ -157,7 +162,13 @@ impl Server {
             utc_offset,
             ..RenderOptions::default()
         };
-        Ok(match compiled.template.render(&globals, options) {
+        // A render that does not name the option has the engine's default.
+        match &options["active_support"] {
+            Json::Null => {}
+            Json::Bool(on) => render_options.active_support = *on,
+            _ => return Err(invalid_params("options.active_support must be true or false")),
+        }
+        Ok(match compiled.template.render(&globals, render_options) {
             Ok(rendered) => {
                 let mut result = wire::output(&rendered.output, rendered.encoding);
                 result.insert(
@@ -360,6 +371,11 @@ mod tests {
             ask(&mut server, request("render", json!({ "template_id": "99" })))["error"]["code"],
             INVALID_PARAMS
         );
+        let compiled = ask(&mut server, request("compile", json!({ "template": "a" })));
+        let id = compiled["result"]["template_id"].clone();
+        let options = json!({ "active_support": "yes" });
+        let render = json!({ "template_id": id, "environment": {}, "options": options });
+        assert_eq!(ask(&mut server, request("render", render))["error"]["code"], INVALID_PARAMS);
         assert_eq!(
             ask(&mut server, request("dance", json!({})))["error"]["code"],
             METHOD_NOT_FOUND

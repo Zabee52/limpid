@@ -103,6 +103,9 @@ pub struct Context {
     disabled_tags: HashMap<String, usize>,
     nesting: usize,
     mode: RenderMode,
+    /// Whether the render answers as a Ruby process that has loaded ActiveSupport. Like the
+    /// clock and the zone it is a fact about the process, so every frame has it.
+    active_support: bool,
     now: Option<Timestamp>,
     zone: LocalZone,
     exception_renderer: Option<ErrorRenderer>,
@@ -135,6 +138,7 @@ impl Context {
             disabled_tags: HashMap::new(),
             nesting: 0,
             mode: options.mode,
+            active_support: options.active_support,
             now: options.now,
             zone: match options.zone {
                 Some(rules) => LocalZone::Rules(rules),
@@ -480,6 +484,13 @@ impl Context {
 
     pub fn mode(&self) -> RenderMode {
         self.mode
+    }
+
+    /// Whether the render answers as Ruby Liquid does in a process that has loaded
+    /// ActiveSupport: [`RenderOptions::active_support`](crate::RenderOptions::active_support).
+    /// It is the same in every partial of the render.
+    pub fn active_support(&self) -> bool {
+        self.active_support
     }
 
     /// Whether a variable nobody set, or a method an object does not have, is an error here:

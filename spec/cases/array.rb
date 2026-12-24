@@ -16,8 +16,10 @@ counted = -> { { "arr" => [{ "x" => 1 }, ToSDrop.new("foo" => 0)] } }
   { t: "{{ t | join: ' ' }}", env: { "t" => in_seoul } },
   { t: "{{ d | join: ' ' }}|{{ d | sum }}|{{ d | map: 'year' | size }}", env: { "d" => day } },
 
-  # `sort` orders a Date against a number, which a number does not do against a Date. With
-  # ActiveSupport a Time has that order too, and a Time and a Date have one with each other.
+  # `sort` orders a Date against a number, which a number does not do against a Date. In plain
+  # Ruby a Time has no order with a number or a Date: `sort` raises `cannot sort values of
+  # incompatible types`, and `where` finds no Time equal to a Date. With ActiveSupport a Time
+  # has the order a Date has with a number, and a Time and a Date have one with each other.
   { t: "{{ l | sort | join: ',' }}", env: { "l" => [day, 0] } },
   { t: "{{ l | sort | join: ',' }}", env: { "l" => [day, 5, 2460369.5] } },
   { t: "{{ l | sort | join: ',' }}", env: { "l" => [noon, 5] } },
