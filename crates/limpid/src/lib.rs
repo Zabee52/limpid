@@ -286,9 +286,9 @@ pub struct RenderOptions {
     /// ActiveSupport redefines methods of Ruby's own classes, and four of them change what a
     /// template renders. With this on:
     ///
-    /// - A string is `blank` when it is only Unicode white space, such as a no-break space.
-    ///   Off, only ASCII white space counts: space, tab, line feed, vertical tab, form feed
-    ///   and carriage return.
+    /// - A UTF-8 string is `blank` when it is only Unicode white space, such as a no-break
+    ///   space. Off, and in every other encoding, only ASCII white space counts: space, tab,
+    ///   line feed, vertical tab, form feed and carriage return.
     /// - A range `contains` a range that lies within it: `(1..5) contains (2..3)`. Off, a
     ///   range contains numbers only.
     /// - A [`Time`] has an order with a [`Date`], taken as the midnight UTC it starts at, and

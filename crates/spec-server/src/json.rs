@@ -261,14 +261,7 @@ fn float(f: f64, out: &mut String, active_support: bool) -> Result<(), Error> {
             out.push_str("null");
             return Ok(());
         }
-        let name = if f.is_nan() {
-            "NaN"
-        } else if f.is_sign_negative() {
-            "-Infinity"
-        } else {
-            "Infinity"
-        };
-        return Err(generator_error(format!("{name} not allowed in JSON")));
+        return Err(generator_error(format!("{} not allowed in JSON", value::float_to_s(f))));
     }
     out.push_str(if f.is_sign_negative() { "-" } else { "" });
     if f == 0.0 {
