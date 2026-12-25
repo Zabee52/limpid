@@ -23,9 +23,9 @@
 # With `--record DIR` nothing is compared and no server runs: the reference's answers are
 # written down. The arguments are then files of spec/cases and nothing else. Each becomes one
 # file under DIR/cases/plain, or under DIR/cases/active_support with `--active-support`: a
-# line that names the case file and the reference, then for each case the request limpid would
-# be sent and the reference's answer in the four modes. scripts/record runs it for each
-# reference.
+# line that names the case file, the reference and what the recording was made from, then for
+# each case the request limpid would be sent and the reference's answer in the four modes.
+# scripts/record runs it for each reference.
 
 require "bundler/setup"
 require "liquid"
@@ -190,6 +190,7 @@ def record_file(arg, root, cases_in, adapter, active_support, answered_by)
   header = {
     "source" => "spec/cases/#{name}",
     "source_checksum" => Recording.checksum(File.binread(path)),
+    "inputs_checksum" => Recording.made_from(root),
     "reference" => answered_by,
     "active_support" => active_support,
     "ruby" => RUBY_VERSION,

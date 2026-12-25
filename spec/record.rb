@@ -38,10 +38,6 @@ OUT = File.expand_path(ARGV.fetch(0, File.join(ROOT, "spec/recorded")))
 # recording, so that recording again writes the same bytes.
 SEED = 86
 
-# What the manifest holds a checksum of, beside the record files: a change of any of them
-# changes what a recording writes. The case files are named in the corpus records.
-INPUTS = ["spec/Gemfile.lock", "spec/adapter.rb", "spec/record.rb", "spec/recording.rb", "spec/versus.rb"].freeze
-
 # liquid-spec's runner.rb, as judge.rs was read against it. A verdict depends on limpid's
 # answer and cannot be recorded, so judge.rs is a port of this file's `run_single_spec` and of
 # what it calls, and a runner that changed may judge another way. When this stops a recording:
@@ -302,7 +298,8 @@ manifest = {
   "liquid" => { "version" => Liquid::VERSION, "revision" => revision.call("liquid") },
   "ruby" => RUBY_VERSION,
   "seed" => SEED,
-  "inputs" => INPUTS.to_h { |path| [path, Recording.checksum(File.binread(File.join(ROOT, path)))] },
+  # The case files are named in the corpus records, each in its own.
+  "inputs" => Recording.inputs(ROOT),
   "missing_features" => LiquidSpec.config.missing_features.map(&:to_s),
   "suites" => Recorder.suites.sort.to_h,
   **recorded,

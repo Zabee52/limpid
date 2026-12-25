@@ -3,23 +3,28 @@
 # for every spec and what it compares the answer with (spec/record.rb), and what the two
 # references answer to every case of spec/cases/ (`--record` of spec/versus.rb).
 #   scripts/record           writes spec/recorded/ anew
-#   scripts/record --check   records aside and compares, and exits 1 when spec/recorded/ is not
-#                            what a recording writes now. Nothing else checks the records in full.
+#   scripts/record --check   records and compares, and exits 1 when spec/recorded/ is not what
+#                            a recording writes now. Nothing else checks the records in full.
 # Record after a change of a case file, of spec/adapter.rb, of spec/record.rb, spec/recording.rb
 # or spec/versus.rb, or of spec/Gemfile.lock. spec/recorded/ is generated: never edit it by hand.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "$#:${1:-}" in
-  0:) out=$root/spec/recorded ;;
-  1:--check)
-    out=$(mktemp -d)
-    trap 'rm -rf "$out"' EXIT
-    ;;
+  0: | 1:--check) ;;
   *)
     echo "usage: scripts/record [--check]" >&2
     exit 2
     ;;
 esac
+
+# The three recordings are written aside, and spec/recorded/ is replaced once all of them are
+# there. One that stops leaves the records as they were, and never the answers of two states
+# of the tree side by side.
+aside=$(mktemp -d)
+trap 'rm -rf "$aside"' EXIT
+trap 'exit 1' HUP INT TERM
+out=$aside/recorded
+mkdir "$out"
 
 # macOS ships Ruby 2.6, and liquid-spec needs 3.0 or later.
 [ -d /opt/homebrew/opt/ruby/bin ] && PATH=/opt/homebrew/opt/ruby/bin:$PATH
@@ -39,12 +44,13 @@ bundle exec ruby spec/record.rb "$out"
 bundle exec ruby spec/versus.rb --record "$out" spec/cases/*.rb
 bundle exec ruby spec/versus.rb --active-support --record "$out" spec/cases/*.rb spec/cases/active_support_only/*.rb
 
-if [ "$out" != "$root/spec/recorded" ]; then
-  # Lines marked < are the tree's, and lines marked > are what Ruby answers now.
-  if diff -r -x .DS_Store spec/recorded "$out"; then
-    echo "spec/recorded is what a recording writes now"
-  else
-    echo "scripts/record --check: spec/recorded is not what a recording writes now" >&2
-    exit 1
-  fi
+if [ "$#" = 0 ]; then
+  rm -rf spec/recorded
+  mv "$out" spec/recorded
+# Lines marked < are the tree's, and lines marked > are what Ruby answers now.
+elif diff -r -x .DS_Store spec/recorded "$out"; then
+  echo "spec/recorded is what a recording writes now"
+else
+  echo "scripts/record --check: spec/recorded is not what a recording writes now" >&2
+  exit 1
 fi

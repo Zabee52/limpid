@@ -15,11 +15,12 @@
 //! The records are generated, and recording again is what vouches for them
 //! (`scripts/record --check`). What is checked here are the accidents, each of which stops
 //! the replay with its cause: a file a recording depends on that changed since, by the
-//! checksums the manifest and each corpus record's first line hold; a record file that is
-//! missing, added, cut or changed, by its own checksum and counts; a case file without
-//! answers and answers without a case file; answers filed under the other reference; and a
-//! tree with no spec, or no case for a reference. A consistent edit of a record and of its
-//! checksums passes here.
+//! checksums the manifest and each corpus record's first line hold; cases that were not
+//! recorded from the same files as the specs, as a recording that stopped halfway or a merge
+//! of two leaves them; a record file that is missing, added, cut or changed, by its own
+//! checksum and counts; a case file without answers and answers without a case file; answers
+//! filed under the other reference; and a tree with no spec, or no case for a reference. A
+//! consistent edit of a record and of its checksums passes here.
 //!
 //! [`Server::call`]: crate::Server::call
 
@@ -55,6 +56,17 @@ const LIST_HEADER: &str = "# Specs limpid does not pass yet. Remove a name in th
 const RECORD_AGAIN: &str = "run scripts/record (it needs Ruby)";
 /// Where a spec file is read, under the revision the manifest names: a record holds no hint.
 const SPEC_FILES: &str = "https://github.com/Shopify/liquid-spec/blob";
+
+/// What a recording is made from, beside liquid-spec's spec files and the case files, as
+/// `INPUTS` of `spec/recording.rb` lists it. The manifest holds a checksum of each. The list
+/// is here too because a manifest that named fewer files could say of fewer that they changed.
+const INPUTS: [&str; 5] = [
+    "spec/Gemfile.lock",
+    "spec/adapter.rb",
+    "spec/record.rb",
+    "spec/recording.rb",
+    "spec/versus.rb",
+];
 
 /// The folder of each reference's answers under `spec/recorded/cases`, and the setting of
 /// `active_support` that follows that reference.
@@ -211,6 +223,9 @@ struct Manifest {
     /// From the root.
     path: String,
     json: Json,
+    /// One checksum of what the specs were recorded from, as `Recording.made_from` of
+    /// `spec/recording.rb` writes it into the first line of every corpus record.
+    made_from: String,
 }
 
 impl Manifest {
@@ -219,14 +234,34 @@ impl Manifest {
         let path = format!("{RECORDED}/liquid-spec/manifest.json");
         let json = serde_json::from_slice(&read(root, &path)?)
             .map_err(|error| format!("{path}: {error}"))?;
-        let manifest = Manifest { path, json };
-        for (input, recorded) in manifest.object("inputs")? {
-            if recorded.as_str() != Some(&checksum(&read(root, input)?)) {
-                return Err(format!(
-                    "{input} changed after the specs were recorded: {RECORD_AGAIN}"
-                ));
+        let mut manifest = Manifest { path, json, made_from: String::new() };
+        let recorded = manifest.object("inputs")?;
+        if let Some(other) = recorded.keys().find(|input| !INPUTS.contains(&input.as_str())) {
+            return Err(format!(
+                "{} names {other} as a file the specs were recorded from, and `INPUTS` of \
+                 replay.rs does not",
+                manifest.path
+            ));
+        }
+        let mut inputs = String::new();
+        for input in INPUTS {
+            let now = checksum(&read(root, input)?);
+            match recorded.get(input).and_then(Json::as_str) {
+                None => {
+                    return Err(format!(
+                        "{} holds no checksum of {input}: {RECORD_AGAIN}",
+                        manifest.path
+                    ));
+                }
+                Some(then) if then != now => {
+                    return Err(format!(
+                        "{input} changed after the specs were recorded: {RECORD_AGAIN}"
+                    ));
+                }
+                Some(_) => inputs.push_str(&format!("{input} {now}\n")),
             }
         }
+        manifest.made_from = checksum(inputs.as_bytes());
         Ok(manifest)
     }
 
@@ -380,9 +415,14 @@ fn case_files(root: &Path, active_support: bool) -> Result<Vec<String>, String> 
 }
 
 /// One reference's corpus records, checked: each file holds what its first line says, was
-/// answered by the reference of its folder from the case file as it is now, and the files
-/// are those of the reference's case files.
-fn load_cases(root: &Path, folder: &str, active_support: bool) -> Result<Corpus, String> {
+/// answered by the reference of its folder from the case file as it is now and from what the
+/// specs were recorded from, and the files are those of the reference's case files.
+fn load_cases(
+    root: &Path,
+    folder: &str,
+    active_support: bool,
+    made_from: &str,
+) -> Result<Corpus, String> {
     let dir = format!("{RECORDED}/cases/{folder}");
     let sources = case_files(root, active_support)?;
     let mut reference: Option<String> = None;
@@ -423,6 +463,15 @@ fn load_cases(root: &Path, folder: &str, active_support: bool) -> Result<Corpus,
         if field(&header, "source_checksum") != Some(&checksum(&read(root, &source)?)) {
             return Err(format!(
                 "{source} changed after its answers were recorded: {RECORD_AGAIN}"
+            ));
+        }
+        // The manifest vouches that the specs were recorded from the files as they are. A
+        // recording of the cases is another run of Ruby, and must say for itself what it was
+        // made from.
+        if field(&header, "inputs_checksum") != Some(made_from) {
+            return Err(format!(
+                "{path} and the spec records were not recorded from the same {}: {RECORD_AGAIN}",
+                INPUTS.join(", ")
             ));
         }
         let cases = lines(body, &path, 2)?;
@@ -752,7 +801,8 @@ fn run(options: &Options) -> Result<Report, String> {
         }
         None => {
             for (folder, active_support) in REFERENCES {
-                corpora.push((load_cases(root, folder, active_support)?, active_support));
+                let corpus = load_cases(root, folder, active_support, &manifest.made_from)?;
+                corpora.push((corpus, active_support));
             }
         }
     }
@@ -885,8 +935,9 @@ mod tests {
     #[test]
     fn each_references_answers_differ_under_the_other_setting() {
         let root = Options::of_this_tree().root;
+        let made_from = Manifest::load(&root).unwrap().made_from;
         for (folder, active_support) in REFERENCES {
-            let corpus = load_cases(&root, folder, active_support).unwrap();
+            let corpus = load_cases(&root, folder, active_support, &made_from).unwrap();
             let crossed =
                 move |progress: &Progress| replay_cases(&corpus, !active_support, progress);
             let differences = watched(HANG_LIMIT, false, crossed).unwrap();
@@ -907,13 +958,6 @@ mod tests {
         assert_eq!(checksum(b"foobar"), "85944171f73967e8");
     }
 
-    const INPUTS: [&str; 5] = [
-        "spec/Gemfile.lock",
-        "spec/adapter.rb",
-        "spec/record.rb",
-        "spec/recording.rb",
-        "spec/versus.rb",
-    ];
     const PLAIN: &str = "plain Ruby Liquid 0";
     const WITH_ACTIVE_SUPPORT: &str = "Ruby Liquid 0 with ActiveSupport 0";
 
@@ -1061,12 +1105,19 @@ mod tests {
             );
         }
 
+        /// One checksum of the input files as they are, as a recording writes it.
+        fn made_from(&self) -> String {
+            let sum = |input: &&str| format!("{input} {}\n", checksum(self.read(input).as_bytes()));
+            checksum(INPUTS.iter().map(sum).collect::<String>().as_bytes())
+        }
+
         /// The first line of a case file's record, as the reference of that setting writes
         /// it, without the two fields that depend on the cases.
         fn header(&self, name: &str, active_support: bool) -> Json {
             let source = format!("spec/cases/{name}.rb");
             json!({
                 "source_checksum": checksum(self.read(&source).as_bytes()),
+                "inputs_checksum": self.made_from(),
                 "source": source,
                 "reference": if active_support { WITH_ACTIVE_SUPPORT } else { PLAIN },
                 "active_support": active_support,
@@ -1188,6 +1239,69 @@ mod tests {
             tree.refused(),
             "spec/recorded/liquid-spec/manifest.json holds no `inputs`: run scripts/record (it needs Ruby)"
         );
+    }
+
+    /// Which files are checked is not left to the manifest: one that named fewer of them, or
+    /// none, would let the others change unseen.
+    #[test]
+    fn a_manifest_that_does_not_name_the_inputs_of_a_recording_stops_the_replay() {
+        let tree = Tree::recorded();
+        let mut manifest = tree.manifest();
+        manifest["inputs"].as_object_mut().unwrap().remove("spec/adapter.rb");
+        tree.write_manifest(&manifest);
+        tree.write("spec/adapter.rb", "changed");
+        assert_eq!(
+            tree.refused(),
+            "spec/recorded/liquid-spec/manifest.json holds no checksum of spec/adapter.rb: run scripts/record (it needs Ruby)"
+        );
+        manifest["inputs"] = json!({});
+        tree.write_manifest(&manifest);
+        assert_eq!(
+            tree.refused(),
+            "spec/recorded/liquid-spec/manifest.json holds no checksum of spec/Gemfile.lock: run scripts/record (it needs Ruby)"
+        );
+
+        // A recorder whose list grew writes a name the replay would not check.
+        let tree = Tree::recorded();
+        let mut manifest = tree.manifest();
+        manifest["inputs"]["spec/another.rb"] = json!(checksum(b""));
+        tree.write_manifest(&manifest);
+        assert_eq!(
+            tree.refused(),
+            "spec/recorded/liquid-spec/manifest.json names spec/another.rb as a file the specs were recorded from, and `INPUTS` of replay.rs does not"
+        );
+    }
+
+    /// The specs and each reference's cases are recorded by three runs of Ruby. Here the
+    /// specs were recorded again after `spec/versus.rb` changed and the cases were not, which
+    /// is what a recording that stops after its first part leaves, and a merge of two
+    /// branches that each recorded: every checksum agrees with its file, and the answers are
+    /// not the ones the tree's own `spec/versus.rb` writes.
+    #[test]
+    fn cases_that_were_not_recorded_from_what_the_specs_were_stop_the_replay() {
+        let tree = Tree::recorded();
+        tree.write("spec/versus.rb", "changed");
+        let mut manifest = tree.manifest();
+        manifest["inputs"]["spec/versus.rb"] = json!(checksum(b"changed"));
+        tree.write_manifest(&manifest);
+        let refused = |folder: &str, name: &str| {
+            format!(
+                "spec/recorded/cases/{folder}/{name}.jsonl and the spec records were not \
+                 recorded from the same spec/Gemfile.lock, spec/adapter.rb, spec/record.rb, \
+                 spec/recording.rb, spec/versus.rb: run scripts/record (it needs Ruby)"
+            )
+        };
+        assert_eq!(tree.refused(), refused("plain", "a"));
+
+        // Each record says for itself what it was made from.
+        let again = [case("{{ 1 | plus: 1 }}", "2")];
+        tree.record_cases("plain", "a", &tree.header("a", false), &again);
+        assert_eq!(tree.refused(), refused("active_support", "a"));
+        tree.record_cases("active_support", "a", &tree.header("a", true), &again);
+        assert_eq!(tree.refused(), refused("active_support", "active_support_only/b"));
+        let only = tree.header("active_support_only/b", true);
+        tree.record_cases("active_support", "active_support_only/b", &only, &again);
+        assert!(tree.replay().unwrap().clean);
     }
 
     #[test]

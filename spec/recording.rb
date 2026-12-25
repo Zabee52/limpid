@@ -41,6 +41,11 @@ module Recording
     end
   end
 
+  # What a recording is made from, beside liquid-spec's spec files and the case files: a
+  # change of any of these changes what a recording writes. The replay holds the same list
+  # (`INPUTS` of crates/spec-server/src/replay.rs) and refuses a manifest that names another.
+  INPUTS = ["spec/Gemfile.lock", "spec/adapter.rb", "spec/record.rb", "spec/recording.rb", "spec/versus.rb"].freeze
+
   module_function
 
   # Starts a recording in this process, or stops with the reason one cannot be made here.
@@ -73,6 +78,20 @@ module Recording
     hash = 0xcbf29ce484222325
     bytes.each_byte { |byte| hash = ((hash ^ byte) * 0x100000001b3) & 0xffffffffffffffff }
     format("%016x", hash)
+  end
+
+  # The checksum of each of INPUTS as it is in the tree, which the manifest of the spec records
+  # holds.
+  def inputs(root)
+    INPUTS.to_h { |path| [path, checksum(File.binread(File.join(root, path)))] }
+  end
+
+  # One checksum of them all, which the first line of every corpus record holds. The three
+  # recordings of scripts/record are made one after the other, and the replay takes them for
+  # one only when they were made from the same files: otherwise a recording that stopped after
+  # the first, or a merge of two, would leave answers the tree's own recorder does not give.
+  def made_from(root)
+    checksum(inputs(root).map { |path, sum| "#{path} #{sum}\n" }.join)
   end
 
   # A Ruby string as a record holds it: as much of it as `==` reads, which is its bytes, and
