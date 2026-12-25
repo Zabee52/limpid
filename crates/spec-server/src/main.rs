@@ -17,12 +17,16 @@
 //! | [`filters`] | liquid-spec's test filters |
 //! | [`json`] | The `json` test filter, as the json gem writes and as ActiveSupport does |
 //! | [`files`] | A spec's partials |
+//! | [`replay`] | `limpid-spec-server replay`: the recorded requests of the specs and the cases, asked of the server without the pipe |
+//! | [`judge`] | liquid-spec's verdict on an answer, ported |
 
 mod drops;
 mod files;
 mod filters;
 mod json;
+mod judge;
 mod markers;
+mod replay;
 mod ruby;
 mod wire;
 
@@ -30,6 +34,7 @@ mod wire;
 mod bridge_tests;
 
 use std::io::{self, BufRead, Write};
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use limpid::error::invalid_template_encoding;
@@ -291,7 +296,29 @@ fn is_quit(line: &[u8]) -> bool {
         .is_ok_and(|request| request.get("method").and_then(Json::as_str) == Some("quit"))
 }
 
-fn main() -> io::Result<()> {
+/// Without an argument the server answers liquid-spec on its pipe. With the first argument
+/// `replay` it asks itself what `scripts/record` wrote down, and what follows is the replay's.
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.split_first() {
+        Some((command, rest)) if command == "replay" => replay::main(rest),
+        Some((other, _)) => {
+            eprintln!(
+                "limpid-spec-server: {other} is not a command: there is `replay`, and no argument for the pipe"
+            );
+            ExitCode::from(2)
+        }
+        None => match serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("limpid-spec-server: {error}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+fn serve() -> io::Result<()> {
     let mut server = Server::new();
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
