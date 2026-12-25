@@ -127,8 +127,13 @@ impl Options {
                 "-n" => options.only = Some(value()?),
                 "--list" => options.list = Some(PathBuf::from(value()?)),
                 "--known-failures" => options.known_failures = Some(PathBuf::from(value()?)),
-                "--prune" => options.rewrite = Some(Rewrite::Prune),
-                "--init" => options.rewrite = Some(Rewrite::Init),
+                "--prune" | "--init" => {
+                    let rewrite = if arg == "--init" { Rewrite::Init } else { Rewrite::Prune };
+                    // The later of the two would decide, and say nothing of the earlier.
+                    if options.rewrite.replace(rewrite).is_some_and(|other| other != rewrite) {
+                        return Err("--prune and --init are one or the other".to_string());
+                    }
+                }
                 "-v" => options.verbose = true,
                 other => return Err(format!("{other} is not an argument of replay")),
             }
@@ -448,7 +453,9 @@ fn load_cases(
         let answered_by = answered_by.ok_or_else(written)?;
         if header.get("active_support") != Some(&Json::Bool(active_support)) {
             return Err(format!(
-                "{path} holds the answers of {answered_by}, which is not the reference of {dir}"
+                "{path} does not say that its cases are rendered with {}, as those of {dir} \
+                 are: it was answered by {answered_by}",
+                setting(active_support)
             ));
         }
         match &reference {
@@ -612,9 +619,21 @@ fn replay_cases(corpus: &Corpus, active_support: bool, progress: &Progress) -> V
     differences
 }
 
+/// The list of known failures: where it is, and how a message names it.
+struct List {
+    path: PathBuf,
+    /// From the root, or as it was given to `--known-failures`.
+    named: String,
+}
+
 /// The names a list of known failures holds: one a line, as liquid-spec reads the file.
-fn known_failures(path: &Path) -> Result<BTreeSet<String>, String> {
-    let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+fn known_failures(list: &List) -> Result<BTreeSet<String>, String> {
+    let text = fs::read_to_string(&list.path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => {
+            format!("{}, the list of known failures, is missing", list.named)
+        }
+        _ => format!("{}: {error}", list.named),
+    })?;
     // Ruby's `strip`.
     let names =
         text.lines().map(|line| line.trim_matches(['\0', '\t', '\n', '\u{b}', '\u{c}', '\r', ' ']));
@@ -746,7 +765,7 @@ fn failure(specs: &Specs, spec: &Spec, active_support: bool, listed: bool, limpi
 /// it is.
 fn rewrite_list(
     rewrite: Rewrite,
-    list: &Path,
+    list: &List,
     known: BTreeSet<String>,
     failing: &BTreeSet<&str>,
 ) -> Result<(BTreeSet<String>, Option<String>), String> {
@@ -760,8 +779,8 @@ fn rewrite_list(
         return Ok((kept, None));
     }
     let names: String = kept.iter().map(|name| format!("{name}\n")).collect();
-    fs::write(list, format!("{LIST_HEADER}{names}"))
-        .map_err(|error| format!("{}: {error}", list.display()))?;
+    fs::write(&list.path, format!("{LIST_HEADER}{names}"))
+        .map_err(|error| format!("{}: {error}", list.named))?;
     let wrote = match rewrite {
         Rewrite::Prune => format!("names pruned: {}", known.len().saturating_sub(kept.len())),
         Rewrite::Init => format!("names written: {}", kept.len()),
@@ -786,7 +805,10 @@ struct Report {
 /// changed, or a record that hangs.
 fn run(options: &Options) -> Result<Report, String> {
     let root = &options.root;
-    let list = options.known_failures.clone().unwrap_or_else(|| root.join(KNOWN_FAILURES));
+    let list = match &options.known_failures {
+        Some(path) => List { path: path.clone(), named: path.display().to_string() },
+        None => List { path: root.join(KNOWN_FAILURES), named: KNOWN_FAILURES.to_string() },
+    };
     let mut known_failures = match options.rewrite {
         // A new baseline replaces the list without reading it.
         Some(Rewrite::Init) => BTreeSet::new(),
@@ -1362,10 +1384,14 @@ mod tests {
     fn answers_filed_under_the_other_reference_stop_the_replay() {
         let tree = Tree::recorded();
         tree.record_cases("plain", "a", &tree.header("a", true), &[case("{{ 1 | plus: 1 }}", "2")]);
-        assert_eq!(
-            tree.refused(),
-            "spec/recorded/cases/plain/a.jsonl holds the answers of Ruby Liquid 0 with ActiveSupport 0, which is not the reference of spec/recorded/cases/plain"
-        );
+        let other = "spec/recorded/cases/plain/a.jsonl does not say that its cases are rendered with active_support off, as those of spec/recorded/cases/plain are: it was answered by ";
+        assert_eq!(tree.refused(), format!("{other}Ruby Liquid 0 with ActiveSupport 0"));
+
+        // The name of the reference is not what is read: the setting is.
+        let mut header = tree.header("a", false);
+        header["active_support"] = json!(true);
+        tree.record_cases("plain", "a", &header, &[case("{{ 1 | plus: 1 }}", "2")]);
+        assert_eq!(tree.refused(), format!("{other}plain Ruby Liquid 0"));
 
         let tree = Tree::recorded();
         let mut header = tree.header("a", true);
@@ -1599,8 +1625,17 @@ mod tests {
         assert!(!report.clean);
         assert_eq!(report.last[4], "known failures 0, now passing 0, regressions 1");
 
+        // A list that is not there is named as it was asked for: from the root, or as given.
+        let nowhere = Some(PathBuf::from("no/such/list.txt"));
+        assert_eq!(
+            run(&Options { known_failures: nowhere, ..tree.options() }).err().unwrap(),
+            "no/such/list.txt, the list of known failures, is missing"
+        );
         tree.remove(KNOWN_FAILURES);
-        assert!(tree.refused().contains("spec/known_failures.txt: "));
+        assert_eq!(
+            tree.refused(),
+            "spec/known_failures.txt, the list of known failures, is missing"
+        );
     }
 
     #[test]
@@ -1879,6 +1914,11 @@ mod tests {
         let whole = "--prune and --init write the list from a whole run, without -n";
         assert_eq!(read(&["--prune", "-n", "upcase"]).err().unwrap(), whole);
         assert_eq!(read(&["-n", "upcase", "--init"]).err().unwrap(), whole);
+        // The later of the two would decide, and a command that reads as a prune would write
+        // a new baseline.
+        let either = "--prune and --init are one or the other";
+        assert_eq!(read(&["--prune", "--init"]).err().unwrap(), either);
+        assert_eq!(read(&["--init", "-v", "--prune"]).err().unwrap(), either);
     }
 
     /// No record of the tree comes near the limit, so the watcher is shown one that does.
@@ -1893,13 +1933,13 @@ mod tests {
             watched(Duration::from_millis(100), false, hangs).err().unwrap(),
             "active_support off: basics/one.yml: endless has not answered for 100ms"
         );
-        assert_eq!(HANG_LIMIT, Duration::from_secs(30));
 
+        // Only the record that hangs needs a short limit.
         let returns = |progress: &Progress| {
             progress.starts("a record".to_string());
             7
         };
-        assert_eq!(watched(Duration::from_millis(100), false, returns), Ok(7));
+        assert_eq!(watched(HANG_LIMIT, false, returns), Ok(7));
     }
 
     /// The engine does not panic. Were it to, the replay must say where.

@@ -14,20 +14,26 @@ fn root() -> PathBuf {
     named.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR"))).join("../..")
 }
 
+/// The first spec of the tree's records, whatever liquid-spec calls it: its spec file and its
+/// name. `None` when the records are not there to be read.
+fn a_recorded_spec() -> Option<(String, String)> {
+    let recorded = root().join("spec/recorded/liquid-spec");
+    let manifest = std::fs::read_to_string(recorded.join("manifest.json")).ok()?;
+    let manifest: Json = serde_json::from_str(&manifest).ok()?;
+    let ran = |(_, counts): &(&String, &Json)| counts.get("run").and_then(Json::as_u64) > Some(0);
+    let (file, _) = manifest.get("files")?.as_object()?.iter().find(ran)?;
+    let records = std::fs::read_to_string(recorded.join(file.replace(".yml", ".jsonl"))).ok()?;
+    let record = records.lines().find(|line| line.contains("\"compile\""))?;
+    let record: Json = serde_json::from_str(record).ok()?;
+    Some((file.clone(), record.get("name")?.as_str()?.to_string()))
+}
+
 /// Under `-v` a record is named before it runs, so that the last name printed is the record
 /// a stack overflow or a hang stopped at.
 #[test]
 fn one_spec_is_replayed_by_name_and_named_before_it_runs() {
-    // The first spec of the tree's records, whatever liquid-spec calls it.
-    let recorded = root().join("spec/recorded/liquid-spec");
-    let manifest = std::fs::read_to_string(recorded.join("manifest.json")).unwrap();
-    let manifest: Json = serde_json::from_str(&manifest).unwrap();
-    let ran = |(_, counts): &(&String, &Json)| counts["run"].as_u64() > Some(0);
-    let (file, _) = manifest["files"].as_object().unwrap().iter().find(ran).unwrap();
-    let records = std::fs::read_to_string(recorded.join(file.replace(".yml", ".jsonl"))).unwrap();
-    let record = records.lines().find(|line| line.contains("\"compile\"")).unwrap();
-    let record: Json = serde_json::from_str(record).unwrap();
-    let name = record["name"].as_str().unwrap();
+    let (file, name) = a_recorded_spec().unwrap();
+    let name = name.as_str();
 
     let list = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-by-name.tsv");
     let replay = Command::new(env!("CARGO_BIN_EXE_limpid-spec-server"))
@@ -82,6 +88,29 @@ fn a_prune_takes_a_name_off_the_list_and_says_so() {
     assert_eq!(names(&std::fs::read_to_string(&list).unwrap()), names(&known));
 }
 
+/// The exit code is what `scripts/gate` and `scripts/replay` stand on. The tree's specs all
+/// pass, so a list that names one of them is what is wrong here.
+#[test]
+fn a_replay_that_is_not_clean_exits_1_after_its_lines() {
+    let (_, name) = a_recorded_spec().unwrap();
+    let list = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-not-clean.txt");
+    std::fs::write(&list, format!("{name}\n")).unwrap();
+
+    let replay = Command::new(env!("CARGO_BIN_EXE_limpid-spec-server"))
+        .args(["replay", "-n", &name, "--known-failures"])
+        .arg(&list)
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(replay.stdout).unwrap();
+    assert_eq!(replay.status.code(), Some(1), "{printed}");
+    let printed: Vec<&str> = printed.lines().collect();
+    let wrong = format!("{name} is listed as a known failure and passes: take it off the list");
+    assert_eq!(printed.len(), 4, "{printed:?}");
+    assert_eq!(printed[0], wrong);
+    assert_eq!(printed[3], "known failures 1, now passing 1, regressions 0");
+    assert_eq!(replay.stderr, b"");
+}
+
 #[test]
 fn an_argument_the_replay_does_not_take_is_refused_with_the_usage() {
     let replay = Command::new(env!("CARGO_BIN_EXE_limpid-spec-server"))
@@ -92,6 +121,20 @@ fn an_argument_the_replay_does_not_take_is_refused_with_the_usage() {
     let said = String::from_utf8(replay.stderr).unwrap();
     assert!(said.starts_with("replay: --fast is not an argument of replay\nusage: "), "{said}");
     assert_eq!(replay.stdout, b"");
+
+    // `--init` after `--prune` is no prune: nothing is replayed and the list stays as it is.
+    let list = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-prune-and-init.txt");
+    std::fs::write(&list, "a name no recorded spec has\n").unwrap();
+    let replay = Command::new(env!("CARGO_BIN_EXE_limpid-spec-server"))
+        .args(["replay", "--prune", "--init", "--known-failures"])
+        .arg(&list)
+        .output()
+        .unwrap();
+    assert_eq!(replay.status.code(), Some(2));
+    let said = String::from_utf8(replay.stderr).unwrap();
+    assert!(said.starts_with("replay: --prune and --init are one or the other\nusage: "), "{said}");
+    assert_eq!(replay.stdout, b"");
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), "a name no recorded spec has\n");
 
     let replay = Command::new(env!("CARGO_BIN_EXE_limpid-spec-server"))
         .args(["replay", "-n", "a name no recorded spec has"])
