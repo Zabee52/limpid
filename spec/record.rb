@@ -313,8 +313,15 @@ manifest = {
 }
 
 # Another Ruby may word an error another way, and the records name the Ruby that wrote them.
+# A manifest that is missing or cannot be read names none, and must not stop the recording
+# that replaces it: a merge can leave one in conflict.
 before = File.join(ROOT, "spec/recorded/liquid-spec/manifest.json")
-if File.file?(before) && (ruby = JSON.parse(File.read(before))["ruby"]) != RUBY_VERSION
+ruby = begin
+  JSON.parse(File.read(before))["ruby"]
+rescue StandardError
+  nil
+end
+if ruby && ruby != RUBY_VERSION
   warn "record: this is Ruby #{RUBY_VERSION} and spec/recorded was written by Ruby #{ruby}: the records " \
     "differ at least in that name, and their diff shows whether an answer differs too"
 end

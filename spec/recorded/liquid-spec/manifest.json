@@ -13,7 +13,7 @@
   "inputs": {
     "spec/Gemfile.lock": "eeb88988212c2ad4",
     "spec/adapter.rb": "47913600c8f7af89",
-    "spec/record.rb": "32b76f4db4f1969d",
+    "spec/record.rb": "8611951fcb870f97",
     "spec/recording.rb": "10cabfbcca33303e",
     "spec/versus.rb": "8636683b0c785d05"
   },
