@@ -586,8 +586,8 @@ pub fn differs(
 /// An `expected_pattern` in the forms `spec/record.rb` admits, read as Ruby's `Regexp` reads
 /// them: an optional `(?m)`, with which `.` takes a line end too; an optional `^`, the start
 /// of a line; then `\d`, `.`, a range of digits such as `[2-9]`, or a letter, a digit, a
-/// space, a colon or a hyphen, each of which `*` or a count such as `{4}` may follow; and an
-/// optional `$`, the end of a line.
+/// space, a colon or a hyphen, each of which `*` or a count such as `{4}`, of 255 at most,
+/// may follow; and an optional `$`, the end of a line.
 pub struct Pattern {
     source: String,
     dot_takes_line_end: bool,
@@ -605,7 +605,8 @@ enum Atom {
     Literal(char),
 }
 
-/// The highest count read. Ruby takes far more, and a pattern is as long here as its counts.
+/// The highest count read, which is `MAX_COUNT` of `spec/record.rb`. Ruby takes far more, and
+/// a pattern is as long here as its counts.
 type Count = u8;
 
 impl Pattern {
@@ -676,7 +677,9 @@ impl Pattern {
         let mut units = units.into_iter();
         loop {
             let here = units.next();
-            let line_starts = matches!(before, None | Some('\n'));
+            // Ruby's `^`: the start of the text, and after a line end that the text goes on
+            // from. The end of a text that ends in a line end starts no line.
+            let line_starts = before.is_none() || (before == Some('\n') && here.is_some());
             if let Some(first) = reached.first_mut()
                 && (!self.from_line_start || line_starts)
             {
@@ -1108,12 +1111,27 @@ mod tests {
         assert!(!Pattern::parse("^\\d{4}$").unwrap().matches(&binary(b"20\xff24")));
     }
 
+    /// Each line was asked of liquid-spec's own `compare_result` under Ruby 4.0.2.
+    #[test]
+    fn two_strings_that_differ_are_one_answer_only_as_two_liquid_errors() {
+        let equal =
+            |actual: &str, expected: &str| equal(&Text::utf8(actual), Some(&Text::utf8(expected)));
+        assert_eq!(equal("Liquid error (line 1): x", "Liquid error (line 7): x"), Ok(()));
+        // The same core, where one of the two does not say `Liquid error`, or neither does.
+        assert_eq!(equal("note: x", "Liquid error (line 1): x"), Err("\"note: x\"".to_string()));
+        assert!(equal("Liquid error (line 1): x", "note: x").is_err());
+        assert!(equal("a: x", "b: x").is_err());
+    }
+
     #[test]
     fn the_core_of_a_message_is_what_follows_its_first_mark() {
         let core = |text: &str| String::from_utf8(core_message(text.as_bytes()).to_vec()).unwrap();
         assert_eq!(core("Liquid error (line 1): divided by 0"), "divided by 0");
         assert_eq!(core("Liquid error: a: b"), "a: b");
         assert_eq!(core("x (line 1): y): z"), "y): z");
+        // A `):` is looked for before a `:`, wherever the two stand.
+        assert_eq!(core("Liquid::ArgumentError (line 1): invalid integer"), "invalid integer");
+        assert_eq!(core("a: b): c"), "c");
         assert_eq!(core("a: b):"), "b):");
         assert_eq!(core("a):"), "a):");
         assert_eq!(core("a): \n "), "");
@@ -1153,8 +1171,21 @@ mod tests {
         assert!(!matches("a.*b", "a\nb"));
         assert!(matches("(?m)a.*b", "a\nb"));
         assert!(matches("a{0}b", "b"));
+        // The highest count that is read, which is the highest `spec/record.rb` admits.
+        assert!(matches("^a{255}$", &"a".repeat(255)));
+        assert!(!matches("^a{255}$", &"a".repeat(254)));
+        assert!(matches("^a{002}$", "aa"));
         assert!(matches("^a*$", ""));
         assert!(!matches("^\\d$", "２"));
+        // No line starts after the last line end of a text. One starts in a text that is
+        // empty, and one after a line end that another follows.
+        assert!(!matches("^\\d*$", "abc\n"));
+        assert!(!matches("^-*$", "2024\n"));
+        assert!(!matches("^a{0}$", "b\n"));
+        assert!(matches("^\\d*$", ""));
+        assert!(matches("^\\d*$", "\n"));
+        assert!(matches("^\\d*$", "abc\n\n"));
+        assert!(matches("^\\d*$", "abc\n\nd"));
     }
 
     #[test]

@@ -75,6 +75,8 @@ module Recorder
   # and may be followed by `*` or by a count such as `{4}`.
   ATOM = /(?:\\d|\.|\[\d-\d\]|[A-Za-z0-9 :-])(?:\*|\{\d+\})?/
   READABLE_PATTERN = /\A(?:\(\?m\))?\^?(?:#{ATOM.source})+\$?\z/
+  # The highest count the matcher reads: `Count` of judge.rs is a byte.
+  MAX_COUNT = 255
   # The keys of `errors`. The runner judges by the first three and never reads the other two.
   PATTERN_KEYS = ["parse_error", "render_error", "output"].freeze
   UNREAD_KEYS = ["line", "position"].freeze
@@ -102,6 +104,14 @@ module Recorder
 
     def refuse(spec, why)
       @refused << "#{file(spec)}: #{spec.name}: #{why}"
+    end
+
+    # Whether the matcher of judge.rs reads the pattern. It reads no count above its highest,
+    # and no range whose first digit is above its second, which Ruby refuses as well.
+    def readable?(pattern)
+      pattern.match?(READABLE_PATTERN) &&
+        pattern.scan(/\{(\d+)\}/).all? { |(count)| count.to_i <= MAX_COUNT } &&
+        pattern.scan(/\[(\d)-(\d)\]/).all? { |low, high| low <= high }
     end
 
     def add(spec, record)
@@ -140,7 +150,7 @@ module Recorder
       elsif !spec.expected.nil?
         refuse(spec, "expected is a #{spec.expected.class}, and only a String is recorded")
       end
-      if spec.expected_pattern.is_a?(String) && spec.expected_pattern.match?(READABLE_PATTERN)
+      if spec.expected_pattern.is_a?(String) && readable?(spec.expected_pattern)
         expect["expected_pattern"] = spec.expected_pattern
         @scored[:patterns] << spec.expected_pattern
       elsif !spec.expected_pattern.nil?
@@ -258,6 +268,8 @@ texts = Recorder.scored[:texts] + [
   "Liquid error (line 1): Could not find asset foo", "Liquid error: Could not find asset foo", "no colon here", "trailing colon:",
   "a) : b", " ): lead", "é): ü ", "a:\u00a0b", "a:\vb\f", "tab\t:\tsep", "a: b\0", "a):\0b",
   "Liquid::SyntaxError", "NoMethodError", "Liquid syntax error (line 1): Unknown tag 'nope'",
+  # A `:` in front of the `):`, which is looked for first.
+  "Liquid::ArgumentError (line 1): invalid integer", "a: b (c): d", "a: b): c",
 ]
 scoring = texts.uniq.map { |text| { "rule" => "core", "text" => text, "answer" => ask.call(:extract_core_message, text) } }
 Recorder.scored[:literals].uniq.each do |literal|

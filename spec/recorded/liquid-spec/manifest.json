@@ -13,7 +13,7 @@
   "inputs": {
     "spec/Gemfile.lock": "eeb88988212c2ad4",
     "spec/adapter.rb": "47913600c8f7af89",
-    "spec/record.rb": "709baea5780ff5c5",
+    "spec/record.rb": "88f94b75b2a59a79",
     "spec/recording.rb": "bc32038006bd0330",
     "spec/versus.rb": "317bdade8835f821"
   },
@@ -45,8 +45,8 @@
   "run": 5276,
   "skipped": 292,
   "scoring": {
-    "answers": 573,
-    "checksum": "2f71edcbc0f85cc8"
+    "answers": 576,
+    "checksum": "0d8cac2588e11dba"
   },
   "files": {
     "basics/adversarial.yml": {

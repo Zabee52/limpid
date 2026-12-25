@@ -49,6 +49,9 @@
 {"rule":"core","text":"Liquid::SyntaxError","answer":":SyntaxError"}
 {"rule":"core","text":"NoMethodError","answer":"NoMethodError"}
 {"rule":"core","text":"Liquid syntax error (line 1): Unknown tag 'nope'","answer":"Unknown tag 'nope'"}
+{"rule":"core","text":"Liquid::ArgumentError (line 1): invalid integer","answer":"invalid integer"}
+{"rule":"core","text":"a: b (c): d","answer":"d"}
+{"rule":"core","text":"a: b): c","answer":"c"}
 {"rule":"holds","pattern":"cannot sort","text":"cannot sort","answer":true}
 {"rule":"holds","pattern":"cannot sort","text":"CANNOT SORT","answer":true}
 {"rule":"holds","pattern":"cannot sort","text":"cannot sor","answer":false}
