@@ -1,37 +1,12 @@
 #!/bin/sh
-# Everything a change must pass before it merges.
+# Everything a change must pass before it merges: cargo, and nothing else.
 set -eu
 cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --quiet -- -D warnings
 cargo test --workspace --quiet
 
-# What the reference does beyond what liquid-spec samples. Every case must agree with plain Ruby
-# Liquid under the engine's defaults and with Ruby Liquid that has loaded ActiveSupport under
-# `active_support`, which is also asked the cases only it can be asked.
-corpus() {
-  log=target/gate-versus-$1.log
-  shift
-  TZ=UTC scripts/versus "$@" >"$log" 2>&1 || { cat "$log"; exit 1; }
-}
-corpus off spec/cases/*.rb
-corpus on --active-support spec/cases/*.rb spec/cases/active_support_only/*.rb
-
-# The specs under each setting. A run exits 1 on a failure that is not listed and on a listed
-# spec that now passes. The score is the same either way, so the log must say which setting
-# the adapter sent.
-specs() {
-  setting=$1
-  log=target/gate-spec-$setting.log
-  shift
-  scripts/spec "$@" --known-failures=spec/known_failures.txt >"$log" 2>&1 || { tail -40 "$log"; exit 1; }
-  grep -qx "limpid: active_support $setting" "$log" || { echo "gate: the spec run did not say 'limpid: active_support $setting'"; exit 1; }
-}
-specs off
-specs on --active-support
-
-# What a pull request quotes: the corpus and the score, with the option off and with it on.
-tail -1 target/gate-versus-off.log
-tail -1 target/gate-versus-on.log
-echo "active_support off: $(grep -m1 '^Complexity cleared' target/gate-spec-off.log)"
-echo "active_support on: $(grep -m1 '^Complexity cleared' target/gate-spec-on.log)"
+# What a pull request quotes: the corpus against each reference's recorded answers, the score
+# under each setting of `active_support`, and the known failures. It exits 1 on a difference, on
+# a failure that is not listed, on a listed spec that passes and on a record that is stale.
+cargo run --quiet -p limpid-spec-server -- replay

@@ -4,7 +4,7 @@ Closes #
 <!-- The rules that changed, not the files. -->
 
 ## Evidence
-<!-- The last lines of `scripts/gate` and the score lines of `scripts/known-failures`, run on this branch's tip. -->
+<!-- The five last lines of `scripts/gate`, run on this branch's tip. -->
 
 ```
 

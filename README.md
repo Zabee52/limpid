@@ -7,12 +7,23 @@ Correctness is judged by [liquid-spec](https://github.com/Shopify/liquid-spec), 
 ## Run the specs
 
 ```sh
-(cd spec && bundle config set --local path vendor/bundle && bundle install)
-scripts/known-failures    # the score
-scripts/gate              # what a change must pass
+scripts/replay    # the score
+scripts/gate      # what a change must pass
 ```
 
-Needs Ruby 3 or later. [AGENTS.md](AGENTS.md) describes how work is done here, and
+Both need cargo and nothing else: they replay, from `spec/recorded/`, what liquid-spec's runner
+sends and what Ruby answered when `scripts/record` last asked it.
+
+Asking Ruby itself needs Ruby 3 or later and the gems:
+
+```sh
+(cd spec && bundle config set --local path vendor/bundle && bundle install)
+scripts/versus "{{ 'a' | upcase }}"    # where Ruby Liquid and limpid differ on a template
+scripts/spec                           # the suite, run by liquid-spec itself
+scripts/record                         # writes spec/recorded/ anew
+```
+
+[AGENTS.md](AGENTS.md) describes how work is done here, and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) the design.
 
 ## Layout
