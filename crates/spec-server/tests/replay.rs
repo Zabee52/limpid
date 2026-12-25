@@ -47,6 +47,35 @@ fn one_spec_is_replayed_by_name_and_named_before_it_runs() {
     assert!(last[2].starts_with("known failures "), "{printed}");
 }
 
+/// `--prune` writes the list it read, says so above the last lines, and those are about the
+/// list as it left it.
+#[test]
+fn a_prune_takes_a_name_off_the_list_and_says_so() {
+    // The tree's own list, with one name more that no spec has.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let known = std::fs::read_to_string(root.join("spec/known_failures.txt")).unwrap();
+    let list = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-prune.txt");
+    std::fs::write(&list, format!("{known}a name no recorded spec has\n")).unwrap();
+
+    let replay = Command::new(env!("CARGO_BIN_EXE_limpid-spec-server"))
+        .args(["replay", "--prune", "--known-failures"])
+        .arg(&list)
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(replay.stdout).unwrap();
+    assert!(replay.status.success(), "{printed}{}", String::from_utf8_lossy(&replay.stderr));
+    let printed: Vec<&str> = printed.lines().collect();
+    assert_eq!(printed.len(), 6, "{printed:?}");
+    assert_eq!(printed[0], "names pruned: 1");
+    assert!(printed[5].ends_with(", now passing 0, regressions 0"), "{printed:?}");
+
+    let names = |list: &str| -> Vec<String> {
+        let names = list.lines().filter(|line| !line.is_empty() && !line.starts_with('#'));
+        names.map(str::to_string).collect()
+    };
+    assert_eq!(names(&std::fs::read_to_string(&list).unwrap()), names(&known));
+}
+
 #[test]
 fn an_argument_the_replay_does_not_take_is_refused_with_the_usage() {
     let replay = Command::new(env!("CARGO_BIN_EXE_limpid-spec-server"))

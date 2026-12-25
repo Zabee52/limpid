@@ -37,14 +37,20 @@ use crate::judge::{self, Adapter, Case, Pattern, Tally, Text};
 
 const USAGE: &str =
     "usage: limpid-spec-server replay [-n TEXT] [--list FILE] [-v] [--known-failures FILE]
+                                 [--prune | --init]
   -n TEXT                only the specs whose name holds TEXT, and no case
   --list FILE            writes one line per spec to FILE: its file, its name, and `pass` or
                          `fail` with active_support off and with it on
   -v                     names each record on standard error before it runs
-  --known-failures FILE  the list of specs that may fail, where it is not spec/known_failures.txt";
+  --known-failures FILE  the list of specs that may fail, where it is not spec/known_failures.txt
+  --prune                takes off that list the names that fail under no setting
+  --init                 writes that list anew: every name that fails under a setting";
 
 const RECORDED: &str = "spec/recorded";
 const KNOWN_FAILURES: &str = "spec/known_failures.txt";
+/// The first line of a list of known failures that `--prune` or `--init` writes.
+const LIST_HEADER: &str = "# Specs limpid does not pass yet. Remove a name in the change that \
+                           makes it pass; never add one.\n";
 /// What every stale record ends in: only Ruby can say what the answers are now.
 const RECORD_AGAIN: &str = "run scripts/record (it needs Ruby)";
 /// Where a spec file is read, under the revision the manifest names: a record holds no hint.
@@ -61,10 +67,20 @@ const HANG_LIMIT: Duration = Duration::from_secs(30);
 /// same room here as there, whatever thread the replay was started on.
 const STACK: usize = 8 << 20;
 
+/// What a replay writes to the list of known failures once it knows which specs fail.
+#[derive(Clone, Copy, PartialEq)]
+enum Rewrite {
+    /// The list without the names that fail under no setting.
+    Prune,
+    /// Every name that fails under a setting, whatever the list held: a new baseline.
+    Init,
+}
+
 struct Options {
     /// The tree the records and what they were made from are read in.
     root: PathBuf,
     known_failures: Option<PathBuf>,
+    rewrite: Option<Rewrite>,
     only: Option<String>,
     list: Option<PathBuf>,
     verbose: bool,
@@ -74,7 +90,14 @@ impl Options {
     /// The tree this binary was built in.
     fn of_this_tree() -> Options {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        Options { root, known_failures: None, only: None, list: None, verbose: false }
+        Options {
+            root,
+            known_failures: None,
+            rewrite: None,
+            only: None,
+            list: None,
+            verbose: false,
+        }
     }
 
     fn read(args: &[String]) -> Result<Options, String> {
@@ -86,9 +109,18 @@ impl Options {
                 "-n" => options.only = Some(value()?),
                 "--list" => options.list = Some(PathBuf::from(value()?)),
                 "--known-failures" => options.known_failures = Some(PathBuf::from(value()?)),
+                "--prune" => options.rewrite = Some(Rewrite::Prune),
+                "--init" => options.rewrite = Some(Rewrite::Init),
                 "-v" => options.verbose = true,
                 other => return Err(format!("{other} is not an argument of replay")),
             }
+        }
+        // `-n` judges a part of the specs: a prune would take every listed name outside that
+        // part off the list, and a new baseline would hold that part's failures alone.
+        if options.rewrite.is_some() && options.only.is_some() {
+            return Err(
+                "--prune and --init write the list from a whole run, without -n".to_string()
+            );
         }
         Ok(options)
     }
@@ -647,10 +679,41 @@ fn failure(specs: &Specs, spec: &Spec, active_support: bool, listed: bool, limpi
     block
 }
 
+/// Writes the list of known failures as `--prune` or `--init` leaves it, given the names that
+/// fail under a setting, and returns its names with what was done. A prune keeps the listed
+/// names that fail, so it never adds one, and with nothing to take off it leaves the file as
+/// it is.
+fn rewrite_list(
+    rewrite: Rewrite,
+    list: &Path,
+    known: BTreeSet<String>,
+    failing: &BTreeSet<&str>,
+) -> Result<(BTreeSet<String>, Option<String>), String> {
+    let kept: BTreeSet<String> = match rewrite {
+        Rewrite::Prune => {
+            known.iter().filter(|name| failing.contains(name.as_str())).cloned().collect()
+        }
+        Rewrite::Init => failing.iter().map(|name| name.to_string()).collect(),
+    };
+    if rewrite == Rewrite::Prune && kept == known {
+        return Ok((kept, None));
+    }
+    let names: String = kept.iter().map(|name| format!("{name}\n")).collect();
+    fs::write(list, format!("{LIST_HEADER}{names}"))
+        .map_err(|error| format!("{}: {error}", list.display()))?;
+    let wrote = match rewrite {
+        Rewrite::Prune => format!("names pruned: {}", known.len().saturating_sub(kept.len())),
+        Rewrite::Init => format!("names written: {}", kept.len()),
+    };
+    Ok((kept, Some(wrote)))
+}
+
 /// What a replay has to say.
 struct Report {
     /// Each difference, each failure and each name the list is wrong about.
     found: Vec<String>,
+    /// What `--prune` or `--init` did to the list, when it wrote it.
+    wrote: Option<String>,
     /// What a pull request quotes: the corpus against each reference, the score under each
     /// setting, and the known failures.
     last: Vec<String>,
@@ -662,9 +725,11 @@ struct Report {
 /// changed, or a record that hangs.
 fn run(options: &Options) -> Result<Report, String> {
     let root = &options.root;
-    let known_failures = match &options.known_failures {
-        Some(path) => known_failures(path)?,
-        None => known_failures(&root.join(KNOWN_FAILURES))?,
+    let list = options.known_failures.clone().unwrap_or_else(|| root.join(KNOWN_FAILURES));
+    let mut known_failures = match options.rewrite {
+        // A new baseline replaces the list without reading it.
+        Some(Rewrite::Init) => BTreeSet::new(),
+        _ => known_failures(&list)?,
     };
     let manifest = Manifest::load(root)?;
     let mut specs = load_specs(root, &manifest)?;
@@ -697,7 +762,17 @@ fn run(options: &Options) -> Result<Report, String> {
         }
     })?;
 
-    let mut report = Report { found: Vec::new(), last: Vec::new(), clean: true };
+    let [off, on] = &verdicts;
+    let judged = || specs.run.iter().zip(off.iter().zip(on));
+    let mut report = Report { found: Vec::new(), wrote: None, last: Vec::new(), clean: true };
+    // The list is written before anything is said about it: what the replay prints, and how
+    // it exits, is then true of the tree it leaves.
+    if let Some(rewrite) = options.rewrite {
+        let fails = |(_, (off, on)): &(&Spec, (&Verdict, &Verdict))| off.is_some() || on.is_some();
+        let failing = judged().filter(fails).map(|(spec, _)| spec.name.as_str()).collect();
+        (known_failures, report.wrote) = rewrite_list(rewrite, &list, known_failures, &failing)?;
+    }
+
     for ((corpus, _), differences) in corpora.iter().zip(&differences) {
         report.found.extend(differences.iter().cloned());
         report.clean &= differences.is_empty();
@@ -709,8 +784,6 @@ fn run(options: &Options) -> Result<Report, String> {
         ));
     }
 
-    let [off, on] = &verdicts;
-    let judged = || specs.run.iter().zip(off.iter().zip(on));
     for (spec, (off, on)) in judged() {
         let listed = known_failures.contains(&spec.name);
         for (active_support, verdict) in [(false, off), (true, on)] {
@@ -764,7 +837,8 @@ pub fn main(args: &[String]) -> ExitCode {
         Ok(report) => {
             // The lines a pull request quotes are printed here and nowhere else, so that a
             // line that is missing cannot pass for one that is there.
-            report.found.iter().chain(&report.last).for_each(|line| println!("{line}"));
+            let lines = report.found.iter().chain(&report.wrote).chain(&report.last);
+            lines.for_each(|line| println!("{line}"));
             if report.clean { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
         Err(why) => {
@@ -1540,6 +1614,99 @@ mod tests {
         assert_eq!(names(&reckon(&both_pass, &["a"]).passing), ["a"]);
     }
 
+    /// A tree where `upcase` and `downcase` fail under both settings, `blank` fails with
+    /// `active_support` on alone, and `plus` passes.
+    fn tree_with_failures() -> Tree {
+        let tree = Tree::recorded();
+        tree.record_specs(&[
+            (
+                "basics/one.yml",
+                &[
+                    spec("upcase", "{{ 'a' | upcase }}", "a"),
+                    spec("blank", "{% if '\u{a0}' == blank %}y{% else %}n{% endif %}", "n"),
+                    spec("downcase", "{{ 'A' | downcase }}", "A"),
+                ],
+            ),
+            ("basics/two.yml", &[spec("plus", "{{ 1 | plus: 1 }}", "2")]),
+        ]);
+        tree
+    }
+
+    const TORN: &str = "blank is listed as a known failure and passes under one setting or as \
+                        one of two specs of that name, and fails as the other: the replay fails \
+                        with the name listed and without, until both pass";
+
+    #[test]
+    fn a_prune_keeps_the_names_that_are_listed_and_fail() {
+        let tree = tree_with_failures();
+        let prune = || run(&Options { rewrite: Some(Rewrite::Prune), ..tree.options() }).unwrap();
+        tree.write(KNOWN_FAILURES, "# a list written by hand\nupcase\nblank\nplus\ngone\n");
+        let report = prune();
+        // `plus` passes and no spec is called `gone`. `downcase` fails and was not listed: a
+        // prune does not list it.
+        assert_eq!(tree.read(KNOWN_FAILURES), format!("{LIST_HEADER}blank\nupcase\n"));
+        assert_eq!(report.wrote.as_deref(), Some("names pruned: 2"));
+
+        // What is said is said of the list as it is now.
+        assert!(!report.clean);
+        assert_eq!(report.found.len(), 3, "{:?}", report.found);
+        assert!(report.found[0].starts_with("FAIL [active_support off] basics/one.yml: downcase"));
+        assert!(report.found[1].starts_with("FAIL [active_support on] basics/one.yml: downcase"));
+        assert_eq!(report.found[2], TORN);
+        assert_eq!(report.last[4], "known failures 2, now passing 0, regressions 1");
+
+        // With nothing to take off, the file is left as it is.
+        let by_hand = "# a list written by hand\nupcase\n\nblank\n";
+        tree.write(KNOWN_FAILURES, by_hand);
+        let report = prune();
+        assert_eq!(tree.read(KNOWN_FAILURES), by_hand);
+        assert_eq!(report.wrote, None);
+        assert_eq!(report.last[4], "known failures 2, now passing 0, regressions 1");
+    }
+
+    #[test]
+    fn a_new_baseline_lists_every_name_that_fails_whatever_the_list_held() {
+        let tree = tree_with_failures();
+        let init = || run(&Options { rewrite: Some(Rewrite::Init), ..tree.options() }).unwrap();
+        tree.write(KNOWN_FAILURES, "plus\ngone\n");
+        let report = init();
+        assert_eq!(tree.read(KNOWN_FAILURES), format!("{LIST_HEADER}blank\ndowncase\nupcase\n"));
+        assert_eq!(report.wrote.as_deref(), Some("names written: 3"));
+        // A name that fails under one setting is listed, and the replay still fails on it.
+        assert!(!report.clean);
+        assert_eq!(report.found, [TORN]);
+        assert_eq!(
+            report.last[2..],
+            [
+                "active_support off: Complexity cleared: 0% (0/1000) — 100% of specs passed (2/2).",
+                "active_support on: Complexity cleared: 0% (0/1000) — 100% of specs passed (1/1).",
+                "known failures 3, now passing 0, regressions 0",
+            ]
+        );
+
+        // The list it replaces is not read, and need not be there. Without a failure the
+        // list is its first line.
+        let tree = Tree::recorded();
+        tree.remove(KNOWN_FAILURES);
+        let report = run(&Options { rewrite: Some(Rewrite::Init), ..tree.options() }).unwrap();
+        assert!(report.clean);
+        assert_eq!(tree.read(KNOWN_FAILURES), LIST_HEADER);
+        assert_eq!(report.wrote.as_deref(), Some("names written: 0"));
+    }
+
+    #[test]
+    fn the_list_that_was_named_is_the_list_that_is_written() {
+        let tree = tree_with_failures();
+        tree.write(KNOWN_FAILURES, "upcase\n");
+        tree.write("elsewhere.txt", "upcase\nplus\n");
+        let elsewhere = Some(tree.root.join("elsewhere.txt"));
+        let options =
+            Options { known_failures: elsewhere, rewrite: Some(Rewrite::Prune), ..tree.options() };
+        run(&options).unwrap();
+        assert_eq!(tree.read("elsewhere.txt"), format!("{LIST_HEADER}upcase\n"));
+        assert_eq!(tree.read(KNOWN_FAILURES), "upcase\n");
+    }
+
     #[test]
     fn the_arguments_are_read_and_another_one_is_refused() {
         let read = |args: &[&str]| {
@@ -1555,9 +1722,16 @@ mod tests {
         assert!(options.verbose);
         let options = read(&[]).ok().unwrap();
         assert!(options.only.is_none() && options.list.is_none() && !options.verbose);
-        assert!(options.known_failures.is_none());
-        assert_eq!(read(&["--prune"]).err().unwrap(), "--prune is not an argument of replay");
+        assert!(options.known_failures.is_none() && options.rewrite.is_none());
+        assert!(read(&["--prune"]).ok().unwrap().rewrite == Some(Rewrite::Prune));
+        assert!(read(&["--init", "-v"]).ok().unwrap().rewrite == Some(Rewrite::Init));
+        assert_eq!(read(&["--fast"]).err().unwrap(), "--fast is not an argument of replay");
         assert_eq!(read(&["-n"]).err().unwrap(), "-n needs a value");
+        // The names of the specs that did not run would be pruned as failing no more, and a
+        // new baseline would hold a part of the failures.
+        let whole = "--prune and --init write the list from a whole run, without -n";
+        assert_eq!(read(&["--prune", "-n", "upcase"]).err().unwrap(), whole);
+        assert_eq!(read(&["-n", "upcase", "--init"]).err().unwrap(), whole);
     }
 
     /// No record of the tree comes near the limit, so the watcher is shown one that does.
