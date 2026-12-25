@@ -339,6 +339,11 @@ fn check_scoring(root: &Path, manifest: &Manifest) -> Result<(), String> {
     {
         return Err(format!("{path} is not what scripts/record wrote: {RECORD_AGAIN}"));
     }
+    // An emptied file whose count and checksum were brought along agrees with its manifest,
+    // and no answer would hold the port to nothing.
+    if answers.is_empty() {
+        return Err(format!("{path} holds no answer: {RECORD_AGAIN}"));
+    }
     let mut differing = Vec::new();
     for (number, asked) in &answers {
         let text = |key: &str| field(asked, key).unwrap_or("");
@@ -392,7 +397,8 @@ impl Corpus {
 
 /// The case files a reference is asked, in the order `scripts/record` passes them to the
 /// recorder: those of `spec/cases`, and of the reference that has loaded ActiveSupport also
-/// those only it can be asked.
+/// those only it can be asked. They are what the shell finds for `*.rb` there, which is no
+/// name that begins with a dot.
 fn case_files(root: &Path, active_support: bool) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     for dir in ["spec/cases", "spec/cases/active_support_only"] {
@@ -401,7 +407,7 @@ fn case_files(root: &Path, active_support: bool) -> Result<Vec<String>, String> 
         for entry in entries {
             let name = entry.map_err(|error| format!("{dir}: {error}"))?.file_name();
             let name = name.to_string_lossy();
-            if name.ends_with(".rb") {
+            if name.ends_with(".rb") && !name.starts_with('.') {
                 files.push(format!("{dir}/{name}"));
             }
         }
@@ -1314,6 +1320,18 @@ mod tests {
         );
     }
 
+    /// `scripts/record` gives the recorder what the shell finds for `spec/cases/*.rb`, which
+    /// is no name that begins with a dot. Such a file is never recorded, so the replay must
+    /// not ask for its answers.
+    #[test]
+    fn a_file_the_recorder_is_not_given_is_no_case_file() {
+        let tree = Tree::recorded();
+        tree.write("spec/cases/.a.rb.swp.rb", "[]\n");
+        tree.write("spec/cases/active_support_only/.b.rb", "[]\n");
+        tree.write("spec/cases/notes.txt", "");
+        assert!(tree.replay().unwrap().clean);
+    }
+
     #[test]
     fn a_case_file_without_answers_and_answers_without_a_case_file_stop_the_replay() {
         let tree = Tree::recorded();
@@ -1454,6 +1472,15 @@ mod tests {
         assert_eq!(
             tree.refused(),
             "1 of the 1 answers in spec/recorded/scoring.jsonl are not what judge.rs answers:\n  line 1: {\"answer\":\"33%\",\"part\":1,\"rule\":\"percent\",\"whole\":3}, and here \"33.3%\""
+        );
+
+        // No answer, with the count and the checksum brought along, holds the port to nothing.
+        tree.write(&path, "");
+        manifest["scoring"] = json!({ "answers": 0, "checksum": checksum(b"") });
+        tree.write_manifest(&manifest);
+        assert_eq!(
+            tree.refused(),
+            "spec/recorded/scoring.jsonl holds no answer: run scripts/record (it needs Ruby)"
         );
     }
 
