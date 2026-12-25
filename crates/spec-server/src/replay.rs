@@ -87,9 +87,15 @@ struct Options {
 }
 
 impl Options {
-    /// The tree this binary was built in.
+    /// The tree the replay was started for. cargo names this crate's directory to the program
+    /// it starts, under `cargo run` and under `cargo test`, and that is the tree asked about.
+    /// The directory the binary was compiled in is another one where two checkouts share a
+    /// build directory, or where a checkout was moved with its own: cargo then starts the
+    /// binary it has without compiling it again. So that directory stands only for a binary
+    /// started by hand, which cargo names nothing to.
     fn of_this_tree() -> Options {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let named = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+        let root = named.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR"))).join("../..");
         Options {
             root,
             known_failures: None,
