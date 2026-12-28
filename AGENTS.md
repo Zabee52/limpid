@@ -109,8 +109,8 @@ what liquid-spec's runner sends for every spec and what it compares the answer w
 new or changed case needs Ruby once, to record it:
 
 1. Write the case in its file of `spec/cases/`, under its comment.
-2. `scripts/versus spec/cases/<file>.rb`, and the same with `--active-support`, ask both
-   references live. Fix the engine until neither prints a difference.
+2. `TZ=UTC scripts/versus spec/cases/<file>.rb`, and the same with `--active-support`, ask
+   both references live. Fix the engine until neither prints a difference.
 3. `scripts/record` writes `spec/recorded/` anew.
 4. Run `scripts/gate`, and commit the case file together with `spec/recorded/`.
 
