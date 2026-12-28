@@ -1,0 +1,14 @@
+#!/bin/sh
+# Replays what scripts/record wrote down under spec/recorded/, without Ruby: every recorded spec
+# with `active_support` off and on, and every recorded case under its reference's setting. It
+# prints each difference and each failure, and ends in the lines a pull request quotes: the
+# corpus against each reference, the score under each setting, and the known failures.
+# It exits 1 on a difference, on a failure that is not listed in spec/known_failures.txt, on a
+# listed spec that passes, and on a record that is stale or changed.
+#   scripts/replay               everything
+#   scripts/replay -n upcase     only the specs whose name holds the text, and no case
+#   scripts/replay --list FILE   also writes FILE: a line per spec, `pass` or `fail` per setting
+#   scripts/replay -v            names each record on standard error before it runs
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+exec cargo run --quiet --manifest-path "$root/Cargo.toml" -p limpid-spec-server -- replay "$@"

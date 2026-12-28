@@ -1,0 +1,38 @@
+{"name":"division_by_zero_lax","skip":"declares only lax"}
+{"name":"division_by_zero_with_float_lax","skip":"declares only lax"}
+{"name":"modulo_by_zero_lax","skip":"declares only lax"}
+{"name":"undefined_variable_lax","skip":"declares only lax"}
+{"name":"undefined_variable_strict_in_liquid_ruby [error_mode=strict2]","complexity":230,"compile":{"template":"{{ missing_var }}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[]},"options":{"strict_errors":true,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"expected":""}}
+{"name":"property_access_on_nil_lax","skip":"declares only lax"}
+{"name":"property_access_on_nil_strict_in_liquid_ruby [error_mode=strict2]","complexity":245,"compile":{"template":"{{ missing.property }}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[]},"options":{"strict_errors":true,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"expected":""}}
+{"name":"property_access_on_non_object_lax","skip":"declares only lax"}
+{"name":"array_access_on_non_array_lax","skip":"declares only lax"}
+{"name":"unknown_filter_lax","skip":"declares only lax"}
+{"name":"unknown_filter_strict_in_liquid_ruby [error_mode=strict2]","complexity":270,"compile":{"template":"{{ 'hello' | nonexistent_filter }}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[]},"options":{"strict_errors":true,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"expected":"hello"}}
+{"name":"filter_with_invalid_argument_lax","skip":"declares only lax"}
+{"name":"chained_filter_error_propagation_lax","skip":"declares only lax"}
+{"name":"unknown_tag_lax","skip":"declares only lax"}
+{"name":"unknown_tag_strict_parse_error [error_mode=strict2]","complexity":300,"compile":{"template":"{% nonexistent_tag %}content{% endnonexistent_tag %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"expect":{"parse_error":["Unknown tag"]}}
+{"name":"unknown_tag_strict2_parse_error [error_mode=strict2]","complexity":300,"compile":{"template":"{% nonexistent_tag %}content{% endnonexistent_tag %}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"expect":{"parse_error":["Unknown tag"]}}
+{"name":"malformed_syntax_unclosed_tag_lax","skip":"declares only lax"}
+{"name":"malformed_syntax_invalid_filter_separator","skip":"declares only lax"}
+{"name":"very_long_string_filter","skip":"declares only lax"}
+{"name":"deeply_nested_property_access_lax","skip":"declares only lax"}
+{"name":"filter_on_nil_value_lax","skip":"declares only lax"}
+{"name":"negative_array_index_out_of_bounds_lax","skip":"declares only lax"}
+{"name":"undefined_variable_in_filter_argument_lax","skip":"declares only lax"}
+{"name":"error_in_nested_block_lax","skip":"declares only lax"}
+{"name":"strict_mode_with_nil_safe_access [error_mode=strict2]","complexity":295,"compile":{"template":"{{ user.profile.name | default: 'Anonymous' }}","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"render":{"environment":{"_ruby_type":"Hash","pairs":[["user",{"_ruby_type":"Hash","pairs":[["profile",null]]}]]},"options":{"strict_errors":true,"registers":{"current_time":"2024-01-01T00:01:58.000000000Z"}}},"expect":{"expected":"Anonymous"}}
+{"name":"empty_filter_chain_lax","skip":"declares only lax"}
+{"name":"recursive_variable_reference","skip":"declares only lax"}
+{"name":"error_on_line_5_precise","skip":"declares only lax"}
+{"name":"error_on_line_10_precise","skip":"declares only lax"}
+{"name":"error_in_partial_shows_partial_name_precise","skip":"declares only lax"}
+{"name":"error_in_partial_line_3_precise","skip":"declares only lax"}
+{"name":"error_in_nested_partial_precise","skip":"declares only lax"}
+{"name":"parse_error_shows_line_number_precise","skip":"declares only lax"}
+{"name":"parse_error_line_3_structured","skip":"declares only lax"}
+{"name":"parse_error_line_5_strict_structured [error_mode=strict2]","complexity":530,"compile":{"template":"a\nb\nc\nd\n{{ foo | }}\n","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"expect":{"parse_error":["Expected id"]}}
+{"name":"parse_error_line_3_unterminated_string [error_mode=strict2]","complexity":540,"compile":{"template":"line 1\nline 2\n{{ 'oops }}\n","options":{"error_mode":"strict2","line_numbers":true},"filesystem":{"_ruby_type":"Hash","pairs":[]}},"expect":{"parse_error":["Unexpected character"]}}
+{"name":"render_error_line_5_structured","skip":"declares only lax"}
+{"name":"partial_error_line_2_structured","skip":"declares only lax"}

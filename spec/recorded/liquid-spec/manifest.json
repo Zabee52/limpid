@@ -1,0 +1,358 @@
+{
+  "recorded_by": "scripts/record",
+  "liquid_spec": {
+    "version": "2.1.0",
+    "revision": "dac7f182025c27da1f76723596973e996942ff85"
+  },
+  "liquid": {
+    "version": "5.14.1",
+    "revision": "7e1eba28cd217cb92b4024b8b2e715775a88997a"
+  },
+  "ruby": "4.0.2",
+  "seed": 86,
+  "inputs": {
+    "spec/Gemfile.lock": "eeb88988212c2ad4",
+    "spec/adapter.rb": "47913600c8f7af89",
+    "spec/record.rb": "88f94b75b2a59a79",
+    "spec/recording.rb": "bc32038006bd0330",
+    "spec/versus.rb": "317bdade8835f821"
+  },
+  "missing_features": [
+    "self_environment_shadowing",
+    "drop_class_output",
+    "shopify_tags",
+    "shopify_objects",
+    "shopify_filters",
+    "shopify_includes",
+    "shopify_blank",
+    "shopify_error_handling",
+    "shopify_error_format",
+    "shopify_string_access",
+    "range_resource_limits",
+    "strict2_blank_body_errors",
+    "lax_parsing"
+  ],
+  "suites": {
+    "basics": "run",
+    "benchmarks": "not a default suite",
+    "liquid_ruby": "run",
+    "liquid_ruby_lax": "needs lax_parsing",
+    "parser_errors": "not a default suite",
+    "partials": "not a default suite",
+    "shopify_production_recordings": "run",
+    "shopify_theme_dawn": "needs shopify_filters, shopify_objects, shopify_tags"
+  },
+  "run": 5276,
+  "skipped": 292,
+  "scoring": {
+    "answers": 576,
+    "checksum": "0d8cac2588e11dba"
+  },
+  "files": {
+    "basics/adversarial.yml": {
+      "run": 26,
+      "skipped": 0,
+      "checksum": "4c0a48c6269473ee"
+    },
+    "basics/array-and-hash-filters-edge-cases.yml": {
+      "run": 22,
+      "skipped": 0,
+      "checksum": "8f7771e465b85e13"
+    },
+    "basics/blank-and-empty.yml": {
+      "run": 26,
+      "skipped": 0,
+      "checksum": "0c7d3014bab9235f"
+    },
+    "basics/boolean-chains.yml": {
+      "run": 4,
+      "skipped": 0,
+      "checksum": "352ce8177945e1e1"
+    },
+    "basics/control-flow-edge-cases.yml": {
+      "run": 52,
+      "skipped": 0,
+      "checksum": "26edf681bbae049f"
+    },
+    "basics/cycle.yml": {
+      "run": 12,
+      "skipped": 0,
+      "checksum": "514ce323f6c4401e"
+    },
+    "basics/date-filters.yml": {
+      "run": 84,
+      "skipped": 0,
+      "checksum": "18ecd38fb4c5690e"
+    },
+    "basics/drops.yml": {
+      "run": 35,
+      "skipped": 0,
+      "checksum": "91dcdb4f5222c194"
+    },
+    "basics/dynamic-partials.yml": {
+      "run": 39,
+      "skipped": 0,
+      "checksum": "052963b28ec1d13a"
+    },
+    "basics/dynamic_partials.yml": {
+      "run": 7,
+      "skipped": 0,
+      "checksum": "1db4aa3713304c8b"
+    },
+    "basics/error-handling.yml": {
+      "run": 8,
+      "skipped": 30,
+      "checksum": "2d19c425a00381bf"
+    },
+    "basics/expressions.yml": {
+      "run": 32,
+      "skipped": 0,
+      "checksum": "015f6c851108af64"
+    },
+    "basics/filter-chains.yml": {
+      "run": 24,
+      "skipped": 0,
+      "checksum": "f153a3e3b22a858d"
+    },
+    "basics/filter-edge-cases.yml": {
+      "run": 39,
+      "skipped": 0,
+      "checksum": "70426ce5b58ba798"
+    },
+    "basics/filter-nil-safety.yml": {
+      "run": 33,
+      "skipped": 0,
+      "checksum": "6ae8ea9fd3281da4"
+    },
+    "basics/for-loops.yml": {
+      "run": 17,
+      "skipped": 0,
+      "checksum": "3fc058ca577b9c18"
+    },
+    "basics/inline-errors.yml": {
+      "run": 1,
+      "skipped": 10,
+      "checksum": "bec11737c4d2cf58"
+    },
+    "basics/interrupts.yml": {
+      "run": 18,
+      "skipped": 0,
+      "checksum": "b69a87934c400a9c"
+    },
+    "basics/math-and-date-filters-edge-cases.yml": {
+      "run": 15,
+      "skipped": 0,
+      "checksum": "6436aa5f24b6dc9f"
+    },
+    "basics/nested-parameters.yml": {
+      "run": 33,
+      "skipped": 0,
+      "checksum": "4b10caf36d8d2c4a"
+    },
+    "basics/nil-handling.yml": {
+      "run": 43,
+      "skipped": 0,
+      "checksum": "2efd7128d1482c7d"
+    },
+    "basics/numeric-and-bigdecimal.yml": {
+      "run": 28,
+      "skipped": 0,
+      "checksum": "a1718f616eda80de"
+    },
+    "basics/partials.yml": {
+      "run": 68,
+      "skipped": 0,
+      "checksum": "ce5599b3e7cab5f3"
+    },
+    "basics/range-resource-limits.yml": {
+      "run": 0,
+      "skipped": 10,
+      "checksum": "fc5d9bfa80088aa8"
+    },
+    "basics/recursion.yml": {
+      "run": 3,
+      "skipped": 0,
+      "checksum": "bf938598788a9868"
+    },
+    "basics/resource-limits.yml": {
+      "run": 3,
+      "skipped": 0,
+      "checksum": "2213a5f3034b4f82"
+    },
+    "basics/ruby-semantics-edge-cases.yml": {
+      "run": 21,
+      "skipped": 0,
+      "checksum": "122d70cb4d543ced"
+    },
+    "basics/scopes.yml": {
+      "run": 19,
+      "skipped": 0,
+      "checksum": "53c77b833c1af713"
+    },
+    "basics/scoping-and-control-flow-deep.yml": {
+      "run": 27,
+      "skipped": 0,
+      "checksum": "6d669620b0f1a7a4"
+    },
+    "basics/security.yml": {
+      "run": 10,
+      "skipped": 1,
+      "checksum": "dbf8bff08a708ae1"
+    },
+    "basics/specs.yml": {
+      "run": 204,
+      "skipped": 0,
+      "checksum": "23f68bf5264974ed"
+    },
+    "basics/string-and-encoding-filters-edge-cases.yml": {
+      "run": 27,
+      "skipped": 0,
+      "checksum": "b470bade0ca2c4d8"
+    },
+    "basics/string-filters.yml": {
+      "run": 45,
+      "skipped": 0,
+      "checksum": "e01e3b2bde5ca440"
+    },
+    "basics/tablerow.yml": {
+      "run": 26,
+      "skipped": 0,
+      "checksum": "668cbefc5a3f99ca"
+    },
+    "basics/truthiness.yml": {
+      "run": 9,
+      "skipped": 0,
+      "checksum": "3db288a94506a4c0"
+    },
+    "basics/truthiness_matrix.yml": {
+      "run": 29,
+      "skipped": 0,
+      "checksum": "44078074af677b77"
+    },
+    "basics/type-coercion.yml": {
+      "run": 41,
+      "skipped": 0,
+      "checksum": "56d52e92ccde8e97"
+    },
+    "basics/unicode-and-whitespace.yml": {
+      "run": 21,
+      "skipped": 0,
+      "checksum": "45727b6917df8160"
+    },
+    "liquid_ruby/array_to_s.yml": {
+      "run": 1,
+      "skipped": 0,
+      "checksum": "c648ecef1d347c3f"
+    },
+    "liquid_ruby/bare_bracket_self.yml": {
+      "run": 54,
+      "skipped": 5,
+      "checksum": "400b753b18863f84"
+    },
+    "liquid_ruby/blank_body_error_handling.yml": {
+      "run": 7,
+      "skipped": 20,
+      "checksum": "3f7ab78d76456ac8"
+    },
+    "liquid_ruby/case_when_matching.yml": {
+      "run": 3,
+      "skipped": 0,
+      "checksum": "8081a06f2f72c4ed"
+    },
+    "liquid_ruby/comparison_semantics.yml": {
+      "run": 4,
+      "skipped": 0,
+      "checksum": "c622088ef0ee5572"
+    },
+    "liquid_ruby/filesystem.yml": {
+      "run": 24,
+      "skipped": 0,
+      "checksum": "a6488bcbf10ded4a"
+    },
+    "liquid_ruby/filter_argument_semantics.yml": {
+      "run": 11,
+      "skipped": 0,
+      "checksum": "615f32e119d82871"
+    },
+    "liquid_ruby/include_bracket_dot.yml": {
+      "run": 5,
+      "skipped": 0,
+      "checksum": "c12abf3afe8de82f"
+    },
+    "liquid_ruby/liquid_tag.yml": {
+      "run": 48,
+      "skipped": 0,
+      "checksum": "b4272d73334d9479"
+    },
+    "liquid_ruby/manual.yml": {
+      "run": 45,
+      "skipped": 3,
+      "checksum": "fb5d0900da375982"
+    },
+    "liquid_ruby/multi_byte.yml": {
+      "run": 1,
+      "skipped": 0,
+      "checksum": "4a85593ff3ac7952"
+    },
+    "liquid_ruby/multiline_if.yml": {
+      "run": 7,
+      "skipped": 0,
+      "checksum": "ae50dd43d74bff47"
+    },
+    "liquid_ruby/range_resource_limits.yml": {
+      "run": 9,
+      "skipped": 0,
+      "checksum": "c8a58157994e3ead"
+    },
+    "liquid_ruby/scalar_and_iteration_semantics.yml": {
+      "run": 8,
+      "skipped": 0,
+      "checksum": "14185792af9f262b"
+    },
+    "liquid_ruby/security_drops.yml": {
+      "run": 127,
+      "skipped": 0,
+      "checksum": "3c56ffb4530b85b0"
+    },
+    "liquid_ruby/specs.yml": {
+      "run": 817,
+      "skipped": 74,
+      "checksum": "66d21d52b5df776e"
+    },
+    "liquid_ruby/standard_filters.yml": {
+      "run": 761,
+      "skipped": 33,
+      "checksum": "d6f63fe1a0da580a"
+    },
+    "liquid_ruby/strict_rejects_lax_syntax.yml": {
+      "run": 3,
+      "skipped": 0,
+      "checksum": "5c930eff572f8322"
+    },
+    "liquid_ruby/tablerow_attribute_coercion.yml": {
+      "run": 3,
+      "skipped": 0,
+      "checksum": "3ce0ff7d14e73b6b"
+    },
+    "liquid_ruby/variable_type_filters.yml": {
+      "run": 33,
+      "skipped": 0,
+      "checksum": "2a96e856a7ef1332"
+    },
+    "shopify_production_recordings/error_handling.yml": {
+      "run": 0,
+      "skipped": 1,
+      "checksum": "5271bc6dbaf6cbb8"
+    },
+    "shopify_production_recordings/recorded_specs.yml": {
+      "run": 2154,
+      "skipped": 81,
+      "checksum": "1f043b5cb03e2e37"
+    },
+    "shopify_production_recordings/recorded_specs_lax.yml": {
+      "run": 0,
+      "skipped": 24,
+      "checksum": "869962641f4e31fe"
+    }
+  }
+}

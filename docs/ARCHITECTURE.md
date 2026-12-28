@@ -11,7 +11,7 @@ rules, and the sections below say "under `active_support`" where a rule is one o
 | Crate | Holds | Knows about shops |
 |---|---|---|
 | `limpid` | The engine: parsing, the value model, rendering, the standard tags and filters | No |
-| `limpid-spec-server` | The bridge for liquid-spec, and its test drops and filters, written as a host | No |
+| `limpid-spec-server` | The bridge for liquid-spec, and its test drops and filters, written as a host. It also replays the requests `scripts/record` wrote down, without Ruby | No |
 | a host crate, later | A shop's objects, filters, tags and template storage | Yes |
 
 The engine does no I/O and reads neither the clock nor the process environment. Templates,
@@ -25,7 +25,7 @@ other and uses the public API alone:
 
 | File of `crates/spec-server/src` | Holds |
 |---|---|
-| `main.rs` | The JSON-RPC loop: `compile` and `render` of liquid-spec's protocol. A malformed request is a protocol error, and a Liquid error is a result. `render` takes the option `active_support`, which `spec/adapter.rb` sends, and sets `RenderOptions::active_support` from it |
+| `main.rs` | The JSON-RPC loop: `compile` and `render` of liquid-spec's protocol. A malformed request is a protocol error, and a Liquid error is a result. `render` takes the option `active_support`, which `spec/adapter.rb` sends, and sets `RenderOptions::active_support` from it. With the argument `replay` the binary replays the records instead of answering the pipe |
 | `wire.rs` | The wire format, documented at its top: values in with `_ruby_type` markers, output out as text or base64 with its encoding, errors out with the class Ruby Liquid raises |
 | `ruby.rs` | Ruby, as far as the test classes and filters lean on it: a class as a table of the methods its Ruby source defines, the `Object` that answers the engine's hooks for an instance the way Ruby Liquid treats a drop or a plain object, and Ruby's own `[]` and `NoMethodError`. Ruby's own `to_s`, `inspect`, order and sort are the engine's, called from here |
 | `drops.rs` | liquid-spec's test drops, each described as such a class, behind one registry function keyed by Ruby class name |
@@ -33,6 +33,8 @@ other and uses the public API alone:
 | `filters.rs` | liquid-spec's test filters, registered through `EnvironmentBuilder` and kept out of the standard set |
 | `json.rs` | The `json` test filter, with the output of `to_json`: the json gem's, and under `active_support` ActiveSupport's, with its escapes and its forms of a float that is not finite, a decimal and a plain object. The json gem's layout of a float over the digits `value::float_digits` gives |
 | `files.rs` | A spec's partials, as a `Partials` |
+| `replay.rs` | `limpid-spec-server replay`, which `scripts/replay` and `scripts/gate` run: reads `spec/recorded/`, stops when a record or what it was recorded from has changed, and gives each recorded request to the same `call` the pipe feeds, a spec's under both settings of `active_support` and a case's under its reference's setting. It holds the specs to `spec/known_failures.txt` and prints the differences, the failures and the lines a pull request quotes. With `--prune` or `--init`, which `scripts/known-failures` passes on, it writes that list from the specs that fail |
+| `judge.rs` | liquid-spec's verdict on an answer, ported from its `runner.rb`, and the comparison of `spec/versus.rb`: the table at its top names the Ruby each rule is a port of. `spec/record.rb` stops a recording when `runner.rb` is no longer the file the port was read against, and `spec/recorded/scoring.jsonl` holds liquid-spec's own answers for the ported rules, which every replay compares |
 
 Three of the server's rules are Ruby's own and not the engine's, and each reads the render's
 option with `cx.active_support()`: `to_json` in `json.rs`, a `BigDecimal`'s `to_s` in `ruby.rs`

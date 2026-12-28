@@ -1,0 +1,6 @@
+# The records carry checksums of their own bytes and of the files they were recorded from: no
+# checkout may rewrite the line ends of either.
+spec/recorded/** -text
+spec/Gemfile.lock -text
+spec/*.rb -text
+spec/cases/** -text

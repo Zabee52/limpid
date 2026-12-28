@@ -11,8 +11,10 @@ own classes, and four of them change what a template renders. `RenderOptions::ac
 turns the four on together, for a host that wants the answers of a Ruby process that has loaded
 ActiveSupport. That is how Shopify runs Liquid and how liquid-spec's adapter
 (`examples/liquid_ruby.rb` in the gem) does, but no spec depends on the four: the suite passes
-in full with the option off and with it on, and `scripts/gate` runs it both ways.
-`scripts/versus` asks plain Ruby Liquid, and `scripts/versus --active-support` the other.
+in full with the option off and with it on, and `scripts/gate` runs it both ways. The gate
+needs no Ruby: it replays the requests and the answers that `scripts/record` wrote under
+`spec/recorded/` when it last asked Ruby. `scripts/versus` asks a live Ruby, outside the gate:
+plain Ruby Liquid, and with `--active-support` the other.
 
 This table lists the four, and so does the documentation of `RenderOptions::active_support`,
 which is what a host reads. Each is held by cases in `spec/cases/` that are asked of both
@@ -53,15 +55,20 @@ Ruby does, and as ActiveSupport has it when the render's `active_support` is on
 
 ## The loop
 
-1. `scripts/known-failures` prints the score, with the option off and with it on.
+1. `scripts/replay` prints the score, with the option off and with it on. It needs no Ruby.
    `spec/known_failures.txt` is the queue of work.
-2. Take failing specs in your area, lowest complexity first. `scripts/queue` lists them in that
-   order with their file and template: `scripts/queue --filter truncate`, `--tag tablerow`,
-   `--match REGEX`, and `--summary` for the counts by file, tag and filter. Run one with
-   `scripts/spec -n some_spec_name` or `scripts/spec -n /regex/`.
-3. Read the failing spec whole, starting with its `hint:`. Then read the guide it points to:
-   `scripts/liquid-spec docs` lists them, `scripts/liquid-spec docs filters` prints one.
-4. When the behaviour is unclear, ask the reference instead of guessing:
+2. Take failing specs in your area, lowest complexity first. `scripts/queue`, which needs Ruby,
+   lists them in that order with their file and template: `scripts/queue --filter truncate`,
+   `--tag tablerow`, `--match REGEX`, and `--summary` for the counts by file, tag and filter.
+   Run one without Ruby with `scripts/replay -n some_spec_name`: it replays every spec whose
+   name holds that text, under both settings, and prints a failure with its template, what
+   was expected and what limpid answered. `scripts/spec -n some_spec_name` or
+   `scripts/spec -n /regex/` runs liquid-spec itself and needs Ruby.
+3. Read the failing spec whole, starting with its `hint:`. A failure the replay prints ends in
+   the address of the spec's file in liquid-spec, at the revision that was recorded. Then read
+   the guide the hint points to: `scripts/liquid-spec docs` lists them,
+   `scripts/liquid-spec docs filters` prints one.
+4. When the behaviour is unclear, ask the reference instead of guessing. This needs Ruby:
    ```sh
    scripts/versus "{{ '0.2' | plus: '0.1' }}" "{% if %}"
    scripts/versus --active-support "{% if (1..5) contains (2..3) %}y{% endif %}"
@@ -86,15 +93,41 @@ Ruby does, and as ActiveSupport has it when the render's `active_support` is on
 liquid-spec samples the reference, and probing with `scripts/versus` finds behaviour it does not
 sample. `spec/cases/*.rb` keeps that behaviour: one file of `scripts/versus` cases per filter
 family, tag or construct, each case the smallest template that showed a difference from Ruby
-Liquid, under a comment that states the rule. `scripts/gate` asks every case of
-`spec/cases/*.rb` twice and fails when one differs: of plain Ruby Liquid with the engine's
-defaults (`TZ=UTC scripts/versus spec/cases/*.rb`), and of Ruby Liquid with ActiveSupport with
-`active_support` on (`--active-support`). So a case there agrees with both, and a case of one
+Liquid, under a comment that states the rule. `scripts/gate` renders every case of
+`spec/cases/*.rb` twice and fails when an answer is not the recorded one: with the engine's
+defaults against what plain Ruby Liquid answered, and with `active_support` on against what
+Ruby Liquid with ActiveSupport answered. So a case there agrees with both, and a case of one
 of the four rules holds both answers: its comment states the two.
 `spec/cases/active_support_only/` holds cases whose data only a Ruby with ActiveSupport can
-build, a `SafeBuffer` so far, and they are asked of that reference alone. A difference found
+build, a `SafeBuffer` so far, and they are held to that reference alone. A difference found
 by probing is added there in the commit that fixes it. A case that still differs does not go
 in: name it in your report instead.
+
+The gate asks no Ruby. `spec/recorded/` holds what Ruby answered when `scripts/record` last
+asked it: under `cases/`, each reference's answers to every case, and under `liquid-spec/`,
+what liquid-spec's runner sends for every spec and what it compares the answer with. So a
+new or changed case needs Ruby once, to record it:
+
+1. Write the case in its file of `spec/cases/`, under its comment.
+2. `TZ=UTC scripts/versus spec/cases/<file>.rb`, and the same with `--active-support`, ask
+   both references live. Fix the engine until neither prints a difference.
+3. `scripts/record` writes `spec/recorded/` anew.
+4. Run `scripts/gate`, and commit the case file together with `spec/recorded/`.
+
+The records are generated: never edit one by hand. They are stale once a case file,
+`spec/adapter.rb`, `spec/versus.rb`, `spec/record.rb`, `spec/recording.rb` or
+`spec/Gemfile.lock` has changed since the recording, even by a comment. The replay then
+stops with one line that names the file and ends in `run scripts/record (it needs Ruby)`:
+
+```
+replay: spec/cases/date.rb changed after its answers were recorded: run scripts/record (it needs Ruby)
+```
+
+`scripts/replay` prints that line alone. `scripts/gate` stops earlier, in `cargo test`, where
+the tests that replay the tree fail with the same sentence in their message. What the gate
+checks of the records are counts and checksums, which catch a stale record and an accident. A
+record edited together with its checksums passes it. `scripts/record --check` records again
+and compares, and it is the only complete check of the records.
 
 ## Rules
 
@@ -105,7 +138,7 @@ in: name it in your report instead.
   list in liquid-spec's `examples/liquid_ruby.rb`.
 - **`spec/known_failures.txt` only shrinks.** Remove a name in the commit that makes its spec pass
   (`scripts/known-failures --prune`). A spec that starts failing is a regression: fix it.
-  liquid-spec matches the list by name, and a few names belong to two specs
+  The replay matches the list by name, as liquid-spec does, and a few names belong to two specs
   (`slice_negative_index` and `slice_out_of_bounds` are such names). While one of such a
   pair passes and the other fails, the gate fails either way, so make both pass in one change.
 - **One rule, one place.** How a value prints, compares, converts and iterates is decided in
@@ -322,13 +355,13 @@ branch, pull request, review, report. A step waits for the one before it.
 2. **Branch, pushed.** One branch per issue, named `<issue number>-<a-few-words>` and cut from
    `origin/dev`. It is pushed when `scripts/gate` passes on its tip.
 3. **Pull request.** Its body begins with `Closes #N` and follows
-   `.github/pull_request_template.md`: the rules that changed, then the last lines of
-   `scripts/gate` and the score lines of `scripts/known-failures` as run on the branch's tip.
+   `.github/pull_request_template.md`: the rules that changed, then the five last lines of
+   `scripts/gate` as run on the branch's tip.
 4. **Review.** A reader who did not write the change reads the whole diff of the open pull
    request: what is wrong, and what could be simpler. Each finding is then checked against the
    code (true, partly true or false) and weighed (fix now, file for later, or not worth it and
    why). Reading the branch before its pull request is open does not replace the review.
-5. **Report.** The result goes to the maintainer as one report: the gate and score lines, and
+5. **Report.** The result goes to the maintainer as one report: the gate's five last lines, and
    every finding with its check and what is proposed for it. Nothing is fixed, merged or closed
    between the review and the report.
 
@@ -361,8 +394,9 @@ git fetch origin
 git worktree add ../limpid-wt/<branch> -b <branch> --no-track origin/dev
 ```
 
-The worktree builds into its own `target/` and borrows the installed gems from the main checkout,
-so `scripts/spec` and `scripts/gate` work there unchanged.
+The worktree builds into its own `target/`, and `scripts/gate` needs nothing else there. The
+scripts that ask Ruby borrow the installed gems from the main checkout, so `scripts/spec`,
+`scripts/versus` and `scripts/record` work there unchanged.
 
 Stay inside the files your task owns. A change to a shared file (`value/`, `error.rs`, `render/`,
 `syntax/`) should be small and additive, and your report must list it, because it is where merges
@@ -381,6 +415,9 @@ scripts/gate                       # a spec only one side fixed must pass in the
 
 After a merge the merger runs `scripts/known-failures --prune` once more, because a spec that
 needed two branches passes only now.
+
+A conflict inside `spec/recorded/` is not resolved by hand either: once the files outside it
+are merged, `scripts/record` writes the records of the merged tree.
 
 Commit on your branch. Do not push, and do not merge into `dev` yourself: the coordinator files
 the issue before your work starts, pushes your branch, opens its pull request, has it reviewed,
