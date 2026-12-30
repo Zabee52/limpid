@@ -17,7 +17,7 @@ use crate::error::{
 };
 use crate::render::{Body, Context, Output};
 use crate::tags::{Node, Tag};
-use crate::value::{self, is_space_byte, lstrip, strip_text};
+use crate::value::{is_space_byte, lstrip, strip_text};
 use crate::{Environment, ParseOptions};
 
 /// How deep blocks may nest, and how deep `liquid` tags may. Liquid's own limit.
@@ -227,9 +227,7 @@ struct OutputNode {
 
 impl Node for OutputNode {
     fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
-        let value = self.variable.evaluate(cx)?;
-        let value = cx.apply_output_filter(value)?;
-        value::write(&value, cx, out)
+        self.variable.write(cx, out)
     }
 }
 
