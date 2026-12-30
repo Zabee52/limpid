@@ -158,7 +158,7 @@ fn parse_document_tokens(body: &mut Body, state: &mut ParseState) -> Result<Ende
         } else if token.starts_with("{{") {
             trim_around(body, state, &token);
             let line = state.line;
-            let variable = parse_variable(output_markup(&token)?, state.options.mode, line)?;
+            let variable = parse_variable(output_markup(&token)?, state, line)?;
             body.push_node(Box::new(OutputNode { variable }), line, None);
         } else {
             let text = if state.trim_next {
@@ -208,10 +208,11 @@ fn output_markup(token: &str) -> Result<&str, Error> {
     })
 }
 
-/// Parses output markup and stamps a syntax error with its line and `in "{{markup}}"`.
-fn parse_variable(markup: &str, mode: ParseMode, line: Option<u32>) -> Result<Variable, Error> {
-    Variable::parse(markup, mode == ParseMode::Strict2).map_err(|error| {
-        if error.kind() == ErrorKind::Syntax {
+/// Stamps syntax errors and unknown filters with their line and `in "{{markup}}"`.
+fn parse_variable(markup: &str, state: &ParseState, line: Option<u32>) -> Result<Variable, Error> {
+    let registry = state.options.validate_filters.then_some(&state.env);
+    Variable::parse(markup, state.options.mode == ParseMode::Strict2, registry).map_err(|error| {
+        if matches!(error.kind(), ErrorKind::Syntax | ErrorKind::UndefinedFilter) {
             error.on_line(line).in_markup(format_args!("{{{{{markup}}}}}"))
         } else {
             error
@@ -427,7 +428,7 @@ impl TagParser<'_> {
     /// An expression and its filter chain, as `{{ }}`, `echo` and the right side of `assign`
     /// hold it. A syntax error comes back stamped with the tag's line and `in "{{markup}}"`.
     pub fn variable(&self, markup: &str) -> Result<Variable, Error> {
-        parse_variable(markup, self.mode(), self.line)
+        parse_variable(markup, self.state, self.line)
     }
 
     /// Stamps a syntax error in the tag's markup with the tag's line and `in "markup"`,
