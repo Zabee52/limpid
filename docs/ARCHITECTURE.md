@@ -108,7 +108,7 @@ error, and the filter is unknown to the engine.
    `{{ }}`, `echo` and `assign` passes through after its own filters. `exception_renderer`
    gives the text an error writes in inline mode. Of these four options, a partial that
    `render` renders keeps only the last, as in Ruby Liquid ([Rendering](#rendering)).
-   `active_support` and limpid's optional `output_filter` hold in every partial.
+   `active_support` is not one of them: it holds in every partial.
 9. **No input can crash or hang the process.** No panics and no `unsafe`: the workspace lints in
    `Cargo.toml` forbid `unsafe` and deny `unwrap`, `expect`, `panic!`, indexing and unchecked
    integer arithmetic outside tests. Arithmetic never overflows: integers promote. Nesting is
@@ -321,7 +321,8 @@ caller and in what `include` renders. `active_support` is not among them: it sta
 property of the Ruby process, so every frame has it.
 
 - **Filtering writes.** A host can set `RenderOptions::output_filter` to a function with the
-  same signature as `global_filter`. It runs once per interpolation, `echo` or `cycle`, on the
+  same signature as `global_filter`. Every frame shares it, including isolated partials.
+  It runs once per interpolation, `echo` or `cycle`, on the
   whole value just before the node prints it. That is after the expression's own filters and
   any applicable `global_filter`. A host may recognize a trusted object by
   `value.downcast::<Trusted>()` and escape everything else. A failure is the node's error.
