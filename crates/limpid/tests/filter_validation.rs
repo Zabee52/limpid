@@ -1,7 +1,5 @@
 //! Filter validation is a host policy, separate from Ruby's evaluation options.
 
-#![allow(clippy::unwrap_used)]
-
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
