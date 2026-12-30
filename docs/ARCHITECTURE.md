@@ -109,11 +109,13 @@ error, and the filter is unknown to the engine.
    gives the text an error writes in inline mode. Of these four options, a partial that
    `render` renders keeps only the last, as in Ruby Liquid ([Rendering](#rendering)).
    `active_support` is not one of them: it holds in every partial.
-9. **No input can crash or hang the process.** No panics and no `unsafe`: the workspace lints in
+9. **Bound nesting and parsing work.** No panics and no `unsafe`: the workspace lints in
    `Cargo.toml` forbid `unsafe` and deny `unwrap`, `expect`, `panic!`, indexing and unchecked
    integer arithmetic outside tests. Arithmetic never overflows: integers promote. Nesting is
    bounded when parsing, by Liquid's depth limit, and when rendering, by that limit and by a
-   count of nested body renders that fails before the native stack can. Liquid's own resource
+   count of nested body renders. These bounds assume the engine stacks described under
+   [Parsing](#parsing) and [Rendering](#rendering), sufficient memory, and bounded host
+   callbacks. They do not protect arbitrary recursion in a host extension. Liquid's own resource
    limits are implemented as Liquid defines them. Four bounds are limpid's own, where Ruby
    has none and answers: 100 levels of brackets in a lookup, of a range inside a range or of
    `liquid` inside `liquid` (`Nesting too deep`), 256 levels of two distinct collections
@@ -294,6 +296,17 @@ compiled without a limit cannot be reused under a tighter one.
 
 liquid-spec judges `strict2` and `strict`. It does not run `lax` with this adapter.
 
+- **Stack.** Block, `liquid` and expression nesting can reach their limits together.
+  `Environment::parse` starts and joins a thread with an 8 MiB stack for the whole parse.
+  Failure to start it returns an internal error. A host tag parser runs there, without the
+  caller's thread-local state, and a panic in it still unwinds to the caller. A lazy
+  `Partial::Source` is parsed directly on the render thread, which already has space for the
+  walk and the parser. A host precompiling partials uses `Environment::parse` as for a root.
+  Budget concurrency and cache templates to amortize the thread start.
+  The host still needs stack for the call and for dropping the returned tree. The regression
+  test exercises a fresh 128 KiB native caller with the standard tags, not an already depleted
+  stack. Hosts must size their own stacks for direct calls to lower-level syntax APIs, and
+  bound their own tag parsers and recursive calls into the engine.
 - **The template lexer is lossless.** It yields exact slices of the source, trims nothing and
   knows no tag name. liquid-spec's guides say otherwise, and the reference decides.
 - **The block parser owns trimming and structure.** `-%}` trims the start of the next text, and
@@ -423,7 +436,8 @@ property of the Ruby process, so every frame has it.
   travel in a register or in the object. And a panic in host code does not unwind into the
   caller: in either render mode `render` returns an `internal` error whose cause is
   `the render panicked: ` and the panic's message, and the output is dropped. A render on the
-  caller's own thread is not offered.
+  caller's own thread is not offered. A future one (#65) must reserve space for lazy partial
+  parsing at the deepest supported render, or give that parse its own stack as well.
 
 ## Extension points
 
