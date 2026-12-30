@@ -43,6 +43,19 @@ use syntax::Slots;
 /// Allow for nested blocks, liquid tags and an expression at their independent depth caps.
 const PARSE_STACK_BYTES: usize = 8 << 20;
 
+fn on_parse_stack<T: Send>(parse: impl FnOnce() -> Result<T, Error> + Send) -> Result<T, Error> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .stack_size(PARSE_STACK_BYTES)
+            .spawn_scoped(scope, parse)
+            .map_err(|error| Error::internal(format!("the parse thread did not start: {error}")))?;
+        match thread.join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
 /// The stack of the thread a render runs on. Nested bodies are counted and capped, and this
 /// leaves each level far more room than a debug build takes.
 const RENDER_STACK_BYTES: usize = 256 << 20;
@@ -75,33 +88,24 @@ impl Environment {
     /// the caller's thread-local state. Panics in a host parser still unwind to the caller.
     /// Lazy [`Partial::Source`] parsing uses the render thread's stack directly.
     pub fn parse(&self, source: &str, options: &ParseOptions) -> Result<Template, Error> {
-        std::thread::scope(|scope| {
-            let thread = std::thread::Builder::new()
-                .stack_size(PARSE_STACK_BYTES)
-                .spawn_scoped(scope, || self.parse_after(source, options, &mut false))
-                .map_err(|error| {
-                    Error::internal(format!("the parse thread did not start: {error}"))
-                        .in_template(options.name.as_deref().map(Arc::from).as_ref())
-                })?;
-            match thread.join() {
-                Ok(result) => result,
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
-        })
+        self.parse_source(source, options, None)
     }
 
-    /// Parses a template after another of the same render. `trim` is the parser's trim flag:
-    /// what the parse before this one left, and on return what this one leaves, also when it
-    /// fails.
-    pub(crate) fn parse_after(
+    /// A lazy partial already has the render stack and shares its trim flag with the next
+    /// parse, even on failure. A root starts with a fresh flag and needs its own stack.
+    fn parse_source(
         &self,
         source: &str,
         options: &ParseOptions,
-        trim: &mut bool,
+        render_trim: Option<&mut bool>,
     ) -> Result<Template, Error> {
         let name: Option<Arc<str>> = options.name.as_deref().map(Arc::from);
-        let (root, slots) = syntax::parse_document(self, source, options, trim)
-            .map_err(|error| error.in_template(name.as_ref()))?;
+        let is_root = render_trim.is_none();
+        let mut root_trim = false;
+        let trim = render_trim.unwrap_or(&mut root_trim);
+        let mut parse = || syntax::parse_document(self, source, options, trim);
+        let parsed = if is_root { on_parse_stack(parse) } else { parse() };
+        let (root, slots) = parsed.map_err(|error| error.in_template(name.as_ref()))?;
         Ok(Template {
             inner: Arc::new(Parsed {
                 env: self.clone(),

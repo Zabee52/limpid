@@ -375,7 +375,7 @@ impl Context {
             Partial::Template(template) => template,
             Partial::Source { name, source } => {
                 let options = ParseOptions { name: Some(name), ..options };
-                self.env.parse_after(&source, &options, &mut self.parser_trims)?
+                self.env.parse_source(&source, &options, Some(&mut self.parser_trims))?
             }
         };
         self.partial_cache.insert(key, template.clone());

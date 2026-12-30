@@ -10,7 +10,7 @@ fn nested(blocks: usize, depth: usize, range: bool) -> String {
     let (start, end) = if range { ("(", "..1)") } else { ("x[", "]") };
     format!(
         "{}{{{{ {}x{} }}}}{}",
-        "{% if true %}".repeat(blocks),
+        "{% if false %}".repeat(blocks),
         start.repeat(depth),
         end.repeat(depth),
         "{% endif %}".repeat(blocks),
@@ -71,7 +71,7 @@ fn combined_depth_on_small_stacks() {
 #[test]
 fn partial_sources_keep_the_same_depth_limits_on_the_render_stack() {
     let files = HashMap::from([
-        ("ok".to_string(), nested(100, 100, false).replacen("true", "false", 1)),
+        ("ok".to_string(), nested(100, 100, false)),
         ("deep".to_string(), nested(100, 101, true)),
     ]);
     let env = Environment::builder().partials(files).build();
