@@ -10,7 +10,7 @@ use crate::error::{
     Error, invalid_integer, memory_limits, nesting_too_deep, undefined_drop_method,
     undefined_variable,
 };
-use crate::render::Context;
+use crate::render::{Context, Output};
 use crate::value::{
     self, Hash, Int, OrderOp, Range, Str, Value, is_space_byte, string_to_f64, to_liquid,
     to_liquid_value, truthy,
@@ -400,6 +400,13 @@ impl Variable {
             value = cx.invoke(&call.name, value, &args)?;
         }
         cx.apply_global_filter(value)
+    }
+
+    /// Interpolations and `echo` filter the value at the write. `assign` only evaluates it.
+    pub(crate) fn write(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        let value = self.evaluate(cx)?;
+        let value = cx.apply_output_filter(value)?;
+        value::write(&value, cx, out)
     }
 }
 

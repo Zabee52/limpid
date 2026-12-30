@@ -267,6 +267,9 @@ pub struct ParseOptions {
 /// Ruby Liquid's `global_filter`: a function a value passes through after its own filters.
 pub type GlobalFilter = Arc<dyn Fn(Value, &mut Context) -> Result<Value, Error> + Send + Sync>;
 
+/// A host's transformation at a value's output site. See [`RenderOptions::output_filter`].
+pub type OutputFilter = GlobalFilter;
+
 /// Ruby Liquid's `exception_renderer`: the text an error becomes where it happened.
 pub type ErrorRenderer = Arc<dyn Fn(&Error) -> String + Send + Sync>;
 
@@ -299,14 +302,28 @@ pub struct RenderOptions {
     /// their own date, and `%Z` prints the name. A text can name the zone by the names the
     /// rules give in its year, as `10:00 CEST` does under Berlin's.
     pub zone: Option<ZoneRules>,
-    /// Ruby Liquid's `global_filter`, which is how a host escapes HTML: the value of every
-    /// `{{ }}`, `echo` and `assign` passes through it after its own filters, before it is
+    /// The value of every `{{ }}`, `echo` and `assign` passes through Ruby Liquid's
+    /// `global_filter` after its own filters, before it is
     /// written or stored. So a value that is assigned and then written passes twice, as in
     /// Ruby. An error it returns is the error of the tag it ran for. As in Ruby too, it does
     /// not reach into a partial that `render` renders, whose output is written as it is: a
     /// host that escapes with it escapes there by other means, such as an `escape` in the
     /// partial. A partial that `include` renders passes through it.
     pub global_filter: Option<GlobalFilter>,
+    /// A host policy for `{{ }}`, `echo` and the selected value of `cycle`, including inside
+    /// `include` and isolated `render` partials. Off by default. Each write passes its whole
+    /// value through the function once, after its own filters and any applicable
+    /// [`global_filter`](Self::global_filter). The node prints the returned value as usual
+    /// and handles an error as its own. A host can use [`Value::downcast`] to recognize a
+    /// trusted object before converting ordinary values to escaped text.
+    ///
+    /// Assignments and conditions do not call it. A `capture` filters the writes inside it
+    /// and stores an ordinary string, so writing that string filters it again. The usual
+    /// limits count the resulting bytes after the write, including inside a capture.
+    ///
+    /// This does not sanitize template text, error messages or a host tag's own writes.
+    /// Host tags can opt in with [`Context::apply_output_filter`].
+    pub output_filter: Option<OutputFilter>,
     /// Ruby Liquid's `exception_renderer`, for inline mode: called with each error the render
     /// records, it gives the text that is written where the error happened, in place of
     /// `Liquid error (line 1): ...`. It is called for the errors that write nothing too, those

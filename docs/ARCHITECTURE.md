@@ -104,7 +104,7 @@ error, and the filter is unknown to the engine.
    method that is not there or a filter nobody registered is an error instead of nil. One
    difference is deliberate: Ruby Liquid looks a strict variable up in its first environment
    only, and limpid looks in every scope, the counters and the globals. liquid-spec does not
-   exercise it. `global_filter` is how a host escapes HTML: a function the value of every
+   exercise it. `global_filter` is a function the value of every
    `{{ }}`, `echo` and `assign` passes through after its own filters. `exception_renderer`
    gives the text an error writes in inline mode. Of these four options, a partial that
    `render` renders keeps only the last, as in Ruby Liquid ([Rendering](#rendering)).
@@ -331,7 +331,7 @@ One `Context` serves one top-level render. `render` pushes an isolation frame on
 
 | Per frame | Shared by all frames |
 |---|---|
-| Scope stack, counters, interrupt stack, tag state, strict variables, strict filters, the global filter | Globals, registers, partials and their cache, the resource meter, recorded errors, disabled-tag counts, the nesting count, the `Environment`, the render mode, the exception renderer, the clock and the zone, the `active_support` option |
+| Scope stack, counters, interrupt stack, tag state, strict variables, strict filters, the global filter | Globals, registers, partials and their cache, the resource meter, recorded errors, disabled-tag counts, the nesting count, the `Environment`, the render mode, the output filter, the exception renderer, the clock and the zone, the `active_support` option |
 
 The frame of the template has the three options the render was given, and the frame `render`
 pushes has none of them: the reference builds a partial's context anew
@@ -342,6 +342,18 @@ missing variable is nil, an unknown filter passes its input on and output is not
 through the global filter, whatever the render was given, and all three hold again in the
 caller and in what `include` renders. `active_support` is not among them: it stands for a
 property of the Ruby process, so every frame has it.
+
+- **Filtering writes.** A host can set `RenderOptions::output_filter` to a function with the
+  same signature as `global_filter`. Every frame shares it, including isolated partials.
+  It runs once per interpolation, `echo` or `cycle`, on the
+  whole value just before the node prints it. That is after the expression's own filters and
+  any applicable `global_filter`. A host may recognize a trusted object by
+  `value.downcast::<Trusted>()` and escape everything else. A failure is the node's error.
+  Assignments and conditions skip this hook. A `capture` filters the writes into its
+  buffer and yields an ordinary string, which passes through the function again on each
+  subsequent write. The usual limits measure the resulting bytes after the node writes them.
+  The host still decides how to sanitize literal markup, inline errors and the output of its
+  own tags. A host tag can call `cx.apply_output_filter(value)` before printing a value.
 
 - **Variables.** Lookup goes through the frame's scopes from the top, then its counters, then the
   globals. `cx.set` writes the bottom scope (`assign`, `capture`), `cx.set_local` the top scope
@@ -583,5 +595,6 @@ a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first
 UTC by default, or as `zone`, the rules of one whose offset changes with the date, which
 replace it, Ruby Liquid's two hooks, both absent by default: `global_filter`, a function
 `Fn(Value, &mut Context) -> Result<Value, Error>`, and `exception_renderer`, a function
-`Fn(&Error) -> String`, and `active_support`, off by default, which turns on what
-ActiveSupport changes in Ruby and which `cx.active_support()` reads.
+`Fn(&Error) -> String`. Two more options are off by default: `output_filter`
+([Rendering](#rendering)) and `active_support`, which turns on what ActiveSupport changes
+in Ruby and which `cx.active_support()` reads.
