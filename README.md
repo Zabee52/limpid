@@ -4,6 +4,16 @@ A Liquid template engine in Rust, built to render the same bytes as Shopify's Ru
 
 Correctness is judged by [liquid-spec](https://github.com/Shopify/liquid-spec), Shopify's acceptance suite.
 
+## Hosting untrusted templates
+
+Set `ParseOptions::max_source_bytes` for each source and `RenderOptions::limits` for each render.
+Bound the total input, the partial cache, execution time and memory in the host. Run untrusted
+templates in a separate process without credentials or network access, with a deadline the host can enforce.
+
+For HTML, choose an escaping policy in `RenderOptions::output_filter`. It is off by default.
+Handle literal markup, error text and the output of custom tags separately. See
+[parsing](docs/ARCHITECTURE.md#parsing) and [rendering](docs/ARCHITECTURE.md#rendering).
+
 ## Run the specs
 
 ```sh
@@ -30,3 +40,16 @@ scripts/record                         # writes spec/recorded/ anew
 
 - `crates/limpid`: the engine. It knows nothing about shops.
 - `crates/spec-server`: a JSON-RPC bridge that lets liquid-spec drive the engine.
+
+## Licence
+
+limpid is available under the [MIT licence](LICENSE). Keep the following notices with the
+corresponding material when redistributing it.
+
+- [Ruby date and time](notices/ruby-date-and-time.txt). The time parser follows
+  [Tadayoshi Funaba's date parser](https://github.com/ruby/date/blob/v3.5.1/ext/date/date_parse.c)
+  and [Ruby's time library](https://github.com/ruby/time/blob/v0.4.2/lib/time.rb).
+- [Liquid](notices/liquid.txt) and [Active Support](notices/active-support.txt). The engine uses
+  Liquid's diagnostic messages. The test corpus includes recorded answers from these libraries.
+- [liquid-spec](spec/recorded/liquid-spec/LICENSE.txt). Its notice covers the recorded suite
+  and the [verdict logic](crates/spec-server/src/judge.rs) ported from the Ruby runner.
