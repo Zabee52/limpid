@@ -108,6 +108,10 @@ impl Environment {
         self.registry.filters.get(name).cloned()
     }
 
+    fn has_filter(&self, name: &str) -> bool {
+        self.registry.filters.contains_key(name)
+    }
+
     /// The names tags are registered under, in no order. `liquid` is not among the standard
     /// ones, since it belongs to the parser. A tag a host registers under that name is listed
     /// here, and is never called ([`EnvironmentBuilder::tag`]).
@@ -431,23 +435,24 @@ impl Template {
         Ok(Rendered { output: out.into_bytes(), encoding, errors: cx.take_errors() })
     }
 
+    fn name_or(&self, fallback: Option<&str>) -> Option<Arc<str>> {
+        self.inner.name.clone().or_else(|| fallback.map(Arc::from))
+    }
+
     // A precompiled template has no source to reparse. The registry is immutable and
     // shared with cx.environment(), even when the default partials were stripped.
     fn check_filter_policy(&self, cx: &Context, requested: Option<&str>) -> Result<(), Error> {
-        if cx.parse_options().validate_filters
-            && (!self.options().validate_filters
-                || !Arc::ptr_eq(&self.inner.env.registry, &cx.environment().registry))
+        if !cx.parse_options().validate_filters
+            || (self.options().validate_filters
+                && Arc::ptr_eq(&self.inner.env.registry, &cx.environment().registry))
         {
-            let error = Error::new(
-                ErrorKind::Context,
-                "partial must be parsed with filter validation in this environment",
-            );
-            return Err(match self.name().or(requested) {
-                Some(name) => error.named(name),
-                None => error,
-            });
+            return Ok(());
         }
-        Ok(())
+        Err(Error::new(
+            ErrorKind::Context,
+            "partial must be parsed with filter validation in this environment",
+        )
+        .in_template(self.name_or(requested).as_ref()))
     }
 
     /// Renders the template inside a render, as `include` and `render` do with a partial: it
@@ -459,7 +464,7 @@ impl Template {
     pub fn render_into(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
         self.check_filter_policy(cx, None)?;
         cx.reset_scores()?;
-        let name = self.inner.name.clone().or_else(|| cx.template_name().map(Arc::from));
+        let name = self.name_or(cx.template_name());
         let previous = cx.swap_template_name(name);
         let result = match self.inner.root.render(cx, out) {
             // The reference rescues the limit's error where a template's render ends, the

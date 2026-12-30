@@ -361,7 +361,7 @@ impl Variable {
         variable.name = Expr::parse(&tokens.expression()?)?;
         while tokens.accept(TokenKind::Pipe).is_some() {
             let name = tokens.consume(TokenKind::Id)?;
-            if registry.is_some_and(|env| env.filter(&name).is_none()) {
+            if registry.is_some_and(|env| !env.has_filter(&name)) {
                 return Err(undefined_filter(&name));
             }
             let mut call = FilterCall { name, positional: Vec::new(), keywords: Vec::new() };

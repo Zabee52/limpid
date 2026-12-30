@@ -106,6 +106,9 @@ fn a_permissive_or_differently_registered_cache_cannot_bypass_validation() {
         };
         let render = "{% render 'p' %}";
         assert_eq!(run(&env, &warm, render).unwrap().output, b"ok");
+        if warm.validate_filters {
+            assert_eq!(run(&env, &validating(), render).unwrap().output, b"ok");
+        }
         // An empty loop loads the partial but never calls render_into.
         for root in [render, "{% include 'p' %}", "{% render 'p' for items %}"] {
             let error = run(checked, &validating(), root).unwrap_err();
@@ -126,12 +129,13 @@ fn a_tag_cannot_render_an_unchecked_template_directly_into_a_validated_render() 
         }
     }
 
+    let unchecked = Environment::builder()
+        .build()
+        .parse("{{ 1 | missing_filter }}", &ParseOptions::default())
+        .unwrap();
     let env = Environment::builder()
-        .tag("embed", |_: &mut TagParser| -> Result<Box<dyn Node>, Error> {
-            let unchecked = Environment::builder()
-                .build()
-                .parse("{{ 1 | missing_filter }}", &ParseOptions::default())?;
-            Ok(Box::new(Embed(unchecked)))
+        .tag("embed", move |_: &mut TagParser| -> Result<Box<dyn Node>, Error> {
+            Ok(Box::new(Embed(unchecked.clone())))
         })
         .build();
     let template = env.parse("{% embed %}", &validating()).unwrap();
