@@ -14,6 +14,13 @@ For HTML, choose an escaping policy in `RenderOptions::output_filter`. It is off
 Handle literal markup, error text and the output of custom tags separately. See
 [parsing](docs/ARCHITECTURE.md#parsing) and [rendering](docs/ARCHITECTURE.md#rendering).
 
+## Rendering many templates
+
+Wrap a synchronous worker loop in [`limpid::with_render_stack`](crates/limpid/src/stack.rs)
+to start one thread for the loop. Each call to `Template::render` still gets a fresh context.
+Hooks share the worker's thread-local state, so keep request data in registers. Without this
+opt-in, each root parse and render starts and joins its own thread.
+
 ## Run the specs
 
 ```sh

@@ -6,6 +6,7 @@
 
 mod access;
 mod convert;
+mod globals;
 mod hash;
 mod num;
 mod object;

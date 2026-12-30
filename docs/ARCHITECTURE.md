@@ -133,6 +133,7 @@ error, and the filter is unknown to the engine.
 ```
 lib.rs          public API: Environment and its builder, Template, ParseOptions, RenderOptions,
                 Rendered, re-exports
+stack.rs        with_render_stack and exclusive use of a worker stack
 error.rs        error kinds, the wording files share, and the one function that decides what
                 becomes of an error
 value/          Value, Str, numbers, Object (the drop trait), conversions, relations, printing,
@@ -164,7 +165,8 @@ A value is nil, a boolean, an integer, a float, a string, a symbol, an array, a 
 an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the spec bridge.
 
 - **Strings are bytes** with Ruby's encoding tag: UTF-8, US-ASCII or binary. `Str` belongs to
-  `value/` and nothing else assumes UTF-8. The tag shows in Ruby Liquid, where
+  `value/` and nothing else assumes UTF-8. Short text fits inline and longer strings share
+  their backing bytes. The tag shows in Ruby Liquid, where
   `{{ 'é' | base64_encode | base64_decode | size }}` is 2, so length, character filters, equality
   and concatenation follow it, even on bytes that are not valid text. `Output` is such a string.
   A string may be marked html safe (`Str::html_safe`), which is ActiveSupport's `SafeBuffer`,
@@ -189,7 +191,12 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   and at most its length times its limbs in another radix.
 - **Symbols, hashes and ranges.** A symbol is only a hash key or a nested element, and becomes a
   string at `to_liquid`. A hash keeps insertion order, and a key is any value, matched by key
-  equality. A range is an integer begin, an optional end and an exclusive flag, never expanded
+  equality. Small string-keyed records can be scanned directly. Records collected in one pass
+  with strictly increasing string keys can use binary search on the entries up to `SORTED_LIMIT`.
+  Other large records and hashes with other keys use a separate index. A loop over an array or
+  hash keeps a shared window and builds each item as the loop reaches it.
+  A range is an integer begin,
+  an optional end and an exclusive flag, never expanded
   but by a filter that works on its items. Such a filter spreads at most 1,048,576 of them,
   and a longer range is the error `Memory limits exceeded`, where Ruby has no bound.
 - **Times.** `Time` and `Date` are Ruby's: what a host hands a template as `created_at`, and
@@ -297,12 +304,12 @@ compiled without a limit cannot be reused under a tighter one.
 liquid-spec judges `strict2` and `strict`. It does not run `lax` with this adapter.
 
 - **Stack.** Block, `liquid` and expression nesting can reach their limits together.
-  `Environment::parse` starts and joins a thread with an 8 MiB stack for the whole parse.
+  By default, `Environment::parse` starts and joins a thread with an 8 MiB stack for the parse.
   Failure to start it returns an internal error. A host tag parser runs there, without the
   caller's thread-local state, and a panic in it still unwinds to the caller. A lazy
   `Partial::Source` is parsed directly on the render thread, which already has space for the
   walk and the parser. A host precompiling partials uses `Environment::parse` as for a root.
-  Budget concurrency and cache templates to amortize the thread start.
+  An outer parse in `with_render_stack` uses the worker stack described under Rendering.
   The host still needs stack for the call and for dropping the returned tree. The regression
   test exercises a fresh 128 KiB native caller with the standard tags, not an already depleted
   stack. Hosts must size their own stacks for direct calls to lower-level syntax APIs, and
@@ -364,6 +371,9 @@ Every frame shares `active_support` because it describes the Ruby process.
 - **Variables.** Lookup goes through the frame's scopes from the top, then its counters, then the
   globals. `cx.set` writes the bottom scope (`assign`, `capture`), `cx.set_local` the top scope
   (loop variables, partial arguments) and `cx.counter` the counters (`increment`, `decrement`).
+  A scope holds its first two names and values inline and uses a map for additional names.
+  Rebinding a variable keeps the name. When either assignment limit is enabled, `assign`
+  counts nested entries up to its depth cap. Without either limit it skips that walk.
   No tag writes the globals. They are Liquid's static environments, and `render` partials see them.
   `self` is not a variable unless something is set under that name: it resolves to an object
   that looks its keys up as variables, so `self.title` is `title`, and it prints as
@@ -382,8 +392,8 @@ Every frame shares `active_support` because it describes the Ruby process.
   score after each node and counts nesting. Interrupts are a stack in the frame, because one
   loop pass can leave several, and `Node::render` never returns a control-flow value.
 - **Partials.** `cx.partial(name)` loads through `Partials`, parses with the options of the
-  template being rendered and the partial's own name, and caches per render by name and mode,
-  across frames. A parse failure is not cached and surfaces as a render error under the
+  template being rendered and the partial's own name. The parse mode is fixed for the render,
+  so frames share a cache keyed by name. A parse failure is not cached and surfaces under the
   partial's name. The parser's trim flag goes from one parse of a render to the next, because
   the reference parses a template and its partials with one parse context and no parse resets
   the flag: when the last tag or output the parser read ended in `-%}` or `-}}`, at the end
@@ -454,16 +464,20 @@ Every frame shares `active_support` because it describes the Ruby process.
   what a text leaves out is 1970-01-01 00:00:00.
 - **Depth.** Liquid's depth is the frame's base plus its scope count, at most 100: `for`,
   `tablerow` and `include` push a scope with `cx.scoped(..)`, and `render` adds one to the base.
-  Separately, `Context` counts nested `Body` renders and fails at 2,000, above the roughly 1,000
-  the reference completes. The walk runs on a thread whose stack is sized for that cap, started
-  for the one `render` call and joined before it returns, so all of `Context` is `Send`. A host
-  sees two consequences. Its objects, filters, tags and partials run on that thread, where the
-  caller's thread-locals (an async runtime's handle, a tracing span) are absent: such things
-  travel in a register or in the object. And a panic in host code does not unwind into the
-  caller: in either render mode `render` returns an `internal` error whose cause is
-  `the render panicked: ` and the panic's message, and the output is dropped. A render on the
-  caller's own thread is not offered. A future one (#65) must reserve space for lazy partial
-  parsing at the deepest supported render, or give that parse its own stack as well.
+  Separately, `Context` allows up to 2,000 nested `Body` renders, above the roughly 1,000
+  the reference completes. The walk uses a 256 MiB stack to accommodate that depth and lazy
+  partial parsing. By default each `Template::render` starts and joins a dedicated thread.
+  Hooks cannot see the caller's thread-local state. A hook panic drops the output and returns
+  an internal error with the panic message in either mode.
+- **Worker loop.** `with_render_stack` starts a scoped thread once for a synchronous loop.
+  Its stack adds 8 MiB for the host above the engine budget. Run outer parses and renders
+  near the top of the loop. Each takes exclusive use of the stack until it returns or
+  unwinds. A hook calling `Environment::parse` or `Template::render` starts a fresh thread
+  just as it would outside the loop. The worker catches render panics at the same boundary
+  and lets parser panics unwind. Every render still builds a fresh context and meter.
+  Thread-local state in host hooks persists between calls, including after a caught panic.
+  Use registers for request data. A host that needs fresh thread-local state on every call
+  should use the default path.
 
 ## Extension points
 
@@ -540,7 +554,7 @@ pub trait Node: Send + Sync + fmt::Debug {
 
 /// Where `{% include %}` and `{% render %}` find their templates.
 pub trait Partials: Send + Sync {
-    /// The engine asks once per name and parse mode in a render. `options` are those of the
+    /// The engine asks once per successfully loaded name in a render. `options` are those of the
     /// template being rendered with `name` set to the partial's name, and can key a host's
     /// cache of parsed templates. When there is no such partial, the error says so: Liquid has
     /// no wording of its own.
@@ -604,7 +618,10 @@ equality and hashing, keeping validated templates separate from permissively par
 
 `rendered.output` is bytes, `rendered.encoding` their encoding, and `rendered.errors` every error
 the render recorded. In raise mode the first error is the `Err` of `render` instead. `globals` is
-a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first use.
+a hash or an `Object` that resolves names on demand. For an immutable input, a host can use
+`Value::lazy_globals(names, resolve)` to convert only the top-level fields that templates read.
+Each declared name has its own `OnceLock` shared by clones and partials. Build a new set for
+each input. Dynamic or fallible lookups use the ordinary `Object` hooks on every call.
 `RenderOptions` carries `mode` (raise or inline, inline by default), `strict_variables`,
 `strict_filters`, `strict_filters_in_isolated_frames`, `limits`, `registers`, `partials`, `now`,
 the zone as `utc_offset` in seconds,

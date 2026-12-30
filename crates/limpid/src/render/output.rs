@@ -22,7 +22,11 @@ impl Default for Output {
 
 impl Output {
     pub fn new() -> Output {
-        Output { bytes: Vec::new(), encoding: Encoding::Utf8, non_ascii: false }
+        Self::with_capacity(0)
+    }
+
+    pub(crate) fn with_capacity(capacity: usize) -> Output {
+        Output { bytes: Vec::with_capacity(capacity), encoding: Encoding::Utf8, non_ascii: false }
     }
 
     /// Appends text the engine itself wrote, such as a counter's digits, without looking at

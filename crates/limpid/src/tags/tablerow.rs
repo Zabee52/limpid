@@ -127,7 +127,7 @@ impl TableRow {
 
     fn walk(
         &self,
-        items: &value::Items,
+        items: &value::LoopItems,
         tablerowloop: &TableRowLoop,
         cx: &mut Context,
         out: &mut Output,

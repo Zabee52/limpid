@@ -41,6 +41,7 @@ pub fn write(value: &Value, cx: &mut Context, out: &mut Output) -> Result<(), Er
 fn write_at(value: &Value, cx: &mut Context, out: &mut Output, depth: usize) -> Result<(), Error> {
     match value {
         Value::Nil => Ok(()),
+        Value::Str(text) => out.write(text),
         Value::Array(items) if depth <= MAX_DEPTH => {
             items.iter().try_for_each(|item| write_at(item, cx, out, depth.saturating_add(1)))
         }

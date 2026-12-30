@@ -34,9 +34,7 @@ enum Node {
 
 #[derive(Debug)]
 enum Name {
-    /// Markup with nothing in it to look up, such as `%`.
-    Missing,
-    Plain(String),
+    Plain(Value),
     /// `[expression]` in first place: the variable whose name the expression gives.
     Dynamic(Expr),
 }
@@ -84,20 +82,25 @@ impl Expr {
             }
             Node::Lookup { name, lookups } => {
                 let mut object = match name {
-                    Name::Missing => cx.find_variable(&Value::Nil)?,
-                    Name::Plain(name) => cx.get(name)?,
+                    Name::Plain(name) => cx.find_variable(name)?,
                     Name::Dynamic(expr) => {
                         let key = expr.evaluate(cx)?;
                         cx.find_variable(&key)?
                     }
                 };
                 for segment in lookups {
-                    let key = segment.key.evaluate(cx)?;
-                    let key = to_liquid_value(key, cx)?;
-                    match value::lookup(&object, &key, segment.command, cx)? {
+                    let evaluated;
+                    let key = match segment.key.as_literal() {
+                        Some(key @ Value::Str(_)) => key,
+                        _ => {
+                            evaluated = to_liquid_value(segment.key.evaluate(cx)?, cx)?;
+                            &evaluated
+                        }
+                    };
+                    match value::lookup(&object, key, segment.command, cx)? {
                         Some(found) => object = to_liquid(found, cx)?,
                         None if cx.strict_variables() => {
-                            let key = value::to_s(&key, cx)?;
+                            let key = value::to_s(key, cx)?;
                             let key = key.to_string_lossy();
                             // Only a drop has methods to miss: a time and a date have
                             // no `[]`, like the values that are no objects.
@@ -290,10 +293,11 @@ fn parse_lookup(markup: &str, depth: usize) -> Result<Expr, Error> {
     let deeper = depth.saturating_add(1);
     let mut pieces = lookup_pieces(markup).into_iter();
     let name = match pieces.next() {
-        None => Name::Missing,
+        // Markup with nothing to look up, such as `%`, uses nil as its variable key.
+        None => Name::Plain(Value::Nil),
         Some(piece) => match bracketed(piece) {
             Some(inner) => Name::Dynamic(parse_at(inner, deeper)?),
-            None => Name::Plain(piece.to_string()),
+            None => Name::Plain(Value::str(piece)),
         },
     };
     let lookups = pieces
@@ -394,7 +398,9 @@ impl Variable {
     pub fn evaluate(&self, cx: &mut Context) -> Result<Value, Error> {
         let mut value = self.name.evaluate(cx)?;
         for call in &self.filters {
-            let mut args = Vec::with_capacity(call.positional.len().saturating_add(1));
+            let mut args = Vec::with_capacity(
+                call.positional.len().saturating_add(usize::from(!call.keywords.is_empty())),
+            );
             for expr in &call.positional {
                 args.push(expr.evaluate(cx)?);
             }

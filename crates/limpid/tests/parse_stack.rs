@@ -86,3 +86,37 @@ fn partial_sources_keep_the_same_depth_limits_on_the_render_stack() {
     assert_eq!(error.kind(), ErrorKind::StackLevel);
     assert_eq!(error.template_name(), Some("deep"));
 }
+
+#[test]
+fn a_reused_worker_stack_fits_both_root_and_lazy_partial_parsing() {
+    limpid::with_render_stack(|| {
+        check_depths();
+        partial_sources_keep_the_same_depth_limits_on_the_render_stack();
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_last_body_on_a_worker_can_still_parse_a_lazy_partial() {
+    // The root and 19 partials account for 19 * 100 + 99 bodies. The last partial
+    // parses a full-depth expression and renders just its root, body 2,000.
+    let wrap = |blocks, next| {
+        format!(
+            "{}{{% render '{next}' %}}{}",
+            "{% if true %}".repeat(blocks),
+            "{% endif %}".repeat(blocks),
+        )
+    };
+    let mut files = HashMap::new();
+    for n in 1..20 {
+        files.insert(n.to_string(), wrap(if n == 19 { 98 } else { 99 }, n + 1));
+    }
+    files.insert("20".to_string(), nested(100, 100, false) + "done");
+    let env = Environment::builder().partials(files).build();
+    limpid::with_render_stack(|| {
+        let template = env.parse(&wrap(99, 1), &ParseOptions::default()).unwrap();
+        let options = RenderOptions { mode: RenderMode::Raise, ..Default::default() };
+        assert_eq!(template.render(&Value::Nil, options).unwrap().output, b"done");
+    })
+    .unwrap();
+}
