@@ -51,4 +51,5 @@ corresponding material when redistributing it.
   and [Ruby's time library](https://github.com/ruby/time/blob/v0.4.2/lib/time.rb).
 - [Liquid](notices/liquid.txt) and [Active Support](notices/active-support.txt). The engine uses
   Liquid's diagnostic messages. The test corpus includes recorded answers from these libraries.
-- [liquid-spec](spec/recorded/liquid-spec/LICENSE.txt). Its notice accompanies the recorded suite.
+- [liquid-spec](spec/recorded/liquid-spec/LICENSE.txt). Its notice covers the recorded suite
+  and the [verdict logic](crates/spec-server/src/judge.rs) ported from the Ruby runner.
