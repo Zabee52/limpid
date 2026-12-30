@@ -191,8 +191,11 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
   and at most its length times its limbs in another radix.
 - **Symbols, hashes and ranges.** A symbol is only a hash key or a nested element, and becomes a
   string at `to_liquid`. A hash keeps insertion order, and a key is any value, matched by key
-  equality. Small string-keyed records can be scanned directly. Larger hashes and hashes
-  with other keys use an index into the same ordered entries. A range is an integer begin,
+  equality. Small string-keyed records can be scanned directly. Records collected in one pass
+  with strictly increasing string keys can use binary search on the entries up to `SORTED_LIMIT`.
+  Other large records and hashes with other keys use a separate index. A loop over an array or
+  hash keeps a shared window and builds each item as the loop reaches it.
+  A range is an integer begin,
   an optional end and an exclusive flag, never expanded
   but by a filter that works on its items. Such a filter spreads at most 1,048,576 of them,
   and a longer range is the error `Memory limits exceeded`, where Ruby has no bound.
@@ -368,6 +371,9 @@ Every frame shares `active_support` because it describes the Ruby process.
 - **Variables.** Lookup goes through the frame's scopes from the top, then its counters, then the
   globals. `cx.set` writes the bottom scope (`assign`, `capture`), `cx.set_local` the top scope
   (loop variables, partial arguments) and `cx.counter` the counters (`increment`, `decrement`).
+  A scope holds its first two names and values inline and uses a map for additional names.
+  Rebinding a variable keeps the name. When either assignment limit is enabled, `assign`
+  counts nested entries up to its depth cap. Without either limit it skips that walk.
   No tag writes the globals. They are Liquid's static environments, and `render` partials see them.
   `self` is not a variable unless something is set under that name: it resolves to an object
   that looks its keys up as variables, so `self.title` is `title`, and it prints as
@@ -612,7 +618,10 @@ equality and hashing, keeping validated templates separate from permissively par
 
 `rendered.output` is bytes, `rendered.encoding` their encoding, and `rendered.errors` every error
 the render recorded. In raise mode the first error is the `Err` of `render` instead. `globals` is
-a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first use.
+a hash or an `Object` that resolves names on demand. For an immutable input, a host can use
+`Value::lazy_globals(names, resolve)` to convert only the top-level fields that templates read.
+Each declared name has its own `OnceLock` shared by clones and partials. Build a new set for
+each input. Dynamic or fallible lookups use the ordinary `Object` hooks on every call.
 `RenderOptions` carries `mode` (raise or inline, inline by default), `strict_variables`,
 `strict_filters`, `strict_filters_in_isolated_frames`, `limits`, `registers`, `partials`, `now`,
 the zone as `utc_offset` in seconds,

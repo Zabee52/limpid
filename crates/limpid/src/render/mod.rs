@@ -50,7 +50,42 @@ pub struct Timestamp {
     pub nanos: u32,
 }
 
-type Scope = HashMap<String, Value>;
+/// A loop normally binds just its loop object and its item. Keep those two names and
+/// values in the scope itself, with a map for further names so the scan stays bounded.
+#[derive(Default)]
+struct Scope {
+    inline: [Option<(Str, Value)>; 2],
+    rest: HashMap<String, Value>,
+}
+
+impl Scope {
+    fn get(&self, name: &str) -> Option<&Value> {
+        for (key, value) in self.inline.iter().flatten() {
+            if key.as_bytes() == name.as_bytes() {
+                return Some(value);
+            }
+        }
+        self.rest.get(name)
+    }
+
+    fn set(&mut self, name: &str, value: Value) {
+        for slot in &mut self.inline {
+            let Some((key, stored)) = slot else {
+                *slot = Some((Str::new(name), value));
+                return;
+            };
+            if key.as_bytes() == name.as_bytes() {
+                *stored = value;
+                return;
+            }
+        }
+        if let Some(stored) = self.rest.get_mut(name) {
+            *stored = value;
+        } else {
+            self.rest.insert(name.to_owned(), value);
+        }
+    }
+}
 
 /// What `render` isolates: a partial rendered with `render` gets a fresh frame, and one
 /// rendered with `include` stays in its caller's.
@@ -227,14 +262,14 @@ impl Context {
 
     /// Sets a variable in the frame's outermost scope, as `assign` and `capture` do.
     pub fn set(&mut self, name: &str, value: Value) {
-        self.current.bottom.insert(name.to_string(), value);
+        self.current.bottom.set(name, value);
     }
 
     /// Sets a variable in the innermost scope, as a loop does for its variable and a partial
     /// tag for its arguments.
     pub fn set_local(&mut self, name: &str, value: Value) {
         let scope = self.current.pushed.last_mut().unwrap_or(&mut self.current.bottom);
-        scope.insert(name.to_string(), value);
+        scope.set(name, value);
     }
 
     /// The counter `increment` and `decrement` share under `name`. It starts at zero, and a
@@ -249,7 +284,7 @@ impl Context {
         &mut self,
         body: impl FnOnce(&mut Context) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.current.pushed.push(Scope::new());
+        self.current.pushed.push(Scope::default());
         let result =
             if self.current.depth() > MAX_DEPTH { Err(nesting_too_deep()) } else { body(self) };
         self.current.pushed.pop();
@@ -430,6 +465,10 @@ impl Context {
     /// Adds to the render score, which a loop does for each item of a range.
     pub fn charge_render(&mut self, amount: usize) -> Result<(), Error> {
         self.meter.render_score(amount)
+    }
+
+    pub(crate) fn tracks_assignments(&self) -> bool {
+        self.meter.tracks_assignments()
     }
 
     /// Adds to the assign score, which `assign` does with the size of what it stores.
@@ -664,5 +703,59 @@ impl Object for SelfDrop {
 
     fn equals(&self, rhs: &Value, _cx: &mut Context) -> Result<Option<bool>, Error> {
         Ok(Some(rhs.downcast::<SelfDrop>().is_some_and(|other| other.depth == self.depth)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebinding_an_item_reuses_its_name_even_when_long() {
+        let mut scope = Scope::default();
+        let item = "a_name_longer_than_an_inline_string";
+        scope.set("forloop", Value::Nil);
+        scope.set(item, Value::Bool(false));
+        let name = scope.inline[1].as_ref().unwrap().0.as_bytes().as_ptr();
+        scope.set(item, Value::Bool(true));
+        assert_eq!(scope.inline[1].as_ref().unwrap().0.as_bytes().as_ptr(), name);
+        assert_eq!(scope.rest.capacity(), 0);
+        assert!(matches!(scope.get(item), Some(Value::Bool(true))));
+    }
+
+    #[test]
+    fn scopes_shadow_and_restore_names_in_both_slots_and_the_map() -> Result<(), Error> {
+        let env = Environment::builder().build();
+        let mut cx =
+            Context::new(env, ParseOptions::default(), Value::Nil, RenderOptions::default());
+        let names = ["first", "second", "third", "fourth"];
+        for name in names {
+            cx.set(name, Value::Bool(false));
+        }
+        cx.scoped(|cx| {
+            for name in names {
+                cx.set_local(name, Value::Nil);
+                cx.set(name, Value::Bool(true));
+                assert!(cx.get(name)?.is_nil());
+                cx.set_local(name, Value::Bool(false));
+            }
+            cx.isolated(|cx| {
+                for name in names {
+                    assert!(cx.get(name)?.is_nil());
+                    cx.set_local(name, Value::Bool(true));
+                    assert!(matches!(cx.in_caller(|cx| cx.get(name))?, Value::Bool(false)));
+                    assert!(matches!(cx.get(name)?, Value::Bool(true)));
+                }
+                Ok(())
+            })?;
+            for name in names {
+                assert!(matches!(cx.get(name)?, Value::Bool(false)));
+            }
+            Ok(())
+        })?;
+        for name in names {
+            assert!(matches!(cx.get(name)?, Value::Bool(true)));
+        }
+        Ok(())
     }
 }

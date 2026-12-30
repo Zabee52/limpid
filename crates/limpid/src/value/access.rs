@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::{
-    Int, Range, Str, Value, c_long, c_long_from_float, float_to_s, is_temporal, time_to_a,
+    Hash, Int, Range, Str, Value, c_long, c_long_from_float, float_to_s, is_temporal, time_to_a,
     to_liquid, to_s,
 };
 use crate::error::{Error, cannot_select_property, memory_limits, undefined_drop_method};
@@ -426,9 +426,59 @@ impl Items {
     }
 }
 
-fn window(items: &[Value], from: usize, to: Option<usize>) -> Vec<Value> {
-    let end = to.unwrap_or(items.len()).min(items.len());
-    items.get(from..end).map(<[Value]>::to_vec).unwrap_or_default()
+/// A tag keeps a shared collection alive and clones only the items its body reaches.
+/// Host slices and integer spans already have their own representation in [`Items`].
+pub(crate) enum LoopItems {
+    Array(Arc<Vec<Value>>, Window),
+    Pairs(Arc<Hash>, Window),
+    Other(Items),
+}
+
+pub(crate) struct Window {
+    indices: std::ops::Range<usize>,
+    reversed: bool,
+}
+
+impl Window {
+    fn at(&self, index: usize) -> Option<usize> {
+        let mut indices = self.indices.clone();
+        if self.reversed { indices.nth_back(index) } else { indices.nth(index) }
+    }
+}
+
+impl LoopItems {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Array(_, window) | Self::Pairs(_, window) => window.indices.len(),
+            Self::Other(items) => items.len(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn is_span(&self) -> bool {
+        matches!(self, Self::Other(items) if items.is_span())
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<Value> {
+        match self {
+            Self::Array(items, window) => items.get(window.at(index)?).cloned(),
+            Self::Pairs(hash, window) => {
+                let (key, value) = hash.entry_at(window.at(index)?)?;
+                Some(Value::array([key.clone(), value.clone()]))
+            }
+            Self::Other(items) => items.get(index),
+        }
+    }
+
+    pub(crate) fn reverse(&mut self) {
+        match self {
+            Self::Array(_, window) | Self::Pairs(_, window) => window.reversed = !window.reversed,
+            Self::Other(items) => items.reverse(),
+        }
+    }
 }
 
 /// The items `from..to` that `for` or `tablerow` walks. A range is not built, a string is one
@@ -443,7 +493,45 @@ pub fn for_items(
     allow_endless: bool,
     cx: &mut Context,
 ) -> Result<Items, Error> {
-    Ok(match value {
+    let items = loop_items(value, from, to, allow_endless, cx)?;
+    if let LoopItems::Other(items) = items {
+        return Ok(items);
+    }
+    let mut list = Vec::with_capacity(items.len());
+    list.extend((0..items.len()).map_while(|index| items.get(index)));
+    Ok(Items::List(list))
+}
+
+/// [`for_items`] for built-in tags, without materializing a list for arrays and hashes.
+pub(crate) fn loop_items(
+    value: &Value,
+    from: usize,
+    to: Option<usize>,
+    allow_endless: bool,
+    cx: &mut Context,
+) -> Result<LoopItems, Error> {
+    if let Some(items) = collection_items(value, from, to, allow_endless, cx)? {
+        return Ok(items);
+    }
+    let list = match value {
+        Value::Str(s) if !s.is_empty() => vec![value.clone()],
+        _ => Vec::new(),
+    };
+    Ok(LoopItems::Other(Items::List(list)))
+}
+
+/// `render ... for` walks collections, even empty ones, but renders a non-collection once.
+pub(crate) fn collection_items(
+    value: &Value,
+    from: usize,
+    to: Option<usize>,
+    allow_endless: bool,
+    cx: &mut Context,
+) -> Result<Option<LoopItems>, Error> {
+    let window = |len| Window { indices: from..to.unwrap_or(len).min(len), reversed: false };
+    Ok(Some(match value {
+        Value::Array(items) => LoopItems::Array(items.clone(), window(items.len())),
+        Value::Hash(hash) => LoopItems::Pairs(hash.clone(), window(hash.len())),
         Value::Range(range) => {
             let total = match range.len() {
                 Some(total) => total,
@@ -462,21 +550,19 @@ pub fn for_items(
                 cx.charge_render(finish)?;
             }
             let first = range.begin.add(&Int::from(from)).map_err(Error::from)?;
-            Items::Span { first, len: finish.saturating_sub(from), descending: false, paid }
+            LoopItems::Other(Items::Span {
+                first,
+                len: finish.saturating_sub(from),
+                descending: false,
+                paid,
+            })
         }
-        Value::Array(items) => Items::List(window(items, from, to)),
-        Value::Hash(hash) => {
-            let pairs: Vec<Value> = hash
-                .iter()
-                .map(|(key, value)| Value::Array(Arc::new(vec![key.clone(), value.clone()])))
-                .collect();
-            Items::List(window(&pairs, from, to))
+        Value::Object(host) => {
+            let Some(items) = host.slice(from, to, cx)? else { return Ok(None) };
+            LoopItems::Other(Items::List(items))
         }
-        Value::Str(s) if s.is_empty() => Items::List(Vec::new()),
-        Value::Str(_) => Items::List(vec![value.clone()]),
-        Value::Object(host) => Items::List(host.slice(from, to, cx)?.unwrap_or_default()),
-        _ => Items::List(Vec::new()),
-    })
+        _ => return Ok(None),
+    }))
 }
 
 #[cfg(test)]
@@ -484,6 +570,29 @@ mod tests {
     use super::*;
     use crate::value::inspect;
     use crate::{Environment, ParseOptions, RenderOptions};
+
+    #[test]
+    fn shared_windows_clip_both_directions_and_preserve_public_lists() {
+        let env = Environment::builder().build();
+        let mut cx =
+            Context::new(env, ParseOptions::default(), Value::Nil, RenderOptions::default());
+        let array = Value::array([1, 2, 3].map(Value::from));
+        let hash = Value::hash((1..=3).map(|n| (n, Value::from(n))));
+        for source in [array, hash] {
+            for (from, to, len) in [(1, usize::MAX, 2), (2, 1, 0), (usize::MAX, 3, 0)] {
+                let mut items = loop_items(&source, from, Some(to), false, &mut cx).unwrap();
+                let public = for_items(&source, from, Some(to), false, &mut cx).unwrap();
+                assert!(matches!(public, Items::List(_)));
+                assert_eq!(public.len(), len);
+                assert_eq!(items.len(), len);
+                for _ in 0..2 {
+                    assert!(items.get(len).is_none());
+                    assert!(items.get(usize::MAX).is_none());
+                    items.reverse();
+                }
+            }
+        }
+    }
 
     /// What Ruby 4.0 answers for `item[key]`, as `p` prints it.
     #[test]

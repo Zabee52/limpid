@@ -4,7 +4,7 @@
 use super::include::{PartialArgs, last_segment, legacy_args, token_args};
 use crate::error::Error;
 use crate::syntax::{TokenKind, legacy};
-use crate::value::{self, Items, Value};
+use crate::value::{self, Value};
 use crate::{
     Construct, Context, EnvironmentBuilder, Expr, ForLoop, Grammar, Node, Output, TagParser,
     Template,
@@ -85,13 +85,10 @@ impl Render {
             Some(expr) => cx.evaluate(expr)?,
             None => Value::Nil,
         };
-        // `for` walks anything that can be walked, and renders anything else once.
-        let items = match &variable {
-            Value::Array(_) | Value::Hash(_) | Value::Range(_) if self.args.for_loop => {
-                Some(value::for_items(&variable, 0, None, false, cx)?)
-            }
-            Value::Object(host) if self.args.for_loop => host.slice(0, None, cx)?.map(Items::List),
-            _ => None,
+        let items = if self.args.for_loop {
+            value::collection_items(&variable, 0, None, false, cx)?
+        } else {
+            None
         };
         let named =
             |value: Value| variable_name.filter(|_| !value.is_nil()).map(|name| (name, value));

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::error::{self, Error};
 use crate::syntax::TokenKind;
-use crate::value::{self, Int, Items, Value};
+use crate::value::{self, Int, LoopItems, Value};
 use crate::{
     Body, Context, Ended, EnvironmentBuilder, Expr, ForLoop, Interrupt, Node, Output, TagParser,
 };
@@ -130,20 +130,24 @@ fn as_index(bound: &Int) -> usize {
 
 /// The items `from..to` of a collection that a loop walks: `for` here, and `tablerow`, which
 /// alone passes `allow_endless`. The bounds are the integers the tag computed, of any size and
-/// sign, and `value::for_items` says what each kind of collection gives.
+/// sign, and `value::loop_items` says what each kind of collection gives.
 pub(super) fn window(
     collection: &Value,
     from: &Int,
     to: Option<&Int>,
     allow_endless: bool,
     cx: &mut Context,
-) -> Result<Items, Error> {
-    value::for_items(collection, as_index(from), to.map(as_index), allow_endless, cx)
+) -> Result<LoopItems, Error> {
+    value::loop_items(collection, as_index(from), to.map(as_index), allow_endless, cx)
 }
 
 /// The item a loop has reached, or `None` past the last one. An item of a range costs one
 /// point of render score when the loop reaches it, and not before.
-pub(super) fn reach(items: &Items, index: usize, cx: &mut Context) -> Result<Option<Value>, Error> {
+pub(super) fn reach(
+    items: &LoopItems,
+    index: usize,
+    cx: &mut Context,
+) -> Result<Option<Value>, Error> {
     let Some(item) = items.get(index) else { return Ok(None) };
     if items.is_span() {
         cx.charge_render(1)?;
@@ -153,7 +157,7 @@ pub(super) fn reach(items: &Items, index: usize, cx: &mut Context) -> Result<Opt
 
 impl For {
     /// The items the loop walks, after `offset`, `limit` and `reversed`.
-    fn items(&self, cx: &mut Context) -> Result<Items, Error> {
+    fn items(&self, cx: &mut Context) -> Result<LoopItems, Error> {
         let from = match &self.offset {
             Some(Offset::Continue) => {
                 cx.state::<Offsets>().0.get(&self.name).cloned().unwrap_or(Int::ZERO)
@@ -183,7 +187,7 @@ impl For {
 
     fn walk(
         &self,
-        items: &Items,
+        items: &LoopItems,
         forloop: &ForLoop,
         cx: &mut Context,
         out: &mut Output,
@@ -223,5 +227,50 @@ impl Node for For {
 
     fn blank(&self) -> bool {
         self.blank
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Weak};
+
+    use crate::{Context, Environment, Error, Object, ParseOptions, RenderOptions, Str, Value};
+
+    /// Check while the loop is live, before a copied window would be dropped.
+    #[derive(Debug)]
+    struct Copies(Weak<Vec<Value>>);
+
+    impl Object for Copies {
+        fn get(&self, _key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
+            Ok(None)
+        }
+
+        fn to_s(&self, _cx: &mut Context) -> Result<Str, Error> {
+            Ok(Str::new(self.0.strong_count().to_string()))
+        }
+    }
+
+    #[test]
+    fn break_leaves_unvisited_array_items_and_hash_pairs_uncloned() {
+        let env = Environment::builder().build();
+        let source = concat!(
+            "{% for x in data reversed offset:1 limit:2 %}",
+            "{{ forloop.length }}/{{ x }}/{{ copies }}{% break %}{% endfor %}",
+            "{% for x in data offset:continue %}/{{ x }}{% endfor %}"
+        );
+        let template = env.parse(source, &ParseOptions::default()).unwrap();
+        for hash in [true, false] {
+            let unseen = Arc::new(Vec::new());
+            let copies = Value::object(Copies(Arc::downgrade(&unseen)));
+            let values = [Value::Nil, Value::Array(unseen), Value::from(3), Value::from(4)];
+            let (data, expected) = if hash {
+                (Value::hash(["z", "a", "c", "b"].into_iter().zip(values)), "2/c3/1/b4")
+            } else {
+                (Value::array(values), "2/3/1/4")
+            };
+            let globals = Value::hash([("data", data), ("copies", copies)]);
+            let rendered = template.render(&globals, RenderOptions::default()).unwrap();
+            assert_eq!(rendered.output, expected.as_bytes());
+        }
     }
 }

@@ -60,6 +60,10 @@ impl Meter {
         Ok(())
     }
 
+    pub(crate) fn tracks_assignments(&self) -> bool {
+        self.limits.assign_score.is_some() || self.limits.cumulative_assign_score.is_some()
+    }
+
     pub(crate) fn assign_score(&mut self, amount: u64) -> Result<(), Error> {
         self.assign_score = self.assign_score.saturating_add(amount);
         self.cumulative_assign_score = self.cumulative_assign_score.saturating_add(amount);
@@ -123,6 +127,21 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_assignment_limits_require_walking_assigned_values() {
+        let limits = Limits {
+            render_length: Some(1),
+            render_score: Some(1),
+            cumulative_render_score: Some(1),
+            ..Limits::default()
+        };
+        assert!(!Meter::new(limits).tracks_assignments());
+        assert!(Meter::new(Limits { assign_score: Some(0), ..limits }).tracks_assignments());
+        assert!(
+            Meter::new(Limits { cumulative_assign_score: Some(0), ..limits }).tracks_assignments()
+        );
+    }
 
     #[test]
     fn scores_are_per_template_and_cumulative() {
