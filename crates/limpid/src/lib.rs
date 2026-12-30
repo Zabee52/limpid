@@ -49,16 +49,9 @@ fn on_parse_stack<T: Send>(parse: impl FnOnce() -> Result<T, Error> + Send) -> R
     if let Some(_lease) = stack::Lease::take() {
         return parse();
     }
-    std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new()
-            .stack_size(PARSE_STACK_BYTES)
-            .spawn_scoped(scope, parse)
-            .map_err(|error| Error::internal(format!("the parse thread did not start: {error}")))?;
-        match thread.join() {
-            Ok(result) => result,
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
-    })
+    stack::run_scoped(PARSE_STACK_BYTES, parse)
+        .map(stack::propagate)
+        .map_err(|error| Error::internal(format!("the parse thread did not start: {error}")))?
 }
 
 /// The stack of the thread a render runs on. Nested bodies are counted and capped, and this
@@ -118,8 +111,8 @@ impl Environment {
         Ok(Template {
             inner: Arc::new(Parsed {
                 env: self.clone(),
+                output_hint: if root.blank() { 0 } else { source.len().min(4096) },
                 root,
-                output_hint: source.len().min(4096),
                 options: options.clone(),
                 name,
                 slots,
@@ -461,24 +454,16 @@ impl Template {
             .after_parse(self.inner.trims_next);
             self.render_root(&mut cx)
         };
-        if let Some(_lease) = stack::Lease::take() {
+        let lease = stack::Lease::take();
+        let outcome = if lease.is_some() {
             // The closure owns the render context. Discard it on unwind, as join does below.
-            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(render))
-                .unwrap_or_else(|panic| Err(render_panicked(panic.as_ref())));
-        }
-        // The walk recurses once per nested body, so it runs on a stack sized for the cap.
-        std::thread::scope(|scope| {
-            let thread = std::thread::Builder::new()
-                .stack_size(RENDER_STACK_BYTES)
-                .spawn_scoped(scope, render);
-            match thread.map(|handle| handle.join()) {
-                Ok(Ok(result)) => result,
-                Ok(Err(panic)) => Err(render_panicked(panic.as_ref())),
-                Err(error) => {
-                    Err(Error::internal(format!("the render thread did not start: {error}")))
-                }
-            }
-        })
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(render))
+        } else {
+            stack::run_scoped(RENDER_STACK_BYTES, render).map_err(|error| {
+                Error::internal(format!("the render thread did not start: {error}"))
+            })?
+        };
+        outcome.map_err(|panic| render_panicked(panic.as_ref()))?
     }
 
     fn render_root(&self, cx: &mut Context) -> Result<Rendered, Error> {

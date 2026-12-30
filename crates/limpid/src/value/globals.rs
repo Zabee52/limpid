@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::OnceLock;
 
-use super::{Encoding, Object, Str, Value};
+use super::{Encoding, Object, Str, Value, record_capacity};
 use crate::{Context, Error};
 
 impl Value {
@@ -32,7 +32,11 @@ impl Value {
         names: impl IntoIterator<Item = impl Into<String>>,
         resolve: impl Fn(&str) -> Value + Send + Sync + 'static,
     ) -> Value {
-        let fields = names.into_iter().map(|name| (name.into(), OnceLock::new())).collect();
+        let names = names.into_iter();
+        let mut fields = HashMap::with_capacity(record_capacity(names.size_hint()));
+        for name in names {
+            fields.entry(name.into()).or_default();
+        }
         Value::object(Globals { fields, resolve })
     }
 }
@@ -51,7 +55,7 @@ impl<F> fmt::Debug for Globals<F> {
 impl<F: Fn(&str) -> Value + Send + Sync + 'static> Object for Globals<F> {
     fn get(&self, key: &Value, _cx: &mut Context) -> Result<Option<Value>, Error> {
         let Some(text) = key.as_str() else { return Ok(None) };
-        if text.encoding() != Encoding::Utf8 && !text.is_ascii() {
+        if !text.matches_encoding(Encoding::Utf8) {
             return Ok(None);
         }
         let Some((name, cell)) = text.as_str().and_then(|name| self.fields.get_key_value(name))
@@ -73,6 +77,16 @@ mod tests {
 
     use super::*;
     use crate::{Environment, ParseOptions, RenderMode, RenderOptions};
+
+    #[test]
+    fn duplicate_names_avoid_speculative_cache_capacity() {
+        let count = 50_000;
+        let resolve: fn(&str) -> Value = |_| Value::Nil;
+        let input = Value::lazy_globals(std::iter::repeat_n("title", count), resolve);
+        let fields = &input.downcast::<Globals<fn(&str) -> Value>>().unwrap().fields;
+        assert_eq!(fields.len(), 1);
+        assert!(fields.capacity() < count);
+    }
 
     #[test]
     fn a_snapshot_only_builds_used_names_once_even_across_partials() -> Result<(), Error> {

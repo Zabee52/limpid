@@ -39,18 +39,29 @@ thread_local! {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn with_render_stack<T: Send>(run: impl FnOnce() -> T + Send) -> std::io::Result<T> {
-    thread::scope(|scope| {
-        let worker = thread::Builder::new()
-            .stack_size(RENDER_STACK_BYTES.saturating_add(8 << 20))
-            .spawn_scoped(scope, || {
-                let _reset = Lease(AVAILABLE.replace(true));
-                run()
-            })?;
-        match worker.join() {
-            Ok(result) => Ok(result),
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
+    run_scoped(RENDER_STACK_BYTES.saturating_add(8 << 20), || {
+        let _reset = Lease(AVAILABLE.replace(true));
+        run()
     })
+    .map(propagate)
+}
+
+/// The caller decides whether a panic should unwind or become a render error.
+pub(super) fn run_scoped<T: Send>(
+    bytes: usize,
+    run: impl FnOnce() -> T + Send,
+) -> std::io::Result<thread::Result<T>> {
+    thread::scope(|scope| {
+        let worker = thread::Builder::new().stack_size(bytes).spawn_scoped(scope, run)?;
+        Ok(worker.join())
+    })
+}
+
+pub(super) fn propagate<T>(outcome: thread::Result<T>) -> T {
+    match outcome {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
 
 /// Only the outermost call may rely on the whole stack being available.

@@ -5,7 +5,7 @@ use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash as _, Hasher};
 
 use super::relate::key_eq_at;
-use super::{Encoding, Value, key_hash};
+use super::{Encoding, Value, key_eq, key_hash};
 
 /// Small records from the host usually have a handful of string fields. Scan those in place,
 /// but bound the scan and never use it for keys that can themselves be collections.
@@ -86,7 +86,7 @@ impl Hash {
                         key.as_str().map(|s| s.as_bytes()).cmp(&Some(bytes))
                     })
                     .ok()?;
-                matches(&self.entries.get(at)?.0).then_some(at)
+                self.entries.get(at)?.0.as_str()?.matches_encoding(encoding).then_some(at)
             }
             Some(index) => index.get(&string_hash(bytes))?.find(&self.entries, matches),
         }
@@ -132,7 +132,7 @@ impl Hash {
             Entry::Occupied(mut slot) => {
                 if let Some(entry) = slot
                     .get()
-                    .find(&self.entries, |stored| key_eq_at(stored, &key, 0))
+                    .find(&self.entries, |stored| key_eq(stored, &key))
                     .and_then(|pos| self.entries.get_mut(pos))
                 {
                     entry.1 = value;
@@ -186,12 +186,15 @@ impl Hash {
     }
 }
 
+/// Host iterators can overstate their size or supply the same name repeatedly.
+pub(super) fn record_capacity((lower, upper): (usize, Option<usize>)) -> usize {
+    if upper == Some(lower) { lower.min(1024) } else { 0 }
+}
+
 impl<K: Into<Value>> FromIterator<(K, Value)> for Hash {
     fn from_iter<I: IntoIterator<Item = (K, Value)>>(entries: I) -> Hash {
         let entries = entries.into_iter();
-        // A host iterator can overstate its size, or send the same key many times.
-        let (lower, upper) = entries.size_hint();
-        let capacity = if upper == Some(lower) { lower.min(1024) } else { 0 };
+        let capacity = record_capacity(entries.size_hint());
         let mut ordered = capacity <= SORTED_LIMIT;
         let mut hash = Hash {
             entries: Vec::with_capacity(capacity),

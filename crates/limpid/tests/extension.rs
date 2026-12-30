@@ -2270,3 +2270,20 @@ fn only_top_level_calls_can_reuse_a_worker_stack() {
     })
     .unwrap();
 }
+
+#[test]
+fn blank_bodies_avoid_speculative_output_capacity() {
+    let env = Environment::builder().build();
+    let source = "{% assign x = 0 %}".repeat(300);
+    let render = |text| {
+        env.parse(text, &ParseOptions::default())
+            .unwrap()
+            .render(&Value::Nil, RenderOptions::default())
+            .unwrap()
+            .output
+    };
+    let output = render(&source);
+    assert!(output.is_empty());
+    assert_eq!(output.capacity(), 0);
+    assert_eq!(render("  {% assign x = 0 %}\n"), b"  \n");
+}

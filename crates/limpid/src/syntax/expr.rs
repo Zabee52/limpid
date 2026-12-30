@@ -34,8 +34,6 @@ enum Node {
 
 #[derive(Debug)]
 enum Name {
-    /// Markup with nothing in it to look up, such as `%`.
-    Missing,
     Plain(Value),
     /// `[expression]` in first place: the variable whose name the expression gives.
     Dynamic(Expr),
@@ -84,7 +82,6 @@ impl Expr {
             }
             Node::Lookup { name, lookups } => {
                 let mut object = match name {
-                    Name::Missing => cx.find_variable(&Value::Nil)?,
                     Name::Plain(name) => cx.find_variable(name)?,
                     Name::Dynamic(expr) => {
                         let key = expr.evaluate(cx)?;
@@ -296,7 +293,8 @@ fn parse_lookup(markup: &str, depth: usize) -> Result<Expr, Error> {
     let deeper = depth.saturating_add(1);
     let mut pieces = lookup_pieces(markup).into_iter();
     let name = match pieces.next() {
-        None => Name::Missing,
+        // Markup with nothing to look up, such as `%`, uses nil as its variable key.
+        None => Name::Plain(Value::Nil),
         Some(piece) => match bracketed(piece) {
             Some(inner) => Name::Dynamic(parse_at(inner, deeper)?),
             None => Name::Plain(Value::str(piece)),

@@ -334,7 +334,12 @@ impl Str {
     }
 
     pub(super) fn equals_bytes(&self, bytes: &[u8], encoding: Encoding) -> bool {
-        self.as_bytes() == bytes && (self.encoding() == encoding || bytes.is_ascii())
+        self.as_bytes() == bytes && self.matches_encoding(encoding)
+    }
+
+    /// After the bytes match, ASCII is the only case where the encodings may differ.
+    pub(super) fn matches_encoding(&self, encoding: Encoding) -> bool {
+        self.encoding() == encoding || self.is_ascii()
     }
 }
 
