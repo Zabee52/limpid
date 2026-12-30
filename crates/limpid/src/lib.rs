@@ -40,6 +40,9 @@ pub use value::{
 
 use syntax::Slots;
 
+/// Allow for nested blocks, liquid tags and an expression at their independent depth caps.
+const PARSE_STACK_BYTES: usize = 8 << 20;
+
 /// The stack of the thread a render runs on. Nested bodies are counted and capped, and this
 /// leaves each level far more room than a debug build takes.
 const RENDER_STACK_BYTES: usize = 256 << 20;
@@ -67,8 +70,24 @@ impl Environment {
 
     /// Parses a template. Its partials are parsed with the same options during a render. A
     /// parse error carries the name `options` gives the template.
+    ///
+    /// Parsing runs on a scoped thread with its own stack. A host tag parser cannot rely on
+    /// the caller's thread-local state. Panics in a host parser still unwind to the caller.
+    /// Lazy [`Partial::Source`] parsing uses the render thread's stack directly.
     pub fn parse(&self, source: &str, options: &ParseOptions) -> Result<Template, Error> {
-        self.parse_after(source, options, &mut false)
+        std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new()
+                .stack_size(PARSE_STACK_BYTES)
+                .spawn_scoped(scope, || self.parse_after(source, options, &mut false))
+                .map_err(|error| {
+                    Error::internal(format!("the parse thread did not start: {error}"))
+                        .in_template(options.name.as_deref().map(Arc::from).as_ref())
+                })?;
+            match thread.join() {
+                Ok(result) => result,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        })
     }
 
     /// Parses a template after another of the same render. `trim` is the parser's trim flag:
