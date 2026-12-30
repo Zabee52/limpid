@@ -42,7 +42,7 @@ fn globals() -> Value {
 /// The output in inline mode, or the error the parse raised.
 fn render(source: &str, mode: ParseMode, limits: Limits) -> String {
     let env = Environment::builder().build();
-    let options = ParseOptions { mode, line_numbers: true, name: None };
+    let options = ParseOptions { mode, line_numbers: true, ..ParseOptions::default() };
     let template = match env.parse(source, &options) {
         Ok(template) => template,
         Err(error) => return error.to_string(),
@@ -406,7 +406,7 @@ fn with_numbers(source: &str, mode: ParseMode) -> (String, Vec<String>) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let numbers = Value::object(Numbers { count: 6, asked: asked.clone() });
     let env = Environment::builder().build();
-    let options = ParseOptions { mode, line_numbers: true, name: None };
+    let options = ParseOptions { mode, line_numbers: true, ..ParseOptions::default() };
     let template = env.parse(source, &options).unwrap();
     let globals = Value::hash([("numbers", numbers)]);
     let rendered = template.render(&globals, RenderOptions::default()).unwrap();

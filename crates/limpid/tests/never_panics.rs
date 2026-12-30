@@ -686,7 +686,11 @@ fn exercise(
     partials: &Arc<HashMap<String, String>>,
 ) {
     for mode in [ParseMode::Strict2, ParseMode::Strict] {
-        let options = ParseOptions { mode, line_numbers: mode == ParseMode::Strict2, name: None };
+        let options = ParseOptions {
+            mode,
+            line_numbers: mode == ParseMode::Strict2,
+            ..ParseOptions::default()
+        };
         let Ok(template) = env.parse(source, &options) else { continue };
         for (render_mode, strict) in [(RenderMode::Inline, false), (RenderMode::Raise, true)] {
             let options = RenderOptions {
@@ -1073,7 +1077,7 @@ fn long_markup_is_read_once() {
     let env = Environment::builder().build();
     for source in long_templates() {
         for mode in [ParseMode::Strict2, ParseMode::Strict] {
-            let options = ParseOptions { mode, line_numbers: true, name: None };
+            let options = ParseOptions { mode, line_numbers: true, ..ParseOptions::default() };
             let started = std::time::Instant::now();
             let _ = env.parse(&source, &options);
             let shape = source.chars().take(40).collect::<String>();

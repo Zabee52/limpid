@@ -81,6 +81,9 @@ impl Environment {
         trim: &mut bool,
     ) -> Result<Template, Error> {
         let name: Option<Arc<str>> = options.name.as_deref().map(Arc::from);
+        if options.max_source_bytes.is_some_and(|limit| source.len() > limit) {
+            return Err(error::memory_limits().in_template(name.as_ref()));
+        }
         let (root, slots) = syntax::parse_document(self, source, options, trim)
             .map_err(|error| error.in_template(name.as_ref()))?;
         Ok(Template {
@@ -228,6 +231,14 @@ pub struct ParseOptions {
     pub line_numbers: bool,
     /// The name errors print, as in `Liquid error (snippets/card line 3)`.
     pub name: Option<String>,
+    /// Maximum UTF-8 bytes per source, inclusive. `None` (the default) has no limit.
+    /// The parser checks the root and every [`Partial::Source`] before copying or lexing
+    /// them. A larger source returns [`ErrorKind::Memory`] under its own name.
+    ///
+    /// Bound reads and decompression before allocating strings. Budget the total bytes and
+    /// number of sources separately. [`Partial::Template`] is already compiled: parse it
+    /// with the supplied options and key the cache by them.
+    pub max_source_bytes: Option<usize>,
 }
 
 /// Ruby Liquid's `global_filter`: a function a value passes through after its own filters.
