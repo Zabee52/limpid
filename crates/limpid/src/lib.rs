@@ -19,6 +19,7 @@ pub mod error;
 pub mod filters;
 pub mod partials;
 pub mod render;
+mod stack;
 pub mod syntax;
 pub mod tags;
 pub mod value;
@@ -32,6 +33,7 @@ pub use error::{Error, ErrorKind, RenderMode};
 pub use filters::{Arity, Filter};
 pub use partials::{Partial, Partials};
 pub use render::{Body, Context, ForLoop, Interrupt, Limits, Output, Registers, Timestamp};
+pub use stack::with_render_stack;
 pub use syntax::{Condition, Construct, Ended, Expr, Grammar, ParseMode, TagParser, Variable};
 pub use tags::{Node, Tag};
 pub use value::{
@@ -44,6 +46,9 @@ use syntax::Slots;
 const PARSE_STACK_BYTES: usize = 8 << 20;
 
 fn on_parse_stack<T: Send>(parse: impl FnOnce() -> Result<T, Error> + Send) -> Result<T, Error> {
+    if let Some(_lease) = stack::Lease::take() {
+        return parse();
+    }
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new()
             .stack_size(PARSE_STACK_BYTES)
@@ -84,8 +89,9 @@ impl Environment {
     /// Parses a template. Its partials are parsed with the same options during a render. A
     /// parse error carries the name `options` gives the template.
     ///
-    /// Parsing runs on a scoped thread with its own stack. A host tag parser cannot rely on
-    /// the caller's thread-local state. Panics in a host parser still unwind to the caller.
+    /// By default, a host tag parser runs on a separate thread without the caller's thread-local
+    /// state. Inside [`with_render_stack`], a root parse reuses the worker thread. A panic in
+    /// the parser unwinds to the caller in either case.
     /// Lazy [`Partial::Source`] parsing uses the render thread's stack directly.
     pub fn parse(&self, source: &str, options: &ParseOptions) -> Result<Template, Error> {
         self.parse_source(source, options, None)
@@ -113,6 +119,7 @@ impl Environment {
             inner: Arc::new(Parsed {
                 env: self.clone(),
                 root,
+                output_hint: source.len().min(4096),
                 options: options.clone(),
                 name,
                 slots,
@@ -405,6 +412,8 @@ pub struct Template {
 struct Parsed {
     env: Environment,
     root: Body,
+    // Bound speculative allocation for long templates that produce little output.
+    output_hint: usize,
     options: ParseOptions,
     name: Option<Arc<str>>,
     slots: Slots,
@@ -437,12 +446,10 @@ impl Template {
     /// outside every tag that cannot join the output, because a value turned the output into
     /// another encoding and the text holds a byte beyond ASCII.
     ///
-    /// The render runs on a thread of its own, started for this call and joined before it
-    /// returns. Objects, filters, tags and partials are therefore called on that thread: what
-    /// the caller keeps in a thread-local, such as an async runtime's handle or a tracing span,
-    /// is not there, and belongs in a register or in the object itself. A panic in one of them
-    /// ends the render with an `internal` error whose cause holds the panic's message, in
-    /// either render mode, and the output written so far is dropped.
+    /// By default each call starts and joins a new thread. Inside [`with_render_stack`],
+    /// top-level renders reuse the worker thread. Pass request state to hooks in registers
+    /// or in the objects themselves. In either render mode, a panic in a hook drops the output
+    /// and returns an `internal` error whose cause holds the panic's message.
     pub fn render(&self, globals: &Value, options: RenderOptions) -> Result<Rendered, Error> {
         let render = move || {
             let mut cx = Context::new(
@@ -454,6 +461,11 @@ impl Template {
             .after_parse(self.inner.trims_next);
             self.render_root(&mut cx)
         };
+        if let Some(_lease) = stack::Lease::take() {
+            // The closure owns the render context. Discard it on unwind, as join does below.
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(render))
+                .unwrap_or_else(|panic| Err(render_panicked(panic.as_ref())));
+        }
         // The walk recurses once per nested body, so it runs on a stack sized for the cap.
         std::thread::scope(|scope| {
             let thread = std::thread::Builder::new()
@@ -470,7 +482,7 @@ impl Template {
     }
 
     fn render_root(&self, cx: &mut Context) -> Result<Rendered, Error> {
-        let mut out = Output::new();
+        let mut out = Output::with_capacity(self.inner.output_hint);
         cx.swap_template_name(self.inner.name.clone());
         match self.inner.root.render(cx, &mut out) {
             Ok(()) => {}

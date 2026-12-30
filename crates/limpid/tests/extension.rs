@@ -2195,3 +2195,78 @@ fn a_render_runs_on_a_thread_of_its_own() {
     assert_eq!(error.cause(), Some("the render panicked: connection pool exhausted"));
     assert!(error.cause().unwrap().starts_with(limpid::RENDER_PANICKED));
 }
+
+#[test]
+fn a_worker_reuses_the_stack_but_not_the_context_or_budget() {
+    let env = environment();
+    let globals = Value::hash([("worker", Value::object(Worker))]);
+    REQUEST.set(42);
+    limpid::with_render_stack(|| {
+        assert_eq!(REQUEST.get(), 0);
+        REQUEST.set(17);
+        let template =
+            env.parse("{{ worker.request }}{% increment n %}", &ParseOptions::default()).unwrap();
+        let render = |limit| {
+            template.render(
+                &globals,
+                RenderOptions {
+                    mode: RenderMode::Raise,
+                    limits: Limits { render_length: Some(limit), ..Default::default() },
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(render(3).unwrap().output, b"170");
+        assert_eq!(render(2).unwrap_err().kind(), ErrorKind::Memory);
+        let crash = env.parse("before {{ worker.crash }}", &ParseOptions::default()).unwrap();
+        let error = crash.render(&globals, RenderOptions::default()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Internal);
+        assert_eq!(error.cause(), Some("the render panicked: connection pool exhausted"));
+        assert_eq!(render(3).unwrap().output, b"170");
+    })
+    .unwrap();
+    assert_eq!(REQUEST.get(), 42);
+}
+
+#[test]
+fn only_top_level_calls_can_reuse_a_worker_stack() {
+    limpid::with_render_stack(|| {
+        REQUEST.set(17);
+        let env = environment();
+        let template = env.parse("{{ worker.request }}", &ParseOptions::default()).unwrap();
+        let globals = Value::hash([("worker", Value::object(Worker))]);
+        let read = move || template.render(&globals, RenderOptions::default()).unwrap().output;
+        let env = Environment::builder()
+            .tag("check", move |_: &mut TagParser| -> Result<Box<dyn Node>, Error> {
+                assert_eq!(REQUEST.get(), 17);
+                assert_eq!(read(), b"0");
+                panic!("parser stopped")
+            })
+            .build();
+        for _ in 0..2 {
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                env.parse("{% check %}", &ParseOptions::default())
+            }))
+            .unwrap_err();
+            assert_eq!(failure.downcast_ref::<&str>(), Some(&"parser stopped"));
+        }
+        let outer = env.parse("{{ worker.request }}", &ParseOptions::default()).unwrap();
+        let globals = Value::hash([("worker", Value::object(Worker))]);
+        let inner = outer.clone();
+        let nested = globals.clone();
+        let result = outer
+            .render(
+                &globals,
+                RenderOptions {
+                    output_filter: Some(Arc::new(move |v, _| {
+                        assert_eq!(inner.render(&nested, RenderOptions::default())?.output, b"0");
+                        Ok(v)
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(result.output, b"17");
+    })
+    .unwrap();
+}

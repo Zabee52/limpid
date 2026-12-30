@@ -36,28 +36,39 @@ impl Encoding {
     }
 }
 
+// Leave room for the length, encoding, HTML mark and discriminant in three words.
+const INLINE_BYTES: usize = 3 * size_of::<usize>() - 4;
+
+#[derive(Clone)]
+enum Storage {
+    Inline { bytes: [u8; INLINE_BYTES], len: u8, encoding: Encoding, html_safe: bool },
+    Shared { bytes: Arc<[u8]>, encoding: Encoding, html_safe: bool },
+}
+
 /// A string as Ruby holds it: any bytes, and the encoding they are meant in. Cloning is cheap.
 ///
 /// A string may also be marked html safe, see [`Str::html_safe`]. The mark is no part of what
 /// the string equals, orders as or prints as.
 #[derive(Clone)]
-pub struct Str {
-    bytes: Arc<[u8]>,
-    encoding: Encoding,
-    html_safe: bool,
-}
+pub struct Str(Storage);
 
 impl Str {
     pub fn new(text: impl AsRef<str>) -> Str {
-        Str {
-            bytes: Arc::from(text.as_ref().as_bytes()),
-            encoding: Encoding::Utf8,
-            html_safe: false,
+        Self::from_text(text.as_ref(), Encoding::Utf8)
+    }
+
+    fn from_text(text: &str, encoding: Encoding) -> Str {
+        let mut bytes = [0; INLINE_BYTES];
+        if let Some(dest) = bytes.get_mut(..text.len()) {
+            dest.copy_from_slice(text.as_bytes());
+            Str(Storage::Inline { bytes, len: text.len() as u8, encoding, html_safe: false })
+        } else {
+            Self::from_bytes(text.as_bytes(), encoding)
         }
     }
 
     pub fn from_bytes(bytes: impl Into<Arc<[u8]>>, encoding: Encoding) -> Str {
-        Str { bytes: bytes.into(), encoding, html_safe: false }
+        Str(Storage::Shared { bytes: bytes.into(), encoding, html_safe: false })
     }
 
     pub fn empty() -> Str {
@@ -70,20 +81,38 @@ impl Str {
     pub fn ascii_or_utf8(text: impl AsRef<str>) -> Str {
         let text = text.as_ref();
         let encoding = if text.is_ascii() { Encoding::UsAscii } else { Encoding::Utf8 };
-        Str { bytes: Arc::from(text.as_bytes()), encoding, html_safe: false }
+        Self::from_text(text, encoding)
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
+        match &self.0 {
+            Storage::Inline { bytes, len, .. } => {
+                bytes.get(..usize::from(*len)).unwrap_or_default()
+            }
+            Storage::Shared { bytes, .. } => bytes,
+        }
     }
 
     pub fn encoding(&self) -> Encoding {
-        self.encoding
+        match self.0 {
+            Storage::Inline { encoding, .. } | Storage::Shared { encoding, .. } => encoding,
+        }
+    }
+
+    fn tagged(&self, encoding: Encoding, html_safe: bool) -> Str {
+        Str(match &self.0 {
+            Storage::Inline { bytes, len, .. } => {
+                Storage::Inline { bytes: *bytes, len: *len, encoding, html_safe }
+            }
+            Storage::Shared { bytes, .. } => {
+                Storage::Shared { bytes: bytes.clone(), encoding, html_safe }
+            }
+        })
     }
 
     /// The same bytes under another encoding tag, like Ruby's `force_encoding`.
     pub fn with_encoding(&self, encoding: Encoding) -> Str {
-        Str { bytes: self.bytes.clone(), encoding, html_safe: false }
+        self.tagged(encoding, false)
     }
 
     /// This string marked as HTML already, which is what ActiveSupport's `SafeBuffer` is: the
@@ -94,39 +123,41 @@ impl Str {
     /// `slice`, `truncate`, `first` or `last`, and the string a filter hands back as it took
     /// it. Every other filter makes a new string, which is unmarked.
     pub fn html_safe(&self) -> Str {
-        Str { html_safe: true, ..self.clone() }
+        self.tagged(self.encoding(), true)
     }
 
     /// Whether the string carries the mark [`Str::html_safe`] sets.
     pub fn is_html_safe(&self) -> bool {
-        self.html_safe
+        match self.0 {
+            Storage::Inline { html_safe, .. } | Storage::Shared { html_safe, .. } => html_safe,
+        }
     }
 
     /// The text, when the bytes are valid UTF-8.
     pub fn as_str(&self) -> Option<&str> {
-        std::str::from_utf8(&self.bytes).ok()
+        std::str::from_utf8(self.as_bytes()).ok()
     }
 
     /// The text, with each byte that is not UTF-8 replaced.
     pub fn to_string_lossy(&self) -> Cow<'_, str> {
-        String::from_utf8_lossy(&self.bytes)
+        String::from_utf8_lossy(self.as_bytes())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+        self.as_bytes().is_empty()
     }
 
     pub fn byte_len(&self) -> usize {
-        self.bytes.len()
+        self.as_bytes().len()
     }
 
     pub fn is_ascii(&self) -> bool {
-        self.bytes.is_ascii()
+        self.as_bytes().is_ascii()
     }
 
     /// Whether the bytes are valid in the string's encoding, Ruby's `valid_encoding?`.
     pub fn is_valid(&self) -> bool {
-        match self.encoding {
+        match self.encoding() {
             Encoding::Utf8 => self.as_str().is_some(),
             Encoding::UsAscii => self.is_ascii(),
             Encoding::Binary => true,
@@ -136,12 +167,12 @@ impl Str {
     /// The characters, as slices of the bytes. In UTF-8 a byte that is part of no valid
     /// sequence is a character of its own, and in the other encodings every byte is.
     pub fn chars(&self) -> Vec<&[u8]> {
-        if self.encoding != Encoding::Utf8 {
-            return self.bytes.chunks(1).collect();
+        if self.encoding() != Encoding::Utf8 {
+            return self.as_bytes().chunks(1).collect();
         }
         let mut out = Vec::new();
-        let mut rest: &[u8] = &self.bytes;
-        for chunk in self.bytes.utf8_chunks() {
+        let mut rest: &[u8] = self.as_bytes();
+        for chunk in self.as_bytes().utf8_chunks() {
             for (start, c) in chunk.valid().char_indices() {
                 let end = start.saturating_add(c.len_utf8());
                 out.extend(rest.get(start..end));
@@ -157,29 +188,29 @@ impl Str {
 
     /// The first of [`Str::chars`], found without reading the rest of the string.
     pub fn first_char(&self) -> Option<&[u8]> {
-        let first = *self.bytes.first()?;
+        let first = *self.as_bytes().first()?;
         let whole = match first {
-            _ if self.encoding != Encoding::Utf8 => 1,
+            _ if self.encoding() != Encoding::Utf8 => 1,
             0xC2..=0xDF => 2,
             0xE0..=0xEF => 3,
             0xF0..=0xF4 => 4,
             _ => 1,
         };
-        let valid = self.bytes.get(..whole).filter(|bytes| std::str::from_utf8(bytes).is_ok());
-        valid.or_else(|| self.bytes.get(..1))
+        let valid = self.as_bytes().get(..whole).filter(|bytes| std::str::from_utf8(bytes).is_ok());
+        valid.or_else(|| self.as_bytes().get(..1))
     }
 
     /// The last of [`Str::chars`], found without reading the rest of the string. A sequence
     /// can only start on its lead byte, so the bytes that end the string are one character
     /// when they are a whole sequence, and the last byte is one otherwise.
     pub fn last_char(&self) -> Option<&[u8]> {
-        let len = self.bytes.len();
-        let last = self.bytes.get(len.checked_sub(1)?..)?;
-        if self.encoding != Encoding::Utf8 {
+        let len = self.as_bytes().len();
+        let last = self.as_bytes().get(len.checked_sub(1)?..)?;
+        if self.encoding() != Encoding::Utf8 {
             return Some(last);
         }
         let sequence = (2..=4usize).find_map(|width| {
-            let bytes = self.bytes.get(len.checked_sub(width)?..)?;
+            let bytes = self.as_bytes().get(len.checked_sub(width)?..)?;
             std::str::from_utf8(bytes).ok().filter(|text| text.chars().count() == 1)?;
             Some(bytes)
         });
@@ -189,7 +220,7 @@ impl Str {
     /// Ruby's `String#length`.
     pub fn char_len(&self) -> usize {
         match self.as_str() {
-            Some(text) if self.encoding == Encoding::Utf8 => text.chars().count(),
+            Some(text) if self.encoding() == Encoding::Utf8 => text.chars().count(),
             _ => self.chars().len(),
         }
     }
@@ -199,10 +230,10 @@ impl Str {
     /// stays while the right side is ASCII, and an empty string counts as ASCII on either
     /// side.
     pub fn compatible(&self, other: &Str) -> Option<Encoding> {
-        if self.encoding == other.encoding || other.is_ascii() {
-            Some(self.encoding)
+        if self.encoding() == other.encoding() || other.is_ascii() {
+            Some(self.encoding())
         } else if self.is_ascii() {
-            Some(other.encoding)
+            Some(other.encoding())
         } else {
             None
         }
@@ -212,27 +243,31 @@ impl Str {
     pub fn concat(&self, other: &Str) -> Option<Str> {
         let encoding = self.compatible(other)?;
         let mut bytes = Vec::with_capacity(self.byte_len().saturating_add(other.byte_len()));
-        bytes.extend_from_slice(&self.bytes);
-        bytes.extend_from_slice(&other.bytes);
+        bytes.extend_from_slice(self.as_bytes());
+        bytes.extend_from_slice(other.as_bytes());
         Some(Str::from_bytes(bytes, encoding))
     }
 
     /// A string of new bytes that keeps this one's encoding, for a filter that rewrites its
     /// input. It is a new string, so it is not marked html safe.
     pub fn derive(&self, bytes: impl Into<Arc<[u8]>>) -> Str {
-        Str { bytes: bytes.into(), encoding: self.encoding, html_safe: false }
+        Self::from_bytes(bytes, self.encoding())
     }
 
     /// The same text as a string of its own, which is what a Ruby method that rewrites a
     /// string returns when it found nothing to change. It is not marked html safe.
     pub fn rewritten(&self) -> Str {
-        Str { html_safe: false, ..self.clone() }
+        self.tagged(self.encoding(), false)
     }
 
     /// A piece cut out of this string, Ruby's `[]`: the encoding stays, and a piece of an html
     /// safe string is html safe.
     pub fn piece(&self, bytes: impl Into<Arc<[u8]>>) -> Str {
-        Str { bytes: bytes.into(), encoding: self.encoding, html_safe: self.html_safe }
+        Str(Storage::Shared {
+            bytes: bytes.into(),
+            encoding: self.encoding(),
+            html_safe: self.is_html_safe(),
+        })
     }
 
     /// What Ruby builds when it writes `inserted` into a copy of this string, as `concat` and
@@ -241,18 +276,22 @@ impl Str {
     /// encodings cannot be joined.
     pub fn rebuilt(&self, bytes: impl Into<Arc<[u8]>>, inserted: &Str) -> Result<Str, Error> {
         match self.compatible(inserted) {
-            Some(encoding) => Ok(Str { bytes: bytes.into(), encoding, html_safe: self.html_safe }),
-            None => Err(incompatible_encodings(self.encoding.name(), inserted.encoding.name())),
+            Some(encoding) => Ok(Str(Storage::Shared {
+                bytes: bytes.into(),
+                encoding,
+                html_safe: self.is_html_safe(),
+            })),
+            None => Err(incompatible_encodings(self.encoding().name(), inserted.encoding().name())),
         }
     }
 
     /// `other` as it goes into this string: escaped for HTML when this string is html safe
     /// and `other` is not, which is what `SafeBuffer` does to what is joined to it.
     pub fn insertable<'a>(&self, other: &'a Str) -> Cow<'a, [u8]> {
-        if self.html_safe && !other.html_safe {
-            Cow::Owned(escape_html(&other.bytes))
+        if self.is_html_safe() && !other.is_html_safe() {
+            Cow::Owned(escape_html(other.as_bytes()))
         } else {
-            Cow::Borrowed(&other.bytes)
+            Cow::Borrowed(other.as_bytes())
         }
     }
 
@@ -261,9 +300,9 @@ impl Str {
     /// anything would match.
     pub fn text(&self) -> Result<&[u8], Error> {
         if self.is_valid() {
-            Ok(&self.bytes)
+            Ok(self.as_bytes())
         } else {
-            Err(invalid_byte_sequence(self.encoding.name()))
+            Err(invalid_byte_sequence(self.encoding().name()))
         }
     }
 
@@ -272,27 +311,30 @@ impl Str {
     /// joined, which is the error.
     pub fn find(&self, needle: &Str) -> Result<Option<usize>, Error> {
         if self.compatible(needle).is_none() {
-            return Err(incompatible_encodings(self.encoding.name(), needle.encoding.name()));
+            return Err(incompatible_encodings(self.encoding().name(), needle.encoding().name()));
         }
         if !needle.is_valid() {
             return Ok(None);
         }
-        Ok(find_bytes(&self.bytes, &needle.bytes))
+        Ok(find_bytes(self.as_bytes(), needle.as_bytes()))
     }
 
     /// Ruby's `<=>` on strings: by their bytes. Two strings of the same bytes that are not
     /// equal, because their encodings cannot be compared, are ordered by their encodings.
     pub fn compare(&self, other: &Str) -> Ordering {
-        self.bytes.cmp(&other.bytes).then_with(|| match self.equals(other) {
+        self.as_bytes().cmp(other.as_bytes()).then_with(|| match self.equals(other) {
             true => Ordering::Equal,
-            false => self.encoding.index().cmp(&other.encoding.index()),
+            false => self.encoding().index().cmp(&other.encoding().index()),
         })
     }
 
     /// Ruby's `==` on strings: the same bytes, in encodings that can be compared.
     pub fn equals(&self, other: &Str) -> bool {
-        self.bytes == other.bytes
-            && (self.encoding == other.encoding || (self.is_ascii() && other.is_ascii()))
+        self.equals_bytes(other.as_bytes(), other.encoding())
+    }
+
+    pub(super) fn equals_bytes(&self, bytes: &[u8], encoding: Encoding) -> bool {
+        self.as_bytes() == bytes && (self.encoding() == encoding || bytes.is_ascii())
     }
 }
 
@@ -304,7 +346,7 @@ impl From<&str> for Str {
 
 impl From<String> for Str {
     fn from(text: String) -> Str {
-        Str { bytes: Arc::from(text.into_bytes()), encoding: Encoding::Utf8, html_safe: false }
+        Str::new(text)
     }
 }
 
@@ -477,6 +519,38 @@ pub fn strip_text(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_text_is_inline_without_enlarging_values() {
+        assert_eq!(size_of::<Str>(), 3 * size_of::<usize>());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(size_of::<crate::Value>(), 3 * size_of::<usize>());
+
+        for len in [0, 1, INLINE_BYTES, INLINE_BYTES + 1] {
+            let text = "x".repeat(len);
+            for string in [Str::new(&text), Str::from(text.clone()), Str::ascii_or_utf8(&text)] {
+                assert_eq!(matches!(string.0, Storage::Inline { .. }), len <= INLINE_BYTES);
+                assert_eq!(string.clone().as_bytes(), text.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn equality_and_marks_are_independent_of_storage() {
+        for text in ["a\0b", "né"] {
+            let inline = Str::new(text).html_safe();
+            let shared = Str::from_bytes(text.as_bytes(), Encoding::Utf8);
+            assert!(inline.equals(&shared));
+            assert_eq!(shared.compare(&inline), Ordering::Equal);
+            assert!(inline.is_html_safe());
+            assert!(!inline.rewritten().is_html_safe());
+            assert!(inline.piece(text.as_bytes()).is_html_safe());
+            let binary = inline.with_encoding(Encoding::Binary);
+            assert!(!binary.is_html_safe());
+            assert_eq!(binary.equals(&shared), text.is_ascii());
+            assert_eq!(shared.equals(&binary), text.is_ascii());
+        }
+    }
 
     #[test]
     fn the_first_and_last_character_are_those_of_the_whole_reading() {

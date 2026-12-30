@@ -1,16 +1,60 @@
 //! Liquid's hash: insertion order, any value as a key, keys matched by key equality.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::{DefaultHasher, Hash as _, Hasher};
 
 use super::relate::key_eq_at;
-use super::{Str, Value, key_hash};
+use super::{Encoding, Value, key_hash};
+
+/// Small records from the host usually have a handful of string fields. Scan those in place,
+/// but bound the scan and never use it for keys that can themselves be collections.
+const LINEAR_LIMIT: usize = 16;
 
 /// A Ruby hash. Under key equality `1`, `1.0` and `"1"` are three different keys.
 #[derive(Clone, Debug, Default)]
 pub struct Hash {
     entries: Vec<(Value, Value)>,
-    /// From a key's hash to the positions in `entries` that share it.
-    index: HashMap<u64, Vec<usize>>,
+    /// Absent while every key is a string and we can scan the entries in place.
+    index: Option<HashMap<u64, Positions>>,
+}
+
+/// Only a collision needs storage beyond the slot in the index.
+#[derive(Clone, Debug)]
+enum Positions {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Positions {
+    fn push(&mut self, at: usize) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, at]),
+            Self::Many(positions) => positions.push(at),
+        }
+    }
+
+    fn find(&self, entries: &[(Value, Value)], matches: impl Fn(&Value) -> bool) -> Option<usize> {
+        let positions = match self {
+            Self::One(at) => std::slice::from_ref(at),
+            Self::Many(positions) => positions.as_slice(),
+        };
+        positions.iter().copied().find(|&at| entries.get(at).is_some_and(|(k, _)| matches(k)))
+    }
+}
+
+// String probes can come from a borrowed &str, without constructing a Value.
+fn string_hash(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn index_hash(key: &Value) -> u64 {
+    match key {
+        Value::Str(s) => string_hash(s.as_bytes()),
+        _ => key_hash(key),
+    }
 }
 
 impl Hash {
@@ -18,25 +62,72 @@ impl Hash {
         Hash::default()
     }
 
+    fn string_position(&self, bytes: &[u8], encoding: Encoding) -> Option<usize> {
+        let matches = |key: &Value| key.as_str().is_some_and(|s| s.equals_bytes(bytes, encoding));
+        match &self.index {
+            None => self.entries.iter().position(|(key, _)| matches(key)),
+            Some(index) => index.get(&string_hash(bytes))?.find(&self.entries, matches),
+        }
+    }
+
     /// `depth` is how many hashes are being compared around this lookup: 0 for a lookup of
     /// its own.
     fn position(&self, key: &Value, depth: usize) -> Option<usize> {
-        let candidates = self.index.get(&key_hash(key))?;
-        candidates.iter().copied().find(|&at| {
-            self.entries.get(at).is_some_and(|(stored, _)| key_eq_at(stored, key, depth))
-        })
+        if let Value::Str(s) = key {
+            return self.string_position(s.as_bytes(), s.encoding());
+        }
+        let positions = self.index.as_ref()?.get(&key_hash(key))?;
+        positions.find(&self.entries, |stored| key_eq_at(stored, key, depth))
     }
 
     /// Sets `key`. A key that is already present keeps its place.
     pub fn insert(&mut self, key: impl Into<Value>, value: Value) {
         let key = key.into();
-        match self.position(&key, 0).and_then(|at| self.entries.get_mut(at)) {
-            Some(entry) => entry.1 = value,
-            None => {
-                self.index.entry(key_hash(&key)).or_default().push(self.entries.len());
+        if self.index.is_none()
+            && let Value::Str(s) = &key
+        {
+            if let Some(entry) = self
+                .string_position(s.as_bytes(), s.encoding())
+                .and_then(|at| self.entries.get_mut(at))
+            {
+                entry.1 = value;
+                return;
+            }
+            if self.len() < LINEAR_LIMIT {
                 self.entries.push((key, value));
+                return;
             }
         }
+
+        let index = self.index.get_or_insert_with(|| {
+            let mut index =
+                HashMap::<u64, Positions>::with_capacity(self.entries.len().saturating_add(1));
+            for (at, (stored, _)) in self.entries.iter().enumerate() {
+                index
+                    .entry(index_hash(stored))
+                    .and_modify(|p| p.push(at))
+                    .or_insert(Positions::One(at));
+            }
+            index
+        });
+        let at = self.entries.len();
+        match index.entry(index_hash(&key)) {
+            Entry::Vacant(slot) => {
+                slot.insert(Positions::One(at));
+            }
+            Entry::Occupied(mut slot) => {
+                if let Some(entry) = slot
+                    .get()
+                    .find(&self.entries, |stored| key_eq_at(stored, &key, 0))
+                    .and_then(|pos| self.entries.get_mut(pos))
+                {
+                    entry.1 = value;
+                    return;
+                }
+                slot.get_mut().push(at);
+            }
+        }
+        self.entries.push((key, value));
     }
 
     pub fn get(&self, key: &Value) -> Option<&Value> {
@@ -50,7 +141,8 @@ impl Hash {
 
     /// The value under a string key.
     pub fn get_str(&self, key: &str) -> Option<&Value> {
-        self.get(&Value::Str(Str::new(key)))
+        let at = self.string_position(key.as_bytes(), Encoding::Utf8)?;
+        self.entries.get(at).map(|(_, value)| value)
     }
 
     pub fn contains_key(&self, key: &Value) -> bool {
@@ -77,10 +169,80 @@ impl Hash {
 
 impl<K: Into<Value>> FromIterator<(K, Value)> for Hash {
     fn from_iter<I: IntoIterator<Item = (K, Value)>>(entries: I) -> Hash {
-        let mut hash = Hash::new();
+        let entries = entries.into_iter();
+        // A host iterator can overstate its size, or send the same key many times.
+        let (lower, upper) = entries.size_hint();
+        let capacity = if upper == Some(lower) { lower.min(1024) } else { 0 };
+        let mut hash = Hash {
+            entries: Vec::with_capacity(capacity),
+            index: (capacity > LINEAR_LIMIT).then(|| HashMap::with_capacity(capacity)),
+        };
         for (key, value) in entries {
             hash.insert(key, value);
         }
         hash
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Str;
+
+    #[test]
+    fn indexing_keeps_the_first_key_and_last_value_across_encodings() {
+        let mut hash = Hash::new();
+        let binary = Value::from(Str::new("é").with_encoding(Encoding::Binary));
+        let ascii = Str::new("name").with_encoding(Encoding::UsAscii);
+        hash.insert(ascii, Value::Nil);
+        hash.insert(binary.clone(), Value::Bool(false));
+        assert!(hash.get_str("é").is_none());
+        hash.insert("é", Value::Bool(true));
+        for indexed in [false, true] {
+            if indexed {
+                for n in 0..LINEAR_LIMIT {
+                    hash.insert(n.to_string(), Value::from(n));
+                }
+            }
+            hash.insert("name", Value::Bool(indexed));
+            assert_eq!(hash.first().unwrap().0.as_str().unwrap().encoding(), Encoding::UsAscii);
+            assert!(matches!(hash.get_str("name"), Some(Value::Bool(b)) if *b == indexed));
+            assert!(matches!(hash.get_str("é"), Some(Value::Bool(true))));
+            assert!(matches!(hash.get(&binary), Some(Value::Bool(false))));
+        }
+        hash.insert(binary.clone(), Value::Nil);
+        assert!(matches!(hash.get(&binary), Some(Value::Nil)));
+        assert!(matches!(hash.get_str("é"), Some(Value::Bool(true))));
+        assert_eq!(hash.len(), LINEAR_LIMIT + 3);
+    }
+
+    #[test]
+    fn replacing_a_key_at_the_threshold_keeps_the_record_small() {
+        let mut hash: Hash = (0..LINEAR_LIMIT).map(|n| (n.to_string(), Value::Nil)).collect();
+        hash.insert("0", Value::Bool(true));
+        assert!(hash.index.is_none());
+        assert!(matches!(hash.get_str("0"), Some(Value::Bool(true))));
+    }
+
+    #[test]
+    fn a_non_string_key_can_trigger_indexing_before_the_limit() {
+        let mut hash: Hash = [("1", Value::Bool(true))].into_iter().collect();
+        for key in [Value::symbol("1"), Value::from(1), Value::from(1.0)] {
+            hash.insert(key.clone(), Value::Nil);
+            assert!(hash.contains_key(&key));
+        }
+        assert_eq!(hash.len(), 4);
+        assert!(matches!(hash.get_str("1"), Some(Value::Bool(true))));
+    }
+
+    #[test]
+    fn large_records_collected_in_one_pass_preserve_their_order() {
+        let value = Value::hash((0..64).map(|n| (format!("field_{n}"), Value::from(n))));
+        let hash = value.as_hash().unwrap();
+        for (n, (key, value)) in hash.iter().enumerate() {
+            let name = format!("field_{n}");
+            assert_eq!(key.as_str().unwrap().as_bytes(), name.as_bytes());
+            assert!(std::ptr::eq(hash.get_str(&name).unwrap(), value));
+        }
     }
 }

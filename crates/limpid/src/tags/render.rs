@@ -78,7 +78,7 @@ impl Render {
         let Some(Value::Str(name)) = self.template.as_literal() else {
             return Err(Error::internal_with_class("ArgumentError", "ArgumentError"));
         };
-        let name = name.to_string_lossy().into_owned();
+        let name = name.to_string_lossy();
         let partial = cx.partial(&name)?;
         let variable_name = self.args.alias.as_deref().or_else(|| last_segment(&name));
         let variable = match &self.args.variable {
@@ -97,7 +97,7 @@ impl Render {
             |value: Value| variable_name.filter(|_| !value.is_nil()).map(|name| (name, value));
         match items {
             Some(items) => {
-                let forloop = ForLoop::new(name.as_str(), items.len(), Value::Nil);
+                let forloop = ForLoop::new(name.as_ref(), items.len(), Value::Nil);
                 for index in 0..items.len() {
                     let Some(item) = items.get(index) else { break };
                     self.pass(&partial, named(item), Some(&forloop), cx, out)?;

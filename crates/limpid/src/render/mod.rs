@@ -22,7 +22,7 @@ use crate::error::{
     undefined_variable,
 };
 use crate::partials::{Partial, Partials};
-use crate::syntax::{Expr, ParseMode};
+use crate::syntax::Expr;
 use crate::value::{self, Int, LocalZone, Object, Str, Value, ZoneOffset, to_liquid};
 use crate::{
     Environment, ErrorRenderer, GlobalFilter, OutputFilter, ParseOptions, RenderOptions, Template,
@@ -97,7 +97,7 @@ pub struct Context {
     strict_filters_in_isolated_frames: bool,
     registers: Registers,
     partials: Option<Arc<dyn Partials>>,
-    partial_cache: HashMap<(String, ParseMode), Template>,
+    partial_cache: HashMap<String, Template>,
     /// The parser's trim flag, carried from the template's parse to each partial's in the
     /// order the render parses them.
     parser_trims: bool,
@@ -183,9 +183,9 @@ impl Context {
     }
 
     fn global(&mut self, key: &Value) -> Result<Option<Value>, Error> {
-        match self.globals.clone() {
+        match &self.globals {
             Value::Hash(hash) => Ok(hash.get(key).cloned()),
-            Value::Object(host) => host.get(key, self),
+            Value::Object(host) => host.clone().get(key, self),
             _ => Ok(None),
         }
     }
@@ -378,8 +378,8 @@ impl Context {
     /// the partial parsed before this one, the text this partial starts with loses its leading
     /// whitespace.
     pub fn partial(&mut self, name: &str) -> Result<Template, Error> {
-        let key = (name.to_string(), self.parse_options.mode);
-        if let Some(cached) = self.partial_cache.get(&key) {
+        // The parse mode is fixed for the lifetime of this context.
+        if let Some(cached) = self.partial_cache.get(name) {
             return Ok(cached.clone());
         }
         let Some(partials) = self.partials.clone() else {
@@ -399,7 +399,7 @@ impl Context {
                 self.env.parse_source(&source, &options, Some(&mut self.parser_trims))?
             }
         };
-        self.partial_cache.insert(key, template.clone());
+        self.partial_cache.insert(name.to_owned(), template.clone());
         Ok(template)
     }
 
