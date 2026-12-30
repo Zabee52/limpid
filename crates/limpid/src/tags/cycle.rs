@@ -189,6 +189,7 @@ impl Node for Cycle {
             Some(value) => cx.evaluate(value)?,
             None => Value::Nil,
         };
+        let value = cx.apply_output_filter(value)?;
         // The reference joins an array and prints anything else with Ruby's own `to_s`, which
         // is what joining the value alone does.
         let text = value::ruby_join(std::slice::from_ref(&value), cx)?;

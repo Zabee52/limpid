@@ -20,6 +20,7 @@ fn parse(parser: &mut TagParser) -> Result<Box<dyn Node>, Error> {
 impl Node for Echo {
     fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
         let value = self.variable.evaluate(cx)?;
+        let value = cx.apply_output_filter(value)?;
         // The reference renders into a string of its own first, so an error writes nothing.
         let mut text = Output::new();
         value::write(&value, cx, &mut text)?;

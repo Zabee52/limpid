@@ -228,6 +228,7 @@ struct OutputNode {
 impl Node for OutputNode {
     fn render(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
         let value = self.variable.evaluate(cx)?;
+        let value = cx.apply_output_filter(value)?;
         value::write(&value, cx, out)
     }
 }

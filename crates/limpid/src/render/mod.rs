@@ -24,7 +24,9 @@ use crate::error::{
 use crate::partials::{Partial, Partials};
 use crate::syntax::{Expr, ParseMode};
 use crate::value::{self, Int, LocalZone, Object, Str, Value, ZoneOffset, to_liquid};
-use crate::{Environment, ErrorRenderer, GlobalFilter, ParseOptions, RenderOptions, Template};
+use crate::{
+    Environment, ErrorRenderer, GlobalFilter, OutputFilter, ParseOptions, RenderOptions, Template,
+};
 use meter::Meter;
 
 /// Liquid's depth limit: a frame's base plus its scopes.
@@ -108,6 +110,7 @@ pub struct Context {
     active_support: bool,
     now: Option<Timestamp>,
     zone: LocalZone,
+    output_filter: Option<OutputFilter>,
     exception_renderer: Option<ErrorRenderer>,
 }
 
@@ -144,6 +147,7 @@ impl Context {
                 Some(rules) => LocalZone::Rules(rules),
                 None => LocalZone::Fixed(options.utc_offset),
             },
+            output_filter: options.output_filter,
             exception_renderer: options.exception_renderer,
         }
     }
@@ -342,6 +346,15 @@ impl Context {
     /// and the frame of a `render` partial has none.
     pub(crate) fn apply_global_filter(&mut self, value: Value) -> Result<Value, Error> {
         match self.current.global_filter.clone() {
+            Some(filter) => filter(value, self),
+            None => Ok(value),
+        }
+    }
+
+    /// Passes a value through [`RenderOptions::output_filter`], if set. A host tag calls
+    /// this just before printing a value, once per write.
+    pub fn apply_output_filter(&mut self, value: Value) -> Result<Value, Error> {
+        match self.output_filter.clone() {
             Some(filter) => filter(value, self),
             None => Ok(value),
         }
