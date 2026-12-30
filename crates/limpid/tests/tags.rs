@@ -26,7 +26,7 @@ impl Case<'_> {
     /// The output in inline mode, or the error the parse raised.
     fn render(&self, mode: ParseMode) -> String {
         let env = Environment::builder().build();
-        let options = ParseOptions { mode, line_numbers: true, name: None };
+        let options = ParseOptions { mode, line_numbers: true, ..ParseOptions::default() };
         let template = match env.parse(self.source, &options) {
             Ok(template) => template,
             Err(error) => return error.to_string(),

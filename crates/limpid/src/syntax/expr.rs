@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use super::legacy;
 use super::tokens::{TokenKind, Tokens};
+use crate::Environment;
 use crate::error::{
     Error, invalid_integer, memory_limits, nesting_too_deep, undefined_drop_method,
-    undefined_variable,
+    undefined_filter, undefined_variable,
 };
 use crate::render::Context;
 use crate::value::{
@@ -347,7 +348,11 @@ pub struct Variable {
 impl Variable {
     /// Parses output markup with the token grammar. `strict2` accepts a filter with a colon
     /// and no arguments and a comma after the last argument, and rejects bare brackets.
-    pub(crate) fn parse(markup: &str, strict2: bool) -> Result<Variable, Error> {
+    pub(crate) fn parse(
+        markup: &str,
+        strict2: bool,
+        registry: Option<&Environment>,
+    ) -> Result<Variable, Error> {
         let mut tokens = Tokens::new(markup, strict2)?;
         let mut variable = Variable { name: literal(Value::Nil), filters: Vec::new() };
         if tokens.look(TokenKind::EndOfString) {
@@ -356,6 +361,9 @@ impl Variable {
         variable.name = Expr::parse(&tokens.expression()?)?;
         while tokens.accept(TokenKind::Pipe).is_some() {
             let name = tokens.consume(TokenKind::Id)?;
+            if registry.is_some_and(|env| env.filter(&name).is_none()) {
+                return Err(undefined_filter(&name));
+            }
             let mut call = FilterCall { name, positional: Vec::new(), keywords: Vec::new() };
             if tokens.accept(TokenKind::Colon).is_some() {
                 if strict2 {

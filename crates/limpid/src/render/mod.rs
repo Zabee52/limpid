@@ -92,6 +92,7 @@ pub struct Context {
     current: Frame,
     /// The frames below the current one, outermost first.
     parents: Vec<Frame>,
+    strict_filters_in_isolated_frames: bool,
     registers: Registers,
     partials: Option<Arc<dyn Partials>>,
     partial_cache: HashMap<(String, ParseMode), Template>,
@@ -130,6 +131,7 @@ impl Context {
                 ..Frame::default()
             },
             parents: Vec::new(),
+            strict_filters_in_isolated_frames: options.strict_filters_in_isolated_frames,
             registers: options.registers,
             partial_cache: HashMap::new(),
             parser_trims: false,
@@ -252,9 +254,9 @@ impl Context {
 
     /// Runs `body` in a new frame, which `render` does: no variables but the globals, its own
     /// counters, interrupts and tag state. Registers, partials, limits, recorded errors,
-    /// disabled tags and the exception renderer stay shared. Strict variables, strict filters
-    /// and the global filter are off in the new frame, whatever the render was given: the
-    /// reference builds a partial's context without them.
+    /// disabled tags and the exception renderer stay shared. As in Ruby, strict variables,
+    /// strict filters and the global filter start off. A host can turn on strict filters
+    /// separately with [`RenderOptions::strict_filters_in_isolated_frames`].
     pub fn isolated<T>(
         &mut self,
         body: impl FnOnce(&mut Context) -> Result<T, Error>,
@@ -262,8 +264,11 @@ impl Context {
         if self.current.depth() > MAX_DEPTH {
             return Err(nesting_too_deep());
         }
-        let frame =
-            Frame { base_depth: self.current.base_depth.saturating_add(1), ..Frame::default() };
+        let frame = Frame {
+            base_depth: self.current.base_depth.saturating_add(1),
+            strict_filters: self.strict_filters_in_isolated_frames,
+            ..Frame::default()
+        };
         self.parents.push(std::mem::replace(&mut self.current, frame));
         let result = body(self);
         if let Some(parent) = self.parents.pop() {
@@ -372,7 +377,10 @@ impl Context {
         };
         let options = ParseOptions { name: Some(name.to_string()), ..self.parse_options.clone() };
         let template = match partials.load(name, &options, self)? {
-            Partial::Template(template) => template,
+            Partial::Template(template) => {
+                template.check_filter_policy(self, Some(name))?;
+                template
+            }
             Partial::Source { name, source } => {
                 let options = ParseOptions { name: Some(name), ..options };
                 self.env.parse_after(&source, &options, &mut self.parser_trims)?
@@ -499,8 +507,8 @@ impl Context {
         self.current.strict_variables
     }
 
-    /// Whether a filter nobody registered is an error here: the render's option, and false
-    /// inside a partial that `render` renders.
+    /// Whether a filter nobody registered is an error when called in the current frame.
+    /// In a `render` partial this is [`RenderOptions::strict_filters_in_isolated_frames`].
     pub fn strict_filters(&self) -> bool {
         self.current.strict_filters
     }

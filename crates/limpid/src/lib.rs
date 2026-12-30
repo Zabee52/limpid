@@ -224,6 +224,15 @@ impl EnvironmentBuilder {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ParseOptions {
     pub mode: ParseMode,
+    /// Reject an unregistered filter in any parsed chain, even in an unreachable branch.
+    /// The error is [`ErrorKind::UndefinedFilter`], with the template's name and, when
+    /// tracked, the line of the output or tag. The check neither evaluates nor calls filters.
+    ///
+    /// Both `include` and `render` load partials lazily. To validate before publication, parse
+    /// each permitted target separately with this option, including dynamic targets.
+    /// [`Partial::Template`] requires the same registry and validation enabled.
+    /// Runtime calls such as [`Context::invoke`] obey the render's strictness options instead.
+    pub validate_filters: bool,
     /// Whether errors carry the line they happened on.
     pub line_numbers: bool,
     /// The name errors print, as in `Liquid error (snippets/card line 3)`.
@@ -249,6 +258,10 @@ pub struct RenderOptions {
     /// A filter nobody registered is an error instead of passing its input on. Not inside a
     /// partial that `render` renders, as for `strict_variables`.
     pub strict_filters: bool,
+    /// Whether an unknown filter is an error when called in [`Context::isolated`], including
+    /// nested `render` tags. Independent of [`Self::strict_filters`] in the caller. Both
+    /// options check only calls that run. See [`ParseOptions::validate_filters`] for parsing.
+    pub strict_filters_in_isolated_frames: bool,
     pub limits: Limits,
     /// Host values for filters, tags and objects, which templates cannot read.
     pub registers: Registers,
@@ -418,12 +431,33 @@ impl Template {
         Ok(Rendered { output: out.into_bytes(), encoding, errors: cx.take_errors() })
     }
 
+    // A precompiled template has no source to reparse. The registry is immutable and
+    // shared with cx.environment(), even when the default partials were stripped.
+    fn check_filter_policy(&self, cx: &Context, requested: Option<&str>) -> Result<(), Error> {
+        if cx.parse_options().validate_filters
+            && (!self.options().validate_filters
+                || !Arc::ptr_eq(&self.inner.env.registry, &cx.environment().registry))
+        {
+            let error = Error::new(
+                ErrorKind::Context,
+                "partial must be parsed with filter validation in this environment",
+            );
+            return Err(match self.name().or(requested) {
+                Some(name) => error.named(name),
+                None => error,
+            });
+        }
+        Ok(())
+    }
+
     /// Renders the template inside a render, as `include` and `render` do with a partial: it
     /// sets the template name errors print and starts the per-template scores afresh. A limit
     /// breach stops the template without a message, and the caller goes on. The render's
     /// `exception_renderer` is asked about that error as about any other, and its text is
-    /// dropped.
+    /// dropped. With [`ParseOptions::validate_filters`] the same check applies here as for
+    /// [`Partial::Template`], even when a tag supplies the template directly.
     pub fn render_into(&self, cx: &mut Context, out: &mut Output) -> Result<(), Error> {
+        self.check_filter_policy(cx, None)?;
         cx.reset_scores()?;
         let name = self.inner.name.clone().or_else(|| cx.template_name().map(Arc::from));
         let previous = cx.swap_template_name(name);

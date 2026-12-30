@@ -98,7 +98,7 @@ error, and the filter is unknown to the engine.
    the `liquid` gem in a Ruby that has loaded nothing else. What ActiveSupport changes in
    Ruby's own classes is one field, `active_support`, off by default, for the four rules
    together, because a Ruby process has loaded ActiveSupport or has not.
-   Nothing beyond Ruby Liquid exists yet: a deterministic step budget would be a field of
+   A deterministic step budget, for instance, would be a field of
    `RenderOptions` that defaults to off. Ruby Liquid's own render options are fields of
    `RenderOptions` too. Strict variables and strict filters: a variable nobody set, a drop
    method that is not there or a filter nobody registered is an error instead of nil. One
@@ -296,6 +296,12 @@ liquid-spec judges `strict2` and `strict`. It does not run `lax` with this adapt
   Where `strict` and `strict2` share the token grammar they differ by flags, such as bare
   brackets. The tree holds what only the legacy grammar produces: an `assign` target that is not
   a plain name, such as `a.b`.
+- **Filter names.** With `ParseOptions::validate_filters`, each filter in a parsed chain
+  must be registered in the environment. This covers `{{ }}`, `assign`, `echo` and a host tag
+  using `TagParser::variable`, even in a branch that never runs. The first unknown name gives
+  `UndefinedFilter` with the available template name and line of the tag or output. No filter
+  runs during validation. Arity and calls a host makes through `cx.invoke` are checked at runtime.
+  The default accepts unknown names.
 - **Lines.** With `line_numbers`, the parser counts lines exactly as the reference's
   `parse_context.line_number` does, quirks included: after a `liquid` tag the count is the
   reference's, not the true line.
@@ -314,11 +320,11 @@ The frame of the template has the three options the render was given, and the fr
 pushes has none of them: the reference builds a partial's context anew
 (`Context#new_isolated_subcontext`) and carries over the registers, the resource limits, the
 errors, the disabled tags, the filters, the static environments and the exception renderer,
-and not `strict_variables`, `strict_filters` or `global_filter`. So inside `{% render %}` a
-missing variable is nil, an unknown filter passes its input on and output is not passed
-through the global filter, whatever the render was given, and all three hold again in the
-caller and in what `include` renders. `active_support` is not among them: it stands for a
-property of the Ruby process, so every frame has it.
+and not `strict_variables`, `strict_filters` or `global_filter`. Inside `{% render %}` a
+missing variable is nil and output skips the global filter. An unknown filter passes its input
+on unless the host sets `RenderOptions::strict_filters_in_isolated_frames` separately. This
+option checks only calls that run, in every isolated frame. `include` keeps its caller's options.
+Every frame shares `active_support` because it describes the Ruby process.
 
 - **Variables.** Lookup goes through the frame's scopes from the top, then its counters, then the
   globals. `cx.set` writes the bottom scope (`assign`, `capture`), `cx.set_local` the top scope
@@ -359,6 +365,14 @@ property of the Ruby process, so every frame has it.
   with it, so that the cache can live in the `Partials` an environment owns: parsed with the
   full environment, each cached template would hold the environment that holds the cache, and
   neither would ever be freed.
+- **Validating partials.** `include` and `render` load source only when reached. They apply
+  the root's filter validation policy at that point. To check before publication, parse every
+  permitted source with validation on and serve only those versions, including all possible
+  targets of a dynamic `include`. Cache by environment and full parse options. A validating
+  render refuses a `Partial::Template` parsed without validation or with another registry,
+  even one with the same names. Cloning shares the registry. Rebuilding creates another.
+  This check runs before caching and also at `render_into` for templates passed directly by
+  host tags. A mismatch is a context error since no source is available.
 - **Filters.** `cx.invoke(name, input, args)` is the one way a filter runs, from `{{ }}` and from a
   tag alike: it checks the argument count, calls the filter and applies `to_liquid` to the
   result. A name that is no filter gives the input back, or an error under strict filters.
@@ -549,13 +563,15 @@ through a function that calls it. The parser keeps one name
 for itself, as Ruby Liquid's does: a tag registered as `liquid` is never called. `ParseOptions` is the mode (`strict2` by
 default), `line_numbers` and the template's `name`, which errors print: the errors of its
 render, and the error `parse` returns. It is `Eq` and `Hash`, so a host can key a cache of
-templates by it.
+templates by it. The optional `validate_filters` flag in `ParseOptions` participates in
+equality and hashing, keeping validated templates separate from permissively parsed ones.
 
 `rendered.output` is bytes, `rendered.encoding` their encoding, and `rendered.errors` every error
 the render recorded. In raise mode the first error is the `Err` of `render` instead. `globals` is
 a `Value`: a hash, or an `Object` that resolves `product` or `settings` on first use.
 `RenderOptions` carries `mode` (raise or inline, inline by default), `strict_variables`,
-`strict_filters`, `limits`, `registers`, `partials`, `now`, the zone as `utc_offset` in seconds,
+`strict_filters`, `strict_filters_in_isolated_frames`, `limits`, `registers`, `partials`, `now`,
+the zone as `utc_offset` in seconds,
 UTC by default, or as `zone`, the rules of one whose offset changes with the date, which
 replace it, Ruby Liquid's two hooks, both absent by default: `global_filter`, a function
 `Fn(Value, &mut Context) -> Result<Value, Error>`, and `exception_renderer`, a function

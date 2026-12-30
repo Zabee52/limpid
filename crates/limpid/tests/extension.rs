@@ -1320,6 +1320,7 @@ fn a_tag_knows_where_it_stands_in_the_template_and_in_the_render() {
         mode: ParseMode::Strict,
         line_numbers: true,
         name: Some("page".to_string()),
+        ..ParseOptions::default()
     };
     let template = env.parse("\n{% here %}\n{% liquid\n  here\n%} {{ seen }}", &options).unwrap();
     let rendered = template

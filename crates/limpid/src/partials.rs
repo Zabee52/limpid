@@ -18,6 +18,10 @@ pub enum Partial {
     /// Parse it with the environment of the context and not with one the host holds: the
     /// context's has no source of partials, so a cache of such templates may live in the very
     /// `Partials` an environment owns without the two keeping each other alive.
+    ///
+    /// When [`ParseOptions::validate_filters`] is set, a template parsed without validation or
+    /// with a different registry is rejected with [`ErrorKind::Context`]. Keep a separate cache
+    /// per environment and key it by the full parse options, including the validation flag.
     Template(Template),
 }
 
