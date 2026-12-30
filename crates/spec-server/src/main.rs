@@ -109,7 +109,7 @@ impl Server {
         let options = ParseOptions {
             mode,
             line_numbers: options["line_numbers"].as_bool().unwrap_or(false),
-            name: None,
+            ..ParseOptions::default()
         };
         let files = match &params["filesystem"] {
             Json::Null => None,

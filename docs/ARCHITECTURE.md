@@ -98,7 +98,7 @@ error, and the filter is unknown to the engine.
    the `liquid` gem in a Ruby that has loaded nothing else. What ActiveSupport changes in
    Ruby's own classes is one field, `active_support`, off by default, for the four rules
    together, because a Ruby process has loaded ActiveSupport or has not.
-   Nothing beyond Ruby Liquid exists yet: a deterministic step budget would be a field of
+   A deterministic step budget, for instance, would be a field of
    `RenderOptions` that defaults to off. Ruby Liquid's own render options are fields of
    `RenderOptions` too. Strict variables and strict filters: a variable nobody set, a drop
    method that is not there or a filter nobody registered is an error instead of nil. One
@@ -281,7 +281,17 @@ an object (`Arc<dyn Object>`). Each has a public constructor, for hosts and the 
 
 `env.parse(source, &options)` takes the mode, whether lines are tracked and the template's name.
 The `Template` keeps these `ParseOptions`, and its partials are parsed with them during a render,
-each under its own name.
+each under its own name. With `max_source_bytes`, the parser checks each source's UTF-8 byte
+length before it copies or tokenizes the source. The limit is inclusive, so zero accepts only
+empty sources. A larger root or lazy `Partial::Source`, at any depth, fails with
+`ErrorKind::Memory` under the source's name. The default is unlimited.
+
+The host bounds the read and decompression before constructing a string. It also budgets the
+number of partials, their total size and cache lifetime separately. A byte limit on one source
+does not bound the size of its syntax tree. A `Partial::Template` has already been parsed and is
+trusted. Compile it with the supplied options and include them in the cache key so a template
+compiled without a limit cannot be reused under a tighter one.
+
 liquid-spec judges `strict2` and `strict`. It does not run `lax` with this adapter.
 
 - **The template lexer is lossless.** It yields exact slices of the source, trims nothing and
@@ -547,7 +557,7 @@ environment holds, and `env.to_builder()` starts a new one from it. What `env.fi
 hands out is a `Filter` and registers as one, and what `env.tag(name)` hands out registers
 through a function that calls it. The parser keeps one name
 for itself, as Ruby Liquid's does: a tag registered as `liquid` is never called. `ParseOptions` is the mode (`strict2` by
-default), `line_numbers` and the template's `name`, which errors print: the errors of its
+default), `max_source_bytes`, `line_numbers` and the template's `name`, which errors print: the errors of its
 render, and the error `parse` returns. It is `Eq` and `Hash`, so a host can key a cache of
 templates by it.
 
