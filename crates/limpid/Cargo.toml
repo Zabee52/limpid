@@ -3,9 +3,12 @@ name = "limpid"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
-
-[dependencies]
+description = "A Liquid template engine in Rust targeting byte-for-byte compatibility with Ruby Liquid"
+repository = "https://github.com/Zabee52/limpid"
+keywords = ["liquid", "template", "shopify"]
+categories = ["template-engine"]
+publish = ["crates-io"]
+include = ["src/**", "tests/**", "README.md", "LICENSE", "notices/*.txt"]
 
 [lints]
 workspace = true
